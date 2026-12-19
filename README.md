@@ -1,23 +1,30 @@
 # MacClean
 
-A native macOS SwiftUI utility for reviewing and cleaning stale build artifacts (`node_modules`, `.next`, `.turbo`, Rust `target/`, Android `build/`, `.gradle/`, `.cxx/`) alongside Bun cache, Homebrew cleanup, and Nix garbage collection.
+A native macOS SwiftUI utility for reviewing and cleaning stale developer build artifacts and package manager caches with full visibility before anything is deleted.
 
-## Run
+![MacClean Screenshot](Assets/screenshot.png)
+
+## Features
+
+- **Recursive dropdown tree**: Inspect and select at any level (all targets, category, repository, or individual artifact directory) with tri-state checkboxes.
+- **Per-ecosystem age thresholds**: Automatically selects stale artifacts while leaving active projects untouched:
+  - **JS / Bun**: `node_modules`, `.next`, `.turbo` (default: 7 days)
+  - **Rust**: `target` (default: 30 days)
+  - **Android**: `.gradle`, `build`, `app/build`, `.cxx` (default: 14 days)
+  - **Swift**: `.build` (default: 14 days)
+  - **Python**: `.venv`, `venv`, `__pycache__` (default: 14 days)
+- **System & package managers**: Clean Bun global cache (`~/.bun/install/cache`), Xcode `DerivedData`, Homebrew (`brew cleanup --prune=all`), Nix garbage collection (`nix-collect-garbage`), and `nix store optimise`.
+- **Safe by default**: Uses **Move to Trash** by default (with an option for permanent deletion), supports pinning repos in the UI or via a `.noclean` marker file, and logs every action.
+
+## Build & Install
 
 ```bash
+# Run in development
 swift run
-```
 
-## Test
-
-```bash
+# Run unit tests
 swift test
-```
 
-## Defaults
-- **JS / Bun**: stale after 7 days
-- **Rust**: stale after 30 days
-- **Android**: stale after 14 days
-- **Nix GC**: deletes generations older than 14 days
-- **Clean mode**: Move to Trash (can be switched to Delete Permanently in the bottom bar)
-- **Pinning**: Pin any repo in the UI or add a `.noclean` file in the repo root to prevent auto-selection.
+# Build release .app bundle and install to /Applications/MacClean.app
+./scripts/build-app.sh --install
+```
