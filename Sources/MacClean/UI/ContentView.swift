@@ -277,12 +277,65 @@ public struct ContentView: View {
 
     // MARK: - Detail Content
 
+    private var rootCheckboxState: CheckboxState {
+        let allArtifacts = vm.filteredRepos.flatMap(\.artifacts)
+        let availableSystem = vm.systemItems.filter(\.isAvailable)
+        let totalCount = allArtifacts.count + availableSystem.count
+        guard totalCount > 0 else { return .unchecked }
+
+        let selectedCount = allArtifacts.filter(\.isSelected).count + availableSystem.filter(\.isSelected).count
+        if selectedCount == 0 { return .unchecked }
+        if selectedCount == totalCount { return .checked }
+        return .indeterminate
+    }
+
     private var detailContent: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                repositoriesDropdownCard
-                systemDropdownCard
+            VStack(spacing: 0) {
+                // Level 0: Unified Root Dropdown
+                HStack(spacing: 10) {
+                    DisclosureChevron(isExpanded: vm.isRootExpanded) {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            vm.isRootExpanded.toggle()
+                        }
+                    }
+
+                    TriStateCheckbox(
+                        state: rootCheckboxState,
+                        isDisabled: vm.filteredRepos.isEmpty && !vm.systemItems.contains(where: \.isAvailable)
+                    ) {
+                        vm.toggleAllTargetsSelection()
+                    }
+
+                    Image(systemName: "sparkles.rectangle.stack")
+                        .foregroundStyle(.tint)
+
+                    Text("All Cleanup Targets")
+                        .font(.headline)
+
+                    Spacer()
+
+                    Text(ByteFormatting.string(from: filteredReposTotalBytes + systemTotalBytes))
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        vm.isRootExpanded.toggle()
+                    }
+                }
+
+                if vm.isRootExpanded {
+                    Divider().opacity(0.5)
+                    repositoriesDropdownSection
+                    Divider().padding(.leading, 30).opacity(0.45)
+                    systemDropdownSection
+                }
             }
+            .liquidGlassCard(cornerRadius: 14)
             .padding(20)
             .padding(.bottom, 84)
         }
@@ -293,7 +346,7 @@ public struct ContentView: View {
         }
     }
 
-    // MARK: - Level 0: Repositories Dropdown
+    // MARK: - Level 1: Repositories Dropdown
 
     private var repositoriesCheckboxState: CheckboxState {
         let allArtifacts = vm.filteredRepos.flatMap(\.artifacts)
@@ -308,7 +361,7 @@ public struct ContentView: View {
         vm.filteredRepos.reduce(0) { $0 + $1.totalSizeBytes }
     }
 
-    private var repositoriesDropdownCard: some View {
+    private var repositoriesDropdownSection: some View {
         VStack(spacing: 0) {
             // Section header row
             HStack(spacing: 10) {
@@ -329,7 +382,7 @@ public struct ContentView: View {
                     .foregroundStyle(.tint)
 
                 Text("Repositories")
-                    .font(.headline)
+                    .font(.body.weight(.semibold))
 
                 Text("\(vm.filteredRepos.count)")
                     .font(.caption.monospacedDigit().weight(.medium))
@@ -341,11 +394,12 @@ public struct ContentView: View {
                 Spacer()
 
                 Text(ByteFormatting.string(from: filteredReposTotalBytes))
-                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .font(.subheadline.monospacedDigit().weight(.medium))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.leading, 30)
+            .padding(.trailing, 14)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
             .onTapGesture {
                 withAnimation(.snappy(duration: 0.2)) {
@@ -354,8 +408,6 @@ public struct ContentView: View {
             }
 
             if vm.isReposSectionExpanded {
-                Divider().opacity(0.5)
-
                 if vm.filteredRepos.isEmpty {
                     emptyReposView
                 } else {
@@ -363,17 +415,16 @@ public struct ContentView: View {
                         ForEach(vm.filteredRepos) { repo in
                             RepoDropdownRow(repo: repo, vm: vm)
                             if repo.id != vm.filteredRepos.last?.id {
-                                Divider().padding(.leading, 36).opacity(0.45)
+                                Divider().padding(.leading, 48).opacity(0.4)
                             }
                         }
                     }
                 }
             }
         }
-        .liquidGlassCard(cornerRadius: 14)
     }
 
-    // MARK: - Level 0: System & Package Managers Dropdown
+    // MARK: - Level 1: System & Package Managers Dropdown
 
     private var systemCheckboxState: CheckboxState {
         let available = vm.systemItems.filter(\.isAvailable)
@@ -388,7 +439,7 @@ public struct ContentView: View {
         vm.systemItems.compactMap(\.estimatedSizeBytes).reduce(0, +)
     }
 
-    private var systemDropdownCard: some View {
+    private var systemDropdownSection: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 DisclosureChevron(isExpanded: vm.isSystemSectionExpanded) {
@@ -408,7 +459,7 @@ public struct ContentView: View {
                     .foregroundStyle(.tint)
 
                 Text("System & Package Managers")
-                    .font(.headline)
+                    .font(.body.weight(.semibold))
 
                 Text("\(vm.systemItems.filter(\.isAvailable).count)")
                     .font(.caption.monospacedDigit().weight(.medium))
@@ -421,12 +472,13 @@ public struct ContentView: View {
 
                 if systemTotalBytes > 0 {
                     Text(ByteFormatting.string(from: systemTotalBytes))
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                        .font(.subheadline.monospacedDigit().weight(.medium))
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.leading, 30)
+            .padding(.trailing, 14)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
             .onTapGesture {
                 withAnimation(.snappy(duration: 0.2)) {
@@ -435,19 +487,16 @@ public struct ContentView: View {
             }
 
             if vm.isSystemSectionExpanded {
-                Divider().opacity(0.5)
-
                 VStack(spacing: 0) {
                     ForEach(vm.systemItems) { item in
                         SystemItemRow(item: item, vm: vm)
                         if item.id != vm.systemItems.last?.id {
-                            Divider().padding(.leading, 40).opacity(0.45)
+                            Divider().padding(.leading, 56).opacity(0.4)
                         }
                     }
                 }
             }
         }
-        .liquidGlassCard(cornerRadius: 14)
     }
 
     private var emptyReposView: some View {
@@ -611,7 +660,7 @@ private struct RepoDropdownRow: View {
                 .buttonStyle(.plain)
                 .help(repo.isPinned ? "Unpin repo" : "Pin repo (never auto-select)")
             }
-            .padding(.leading, 26)
+            .padding(.leading, 48)
             .padding(.trailing, 14)
             .padding(.vertical, 9)
             .contentShape(Rectangle())
@@ -671,7 +720,7 @@ private struct RepoDropdownRow: View {
                             .buttonStyle(.plain)
                             .help("Reveal in Finder")
                         }
-                        .padding(.leading, 56)
+                        .padding(.leading, 76)
                         .padding(.trailing, 14)
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
@@ -732,7 +781,7 @@ private struct SystemItemRow: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .padding(.leading, 40)
+        .padding(.leading, 56)
         .padding(.trailing, 14)
         .padding(.vertical, 9)
         .contentShape(Rectangle())

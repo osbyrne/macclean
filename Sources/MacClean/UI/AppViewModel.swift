@@ -16,6 +16,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var showConfirmClean: Bool = false
     @Published public var showLogSheet: Bool = false
     @Published public var collapsedRepoIDs: Set<String> = []
+    @Published public var isRootExpanded: Bool = true
     @Published public var isReposSectionExpanded: Bool = true
     @Published public var isSystemSectionExpanded: Bool = true
 
@@ -128,6 +129,25 @@ public final class AppViewModel: ObservableObject {
 
     public var hasSelection: Bool {
         selectedArtifactCount > 0 || selectedSystemCount > 0
+    }
+
+    public func toggleAllTargetsSelection() {
+        let visibleIDs = Set(filteredRepos.map(\.id))
+        let visibleArtifacts = filteredRepos.flatMap(\.artifacts)
+        let availableSystem = systemItems.filter(\.isAvailable)
+
+        let allReposSelected = visibleArtifacts.allSatisfy(\.isSelected)
+        let allSystemSelected = availableSystem.allSatisfy(\.isSelected)
+        let shouldSelect = !(allReposSelected && allSystemSelected)
+
+        for rIdx in repos.indices where visibleIDs.contains(repos[rIdx].id) {
+            for aIdx in repos[rIdx].artifacts.indices {
+                repos[rIdx].artifacts[aIdx].isSelected = shouldSelect
+            }
+        }
+        for sIdx in systemItems.indices where systemItems[sIdx].isAvailable {
+            systemItems[sIdx].isSelected = shouldSelect
+        }
     }
 
     public func toggleAllFilteredReposSelection() {
