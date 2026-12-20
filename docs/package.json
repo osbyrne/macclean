@@ -6,13 +6,19 @@
   "scripts": {
     "dev": "bun ./index.html",
     "check": "tsc --noEmit",
-    "build": "bun run check && bun build ./index.html --outdir dist --minify"
+    "build": "bun run check && bun build ./index.html --outdir dist --minify",
+    "deploy": "bun run build && alchemy deploy --stage prod --yes"
   },
   "dependencies": {
     "effect": "^4.2.1"
   },
   "devDependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@alchemy.run/github": "2.0.0-beta.88",
+    "@effect/platform-bun": "~4.2.0",
+    "@effect/platform-node": "~4.2.0",
     "@types/bun": "^1.5.0",
+    "alchemy": "2.0.0-beta.88",
     "typescript": "^7.1.2"
   }
 }
