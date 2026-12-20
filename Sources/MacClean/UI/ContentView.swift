@@ -480,12 +480,13 @@ public struct ContentView: View {
 private struct RepoSearch: View {
     @Binding var query: String
     @Binding var expanded: Bool
-    @FocusState private var focused: Bool
+    @StateObject private var search = SearchFieldController()
 
     var body: some View {
         HStack(spacing: expanded ? 6 : 0) {
             Button {
-                if expanded { focused = true } else { expanded = true }
+                expanded = true
+                search.field?.focus()
             } label: {
                 Image(systemName: "magnifyingglass")
                     .frame(width: 24, height: 24)
@@ -496,18 +497,8 @@ private struct RepoSearch: View {
             .help("Search repos (⌃F)")
 
             if expanded {
-                TextField("Filter repos", text: $query)
-                    .textFieldStyle(.plain)
-                    .focused($focused)
-                    .frame(width: 160)
-                    .task {
-                        await Task.yield()
-                        if expanded { focused = true }
-                    }
-                    .onChange(of: focused) {
-                        if !focused && query.isEmpty { expanded = false }
-                    }
-                    .onExitCommand { close() }
+                RepoSearchField(query: $query, controller: search, expanded: $expanded)
+                    .frame(width: 160, height: 22)
 
                 Button(action: close) {
                     Image(systemName: "xmark.circle.fill")
@@ -525,8 +516,64 @@ private struct RepoSearch: View {
 
     private func close() {
         query = ""
-        focused = false
         expanded = false
+    }
+}
+
+@MainActor
+private final class SearchFieldController: NSObject, ObservableObject, NSTextFieldDelegate {
+    weak var field: SearchTextField?
+    var query: Binding<String>?
+    var expanded: Binding<Bool>?
+
+    func controlTextDidChange(_ notification: Notification) {
+        if let field { query?.wrappedValue = field.stringValue }
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        if field?.stringValue.isEmpty == true { expanded?.wrappedValue = false }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        query?.wrappedValue = ""
+        expanded?.wrappedValue = false
+        return true
+    }
+}
+
+private final class SearchTextField: NSTextField {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focus()
+    }
+
+    func focus() {
+        guard let window, currentEditor() == nil else { return }
+        window.makeFirstResponder(self)
+    }
+}
+
+private struct RepoSearchField: NSViewRepresentable {
+    @Binding var query: String
+    let controller: SearchFieldController
+    @Binding var expanded: Bool
+
+    func makeNSView(context: Context) -> SearchTextField {
+        let field = SearchTextField()
+        field.placeholderString = "Filter repos"
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.delegate = controller
+        controller.field = field
+        return field
+    }
+
+    func updateNSView(_ field: SearchTextField, context: Context) {
+        controller.query = $query
+        controller.expanded = $expanded
+        if field.stringValue != query { field.stringValue = query }
     }
 }
 
