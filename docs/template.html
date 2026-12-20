@@ -1,0 +1,149 @@
+<!doctype html>
+<html class="page" lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="darkreader-lock" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MacClean — Free up space on your Mac</title>
+    <meta
+      name="description"
+      content="Review and remove old build folders and package caches with MacClean, a native macOS app for developers."
+    />
+    <link rel="icon" href="icon.png" />
+    <link rel="stylesheet" href="./.site/style.css" />
+    <script type="module" src="./demo.ts"></script>
+  </head>
+  <body class="body">
+    <div class="sky" aria-hidden="true"></div>
+    <header class="header">
+      <a class="link brand" href="./"
+        ><img class="icon" src="icon.png" alt="" />MacClean</a
+      >
+      <nav class="nav">
+        <a class="link navLink" href="#faq">FAQ</a
+        ><a class="link navLink" href="https://github.com/osbyrne/macclean"
+          >GitHub ↗</a
+        >
+      </nav>
+    </header>
+    <main>
+      <section class="hero">
+        <h1 class="title">Space for your<br />next build.</h1>
+        <p class="intro">
+          Find old build folders and package caches on your Mac.
+          <br class="lineBreak" />Choose exactly what goes in the Trash.
+        </p>
+        <a
+          class="link download"
+          href="https://github.com/osbyrne/macclean/releases/latest"
+        >
+          <svg
+            width="20"
+            height="22"
+            viewBox="0 0 20 22"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path
+              d="M10 5C10 2.5 12 0.6 14.5 0c0 2.7-2 5-4.5 5M18.5 7.5C14.7 10 16 15 19 15.8 15 25.6 13 20 10 20.5 7 20 5 25 1.6 16 .1 12 .5 7.8 4 6c2.6-1.4 4.5.5 6 .5 2 0 5-3 8.5 1"
+            />
+          </svg>
+          Download for Mac</a
+        >
+        <small class="version"
+          >Free · <span id="version">Latest release</span> · macOS 14+</small
+        >
+      </section>
+      <section class="window" aria-label="Interactive MacClean demo">
+        <div class="bar"><i class="lights"></i>MacClean</div>
+        <div class="workspace">
+          <aside class="aside">
+            Watched folders<b class="path"
+              ><i class="folder pathFolder"></i>~/code</b
+            >Age thresholds
+            <dl class="ages">
+              <dt>JS / Bun</dt>
+              <dd class="age">7d</dd>
+              <dt>Rust</dt>
+              <dd class="age">30d</dd>
+              <dt>Android</dt>
+              <dd class="age">14d</dd>
+              <dt>Swift</dt>
+              <dd class="age">14d</dd>
+              <dt>Python</dt>
+              <dd class="age">14d</dd>
+            </dl>
+          </aside>
+          <div class="panel">
+            <div class="row root">
+              <input class="check" id="all" type="checkbox" checked /><label
+                for="all"
+                >Repositories</label
+              ><span class="count">5</span
+              ><strong class="size" id="total"></strong>
+            </div>
+            <div class="repos" id="repos"></div>
+            <template id="project">
+              <div>
+                <div class="row repo">
+                  <input class="check" type="checkbox" checked />
+                  <button class="button toggle">
+                    <i class="folder"></i><span></span>
+                  </button>
+                  <strong class="size"></strong>
+                </div>
+                <div data-files>
+                  <label class="row file"
+                    ><input
+                      class="check"
+                      type="checkbox"
+                      checked />node_modules<strong class="size"></strong
+                  ></label>
+                  <label class="row file"
+                    ><input
+                      class="check"
+                      type="checkbox"
+                      checked />target<strong class="size"></strong
+                  ></label>
+                </div>
+              </div>
+            </template>
+            <div class="bottom">
+              <output></output
+              ><button class="button clean">Clean selected</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="faq" id="faq">
+        <h2 class="heading">Common questions</h2>
+        <details class="details">
+          <summary class="summary">What can MacClean remove?</summary>
+          MacClean finds dependency folders and build artifacts in JavaScript,
+          Rust, Android, Swift and Python projects. It also offers separate
+          cleanup tools for Bun, Xcode, Homebrew and Nix.
+        </details>
+        <details class="details">
+          <summary class="summary">How do I protect active projects?</summary>
+          Set a different age threshold for each ecosystem. Pin a repository or
+          add a <code>.noclean</code> file at its root to keep it out of
+          cleanup.
+        </details>
+        <details class="details">
+          <summary class="summary">Can I undo a cleanup?</summary>
+          By default, project folders go to the Trash. You can restore them
+          until you empty it. Permanent deletion and package manager commands
+          can’t be undone this way.
+        </details>
+      </section>
+    </main>
+    <footer class="footer">
+      MacClean<a
+        class="link navLink"
+        href="https://github.com/osbyrne/macclean/releases"
+        >Release notes ↗</a
+      >
+    </footer>
+  </body>
+</html>
