@@ -24,6 +24,7 @@ struct MacCleanApp: App {
     @StateObject private var vm = AppViewModel()
 
     init() {
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 250])
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
     }

@@ -55,7 +55,21 @@ private struct TriStateCheckbox: View {
 
 // MARK: - Liquid Glass Helpers
 
+private struct ToolbarBubbleStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(width: 30, height: 30)
+            .contentShape(Circle())
+            .opacity(isEnabled ? 1 : 0.4)
+            .liquidGlassCapsuleBar()
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+    }
+}
+
 private extension View {
+
     @ViewBuilder
     func liquidGlassCard(cornerRadius: CGFloat = 14) -> some View {
         if #available(macOS 26.0, *) {
@@ -121,46 +135,11 @@ public struct ContentView: View {
         .navigationTitle("MacClean")
         .navigationSubtitle(vm.statusMessage)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                RepoSearch(query: $vm.searchQuery, expanded: $vm.isSearchExpanded)
-            }
-
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    vm.selectAllStale()
-                } label: {
-                    Label("Select Stale", systemImage: "checklist.checked")
-                }
-                .disabled(vm.isScanning || vm.isCleaning)
-                .help("Select all stale artifacts")
-
-                Button {
-                    vm.deselectAll()
-                } label: {
-                    Label("Clear Selection", systemImage: "xmark.circle")
-                }
-                .disabled(!vm.hasSelection || vm.isCleaning)
-                .help("Deselect everything")
-
-                Button {
-                    vm.showLogSheet = true
-                } label: {
-                    Label("Activity Log", systemImage: "list.bullet.rectangle")
-                }
-                .help("View cleanup log (\(vm.logEntries.count))")
-
-                Button {
-                    vm.scanNow()
-                } label: {
-                    if vm.isScanning {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("Rescan", systemImage: "arrow.clockwise")
-                    }
-                }
-                .disabled(vm.isScanning || vm.isCleaning || vm.config.watchedFolders.isEmpty)
-                .help("Rescan watched folders")
+            if #available(macOS 26.0, *) {
+                ToolbarItem(placement: .primaryAction) { toolbarButtons }
+                    .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .primaryAction) { toolbarButtons }
             }
         }
         .frame(minWidth: 900, minHeight: 600)
@@ -188,6 +167,50 @@ public struct ContentView: View {
         .sheet(isPresented: $vm.showLogSheet) {
             ActivityLogSheet(entries: vm.logEntries)
         }
+    }
+
+    private var toolbarButtons: some View {
+        HStack(spacing: 8) {
+            RepoSearch(query: $vm.searchQuery, expanded: $vm.isSearchExpanded)
+
+            Button {
+                vm.selectAllStale()
+            } label: {
+                Label("Select Stale", systemImage: "checklist.checked")
+            }
+            .disabled(vm.isScanning || vm.isCleaning)
+            .help("Select all stale artifacts")
+
+            Button {
+                vm.deselectAll()
+            } label: {
+                Label("Clear Selection", systemImage: "xmark.circle")
+            }
+            .disabled(!vm.hasSelection || vm.isCleaning)
+            .help("Deselect everything")
+
+            Button {
+                vm.showLogSheet = true
+            } label: {
+                Label("Activity Log", systemImage: "list.bullet.rectangle")
+            }
+            .help("View cleanup log (\(vm.logEntries.count))")
+
+            Button {
+                vm.scanNow()
+            } label: {
+                if vm.isScanning {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Label("Rescan", systemImage: "arrow.clockwise")
+                }
+            }
+            .disabled(vm.isScanning || vm.isCleaning || vm.config.watchedFolders.isEmpty)
+            .help("Rescan watched folders")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(ToolbarBubbleStyle())
     }
 
     // MARK: - Detail Content
@@ -510,7 +533,7 @@ private struct RepoSearch: View {
         .buttonStyle(.plain)
         .padding(.horizontal, expanded ? 8 : 3)
         .frame(height: 30)
-        .background(.quaternary, in: Capsule())
+        .liquidGlassCapsuleBar()
         .animation(.snappy(duration: 0.18), value: expanded)
     }
 
