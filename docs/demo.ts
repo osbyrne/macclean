@@ -1,3 +1,4 @@
+import { fetchRelease } from "./release";
 import * as Effect from "effect/Effect";
 import { createSelection } from "./selection";
 
@@ -93,3 +94,15 @@ for (const { box, files } of controls) {
 }
 action.onclick = () => render(selection.toggleCleanup);
 render(selection.read);
+
+async function refreshRelease() {
+  const release = await fetchRelease().catch(() => undefined);
+  if (!release) return;
+  document.querySelector<HTMLAnchorElement>(".download")!.href = release.download;
+  document.querySelector("#version")!.textContent = release.version;
+}
+
+void refreshRelease();
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) void refreshRelease();
+});
