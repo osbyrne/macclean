@@ -19,32 +19,28 @@ const action = document.querySelector<HTMLButtonElement>(".bottom button")!;
 type FileEntry = { id: string; bytes: number; box: HTMLInputElement };
 const groups: { box: HTMLInputElement; files: FileEntry[] }[] = [];
 
+const project = document.querySelector<HTMLTemplateElement>("#project")!;
 for (const [name, modules] of projects) {
-  const block = document.createElement("div");
+  const block = project.content.cloneNode(true) as DocumentFragment;
   const target = 24576000;
-  block.innerHTML = `
-    <div class="row">
-      <input type="checkbox" checked aria-label="Select ${name}">
-      <button aria-expanded="${name === "atlas"}"><i></i>${name}</button>
-      <strong>${size(modules + target)}</strong>
-    </div>
-    <div class="files">
-      <label><input type="checkbox" checked value="${modules}">node_modules<strong>${size(modules)}</strong></label>
-      <label><input type="checkbox" checked value="${target}">target<strong>${size(target)}</strong></label>
-    </div>`;
-  repos.append(block);
+  block.querySelector("button span")!.textContent = name;
+  block.querySelector(".row strong")!.textContent = size(modules + target);
   const box = block.querySelector<HTMLInputElement>(".row input")!;
-  const files = Array.from(
-    block.querySelectorAll<HTMLInputElement>(".files input"),
-    (input, index) => ({
+  box.setAttribute("aria-label", "Select " + name);
+  const files = [modules, target].map((bytes, index) => {
+    const label = block.querySelectorAll("label")[index]!;
+    label.querySelector("strong")!.textContent = size(bytes);
+    return {
       id: name + "/" + index,
-      bytes: Number(input.value),
-      box: input,
-    }),
-  );
+      bytes,
+      box: label.querySelector("input")!,
+    };
+  });
   const toggle = block.querySelector("button")!;
-  const list = block.querySelector<HTMLElement>(".files")!;
+  const list = block.querySelector<HTMLElement>("[data-files]")!;
   list.hidden = name !== "atlas";
+  toggle.setAttribute("aria-expanded", String(!list.hidden));
+  repos.append(block);
   toggle.onclick = () => {
     list.hidden = !list.hidden;
     toggle.setAttribute("aria-expanded", String(!list.hidden));
@@ -71,10 +67,6 @@ function render(change: typeof selection.read) {
     box.checked = count === files.length;
     box.indeterminate = count > 0 && !box.checked;
     box.disabled = cleared;
-    if (box !== all)
-      box
-        .closest("label, .row")!
-        .classList.toggle("cleared", cleared && box.checked);
   }
   output.textContent =
     sum(files.filter((file) => selected.has(file.id))) +
@@ -98,7 +90,8 @@ render(selection.read);
 async function refreshRelease() {
   const release = await fetchRelease().catch(() => undefined);
   if (!release) return;
-  document.querySelector<HTMLAnchorElement>(".download")!.href = release.download;
+  document.querySelector<HTMLAnchorElement>(".download")!.href =
+    release.download;
   document.querySelector("#version")!.textContent = release.version;
 }
 

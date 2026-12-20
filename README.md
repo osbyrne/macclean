@@ -31,7 +31,7 @@ swift test
 
 ## Website
 
-The landing page uses Bun, TypeScript and Effect. From the repository root, run
+The landing page uses Bun, TypeScript, Effect and StyleX. From the repository root, run
 
 ```sh
 cd docs
@@ -42,6 +42,10 @@ bun run dev
 Open the URL printed by Bun. Run `bun test` to check selection behavior and
 `bun run build` to type-check and bundle the site. Serve `docs/dist/` as the
 static web root in production.
+
+Edit `docs/styles.ts` for styles and `docs/template.html` for markup. Run
+`bun generate.ts` from `docs/` after changes while the dev server is running.
+StyleX generates the stylesheet and class names before the page is served.
 
 ### Production deployment
 
