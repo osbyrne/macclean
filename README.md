@@ -42,3 +42,27 @@ bun run dev
 Open the URL printed by Bun. Run `bun test` to check selection behavior and
 `bun run build` to type-check and bundle the site. Serve `docs/dist/` as the
 static web root in production.
+
+### Production deployment
+
+Every push to `trunk` runs [Deploy website](.github/workflows/website.yml).
+The workflow tests and builds the site, deploys the static assets with
+[Alchemy](docs/alchemy.run.ts), then compares the published files at
+https://macclean.osbyrne.workers.dev with the build. To retry, run the workflow
+manually on `trunk`.
+
+The [credentials stack](docs/stacks/github.ts) provisions the Actions secret
+`CLOUDFLARE_API_TOKEN` and variable `CLOUDFLARE_ACCOUNT_ID`. The token has
+Workers Scripts Write across the account. Only deploy trusted changes.
+Each CI runner uses local state and adopts the named Worker. The credentials
+stack and local deployments use Cloudflare state.
+
+To provision credentials from a trusted machine with the personal Alchemy
+profile and GitHub CLI signed in, run from `docs/`
+
+```sh
+GITHUB_TOKEN="$(gh auth token)" bun alchemy deploy --config stacks/github.ts --profile osbyrne --stage prod --yes
+```
+
+For manual recovery from `docs/`, run `bun run deploy --profile osbyrne --adopt`
+and then `bun verify.ts`.
