@@ -66,3 +66,10 @@ GITHUB_TOKEN="$(gh auth token)" bun alchemy deploy --config stacks/github.ts --p
 
 For manual recovery from `docs/`, run `bun run deploy --profile osbyrne --adopt`
 and then `bun verify.ts`.
+
+The site also rebuilds after a successful Release DMG workflow or a manual
+GitHub release change. The build reads GitHub’s latest published release and
+embeds its tag and DMG URL together. The browser checks again on page load
+and when the tab becomes visible. If that check fails, the built values
+remain in place. If no suitable DMG exists, the button opens the latest
+release page.
