@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "bun generate.ts && bun ./index.html",
     "check": "tsc --noEmit",
-    "build": "bun run check && bun generate.ts && bun build ./index.html --outdir dist --minify && bun stamp.ts",
+    "build": "bun run check && bun generate.ts && bun build ./index.html --outdir dist --minify && cp share.png dist/ && bun stamp.ts",
     "deploy": "bun run build && alchemy deploy --stage prod --yes"
   },
   "dependencies": {
