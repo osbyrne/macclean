@@ -5,7 +5,7 @@ on:
     branches: [trunk]
   # Releases created with GITHUB_TOKEN don't trigger a release event.
   workflow_run:
-    workflows: ["Release DMG"]
+    workflows: ["Release"]
     types: [completed]
   release:
     types: [published, edited, released, unpublished, deleted]

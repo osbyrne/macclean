@@ -1,30 +1,54 @@
-name: Release DMG
+name: Release
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
-jobs:
-  build-release:
-    name: Build macOS DMG
-    runs-on: macos-26
+env:
+  CARGO_TERM_COLOR: always
 
+jobs:
+  check-rune-pin:
+    name: Verify Nix Rune Pin
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
+      - name: Verify Cargo.toml matches flake.lock Rune revision
+        run: |
+          REV="$(jq -r '.nodes.rune.locked.rev' flake.lock)"
+          echo "Nix-pinned Rune rev: $REV"
+          grep -Fq "rev = \"$REV\"" Cargo.toml
+
+  build-macos:
+    name: Build macOS DMG
+    needs: check-rune-pin
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
       - name: Run tests
-        run: swift test
+        run: cargo test --locked
 
       - name: Build MacClean.app
         env:
-          VERSION: ${{ github.ref_name }}
+          TAG: ${{ github.ref_name }}
         run: |
-          VERSION="${VERSION#v}" ./scripts/build-app.sh
+          VERSION="${TAG#v}"
+          VERSION="$VERSION" ./scripts/build-app.sh
 
       - name: Create DMG
         env:
@@ -47,15 +71,195 @@ jobs:
           shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256"
           rm -rf "$STAGING_DIR"
 
-          echo "DMG_NAME=$DMG_NAME" >> "$GITHUB_ENV"
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: |
+            MacClean-*.dmg
+            MacClean-*.dmg.sha256
+
+  build-windows:
+    name: Build Windows MSI
+    needs: check-rune-pin
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build release executable
+        run: cargo build --release --locked
+
+      - name: Install WiX Toolset CLI
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build MSI installer
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG -replace '^v', ''
+          $msiVersion = $version -replace '-.*$', ''
+          if ($msiVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
+            $msiVersion = '0.3.0'
+          }
+          $msiName = "MacClean-$version-x86_64.msi"
+
+          wix build packaging\windows\macclean.wxs `
+            -arch x64 `
+            -d "Version=$msiVersion" `
+            -d "BinPath=target\release\MacClean.exe" `
+            -d "IconPath=Assets\AppIcon.ico" `
+            -o "$msiName"
+
+          $hash = (Get-FileHash -Algorithm SHA256 "$msiName").Hash.ToLower()
+          "$hash  $msiName" | Out-File -FilePath "$msiName.sha256" -Encoding ascii
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-msi
+          path: |
+            MacClean-*.msi
+            MacClean-*.msi.sha256
+
+  build-flatpak:
+    name: Build Linux Flatpak
+    needs: check-rune-pin
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Linux build and Flatpak dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            flatpak \
+            flatpak-builder \
+            libxkbcommon0 \
+            libxkbcommon-x11-0 \
+            libwayland-client0 \
+            mesa-vulkan-drivers \
+            pkg-config
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Build Flatpak bundle
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          BUNDLE_NAME="MacClean-${VERSION}-x86_64.flatpak"
+
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//24.08 \
+            org.freedesktop.Sdk//24.08
+
+          flatpak-builder \
+            --user \
+            --force-clean \
+            --repo=flatpak-repo \
+            flatpak-build \
+            packaging/flatpak/com.osbyrne.MacClean.yml
+
+          flatpak build-bundle \
+            flatpak-repo \
+            "$BUNDLE_NAME" \
+            com.osbyrne.MacClean
+
+          sha256sum "$BUNDLE_NAME" > "${BUNDLE_NAME}.sha256"
+
+      - name: Upload Flatpak artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-flatpak
+          path: |
+            MacClean-*.flatpak
+            MacClean-*.flatpak.sha256
+
+  verify-nix:
+    name: Verify NixOS / Nix Flake Build
+    needs: check-rune-pin
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Cache Nix store
+        uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Run Nix flake checks and build package
+        run: |
+          nix flake check --print-build-logs
+          nix build .#macclean --print-build-logs
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - build-macos
+      - build-windows
+      - build-flatpak
+      - verify-nix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List release artifacts
+        run: ls -la dist
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" \
-            "$DMG_NAME" \
-            "${DMG_NAME}.sha256" \
+          cat > release-notes.md <<EOF
+          ## Install
+
+          - **macOS**: Download \`MacClean-${TAG#v}.dmg\` and drag **MacClean** to Applications.
+          - **Windows**: Download and run \`MacClean-${TAG#v}-x86_64.msi\`.
+          - **Linux (Flatpak)**: Download \`MacClean-${TAG#v}-x86_64.flatpak\` and run:
+            \`\`\`sh
+            flatpak install --user MacClean-${TAG#v}-x86_64.flatpak
+            \`\`\`
+          - **NixOS / Nix**: Run directly or add this flake to your configuration:
+            \`\`\`sh
+            nix run github:osbyrne/macclean/${TAG}
+            \`\`\`
+          EOF
+
+          gh release create "$TAG" dist/* \
             --title "$TAG" \
+            --notes-file release-notes.md \
             --generate-notes

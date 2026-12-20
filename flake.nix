@@ -1,0 +1,209 @@
+{
+  description = "MacClean — cross-platform developer build artifact & cache cleaner built with Rust and Rune";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    rune = {
+      url = "github:anomalyco/rune/dev";
+      flake = false;
+    };
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+      rune,
+    }:
+    let
+      supportedSystems = [
+        "aarch64-darwin"
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+
+      forAllSystems =
+        f:
+        nixpkgs.lib.genAttrs supportedSystems (
+          system:
+          let
+            pkgs = import nixpkgs {
+              inherit system;
+              overlays = [ rust-overlay.overlays.default ];
+            };
+            rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+            rustPlatform = pkgs.makeRustPlatform {
+              cargo = rustToolchain;
+              rustc = rustToolchain;
+            };
+          in
+          f { inherit system pkgs rustToolchain rustPlatform; }
+        );
+
+      mkMacClean =
+        { pkgs, rustPlatform }:
+        let
+          isLinux = pkgs.stdenv.hostPlatform.isLinux;
+          linuxRuntimeLibs = pkgs.lib.optionals isLinux [
+            pkgs.libxkbcommon
+            pkgs.wayland
+            pkgs.vulkan-loader
+            pkgs.libGL
+            pkgs.libx11
+            pkgs.libxcursor
+            pkgs.libxi
+            pkgs.libxrandr
+            pkgs.libxcb
+            pkgs.dbus
+            pkgs.fontconfig
+            pkgs.freetype
+          ];
+          cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+        in
+        rustPlatform.buildRustPackage {
+          pname = "macclean";
+          version = cargoToml.package.version;
+
+          src = pkgs.lib.cleanSourceWith {
+            src = ./.;
+            filter =
+              path: type:
+              let
+                base = baseNameOf path;
+              in
+              !(builtins.elem base [
+                "target"
+                ".build"
+                "docs"
+                "MacClean.app"
+                "result"
+              ])
+              && pkgs.lib.cleanSourceFilter path type;
+          };
+
+          cargoLock = {
+            lockFile = ./Cargo.lock;
+            outputHashes = {
+              "rune-0.0.1" = rune.narHash;
+            };
+          };
+
+          nativeBuildInputs = [
+            pkgs.pkg-config
+          ] ++ pkgs.lib.optionals isLinux [ pkgs.makeWrapper ];
+
+          buildInputs = linuxRuntimeLibs;
+
+          postInstall = pkgs.lib.optionalString isLinux ''
+            wrapProgram $out/bin/MacClean \
+              --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath linuxRuntimeLibs}"
+
+            install -Dm644 packaging/flatpak/com.osbyrne.MacClean.desktop \
+              $out/share/applications/com.osbyrne.MacClean.desktop
+            install -Dm644 packaging/flatpak/com.osbyrne.MacClean.metainfo.xml \
+              $out/share/metainfo/com.osbyrne.MacClean.metainfo.xml
+            install -Dm644 Assets/AppIcon-1024.png \
+              $out/share/icons/hicolor/512x512/apps/com.osbyrne.MacClean.png
+          '';
+
+          meta = with pkgs.lib; {
+            description = "Cross-platform developer build artifact and package cache cleaner";
+            homepage = "https://github.com/osbyrne/macclean";
+            license = licenses.mit;
+            mainProgram = "MacClean";
+            platforms = platforms.linux ++ platforms.darwin;
+          };
+        };
+    in
+    {
+      packages = forAllSystems (
+        { pkgs, rustPlatform, ... }:
+        let
+          macclean = mkMacClean { inherit pkgs rustPlatform; };
+        in
+        {
+          inherit macclean;
+          default = macclean;
+        }
+      );
+
+      apps = forAllSystems (
+        { system, ... }:
+        {
+          default = {
+            type = "app";
+            program = "${self.packages.${system}.default}/bin/MacClean";
+            meta = self.packages.${system}.default.meta;
+          };
+        }
+      );
+
+      overlays.default = final: prev: {
+        macclean = self.packages.${final.stdenv.hostPlatform.system}.macclean;
+      };
+
+      checks = forAllSystems (
+        { pkgs, system, ... }:
+        let
+          expectedRev = rune.rev or "";
+        in
+        {
+          rune-pin = pkgs.runCommand "check-rune-pin" { } ''
+            if [ -z "${expectedRev}" ]; then
+              echo "ERROR: rune flake input has no locked rev" >&2
+              exit 1
+            fi
+            if ! grep -Fq 'rev = "${expectedRev}"' ${./Cargo.toml}; then
+              echo "ERROR: Cargo.toml Rune rev does not match flake.lock (${expectedRev})" >&2
+              echo "Run ./scripts/sync-rune-pin.sh to synchronize Cargo.toml and Cargo.lock." >&2
+              exit 1
+            fi
+            echo "Verified Cargo.toml Rune rev matches flake.lock (${expectedRev})" > $out
+          '';
+          package = self.packages.${system}.macclean;
+        }
+      );
+
+      devShells = forAllSystems (
+        { pkgs, rustToolchain, ... }:
+        let
+          isLinux = pkgs.stdenv.hostPlatform.isLinux;
+          linuxRuntimeLibs = pkgs.lib.optionals isLinux [
+            pkgs.libxkbcommon
+            pkgs.wayland
+            pkgs.vulkan-loader
+            pkgs.libGL
+            pkgs.libx11
+            pkgs.libxcursor
+            pkgs.libxi
+            pkgs.libxrandr
+            pkgs.libxcb
+            pkgs.dbus
+            pkgs.fontconfig
+            pkgs.freetype
+          ];
+        in
+        {
+          default = pkgs.mkShell {
+            packages = [
+              rustToolchain
+              pkgs.pkg-config
+              pkgs.jq
+              pkgs.python3
+            ] ++ linuxRuntimeLibs;
+
+            RUNE_SRC = "${rune}";
+            RUNE_REV = rune.rev or "unknown";
+            LD_LIBRARY_PATH = pkgs.lib.optionalString isLinux (
+              pkgs.lib.makeLibraryPath linuxRuntimeLibs
+            );
+          };
+        }
+      );
+    };
+}

@@ -1,0 +1,27 @@
+[package]
+name = "macclean"
+version = "0.3.0"
+edition = "2024"
+description = "Cross-platform developer build artifact and package cache cleaner"
+license = "MIT"
+repository = "https://github.com/osbyrne/macclean"
+
+[[bin]]
+name = "MacClean"
+path = "src/main.rs"
+
+[dependencies]
+# Revision pinned and verified against flake.lock (input: rune)
+rune = { git = "https://github.com/anomalyco/rune", rev = "2b0388c43003441ff0ed8f25d68f507afd7519ad", default-features = true, features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "2b0388c43003441ff0ed8f25d68f507afd7519ad", default-features = false }
+directories = "6.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+tempfile = "3.20"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -1,7 +1,12 @@
 .DS_Store
+/target
 /.build
-/Packages
-xcuserdata/
-DerivedData/
-.swiftpm/
+/result
+/result-*
+/flatpak-build
+/flatpak-repo
 *.app
+*.dmg
+*.msi
+*.flatpak
+*.sha256

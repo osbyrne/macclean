@@ -1,0 +1,1536 @@
+use rune::tok::{self, motion, space};
+use rune::{
+    Color, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text,
+};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, Checkbox, CheckboxColors, ControlSize, Dialog,
+    Divider, IconButton, IconButtonVariant, Kit, SegmentedControl, Spinner, Switch, TextInput,
+    glyphs,
+};
+
+use crate::core::config::abbreviate_home;
+use crate::core::models::{CleanMode, RepoGroup, SystemCleanupItem, format_bytes};
+use crate::ui::icons;
+use crate::ui::state::{AppState, ThresholdField, TriState};
+
+struct Palette {
+    dark: bool,
+    bg: Color,
+    card_bg: Color,
+    card_border: Color,
+    row_hover: Color,
+    divider: Color,
+    pill_bg: Color,
+    text: Color,
+    text_secondary: Color,
+    text_muted: Color,
+    accent: Color,
+    amber: Color,
+    green: Color,
+    red: Color,
+}
+
+impl Palette {
+    fn for_mode(dark: bool) -> Self {
+        let t = tok::theme(dark);
+        if dark {
+            Self {
+                dark,
+                bg: Color::srgb_u8(22, 24, 28),
+                card_bg: Color::srgba_u8(32, 35, 41, 240),
+                card_border: Color::srgba_u8(255, 255, 255, 24),
+                row_hover: Color::srgba_u8(255, 255, 255, 12),
+                divider: Color::srgba_u8(255, 255, 255, 18),
+                pill_bg: Color::srgba_u8(255, 255, 255, 20),
+                text: t.text,
+                text_secondary: t.text_secondary,
+                text_muted: Color::srgb_u8(152, 160, 174),
+                accent: Color::srgb_u8(64, 152, 255),
+                amber: Color::srgb_u8(249, 166, 56),
+                green: Color::srgb_u8(76, 209, 122),
+                red: Color::srgb_u8(245, 97, 97),
+            }
+        } else {
+            Self {
+                dark,
+                bg: Color::srgb_u8(243, 245, 249),
+                card_bg: Color::srgba_u8(255, 255, 255, 248),
+                card_border: Color::srgba_u8(15, 23, 42, 24),
+                row_hover: Color::srgba_u8(15, 23, 42, 9),
+                divider: Color::srgba_u8(15, 23, 42, 18),
+                pill_bg: Color::srgba_u8(15, 23, 42, 16),
+                text: t.text,
+                text_secondary: t.text_secondary,
+                text_muted: Color::srgb_u8(115, 123, 138),
+                accent: Color::srgb_u8(14, 116, 245),
+                amber: Color::srgb_u8(214, 115, 10),
+                green: Color::srgb_u8(28, 148, 76),
+                red: Color::srgb_u8(210, 46, 52),
+            }
+        }
+    }
+
+    fn kit(&self) -> Kit {
+        let mut k = Kit::neutral(self.dark);
+        k.c.bg_accent = self.accent;
+        k.c.border_focus = self.accent;
+        let base_cb = CheckboxColors::kit(&k);
+        k.metrics.checkbox = Some(CheckboxColors {
+            fill: self.accent,
+            border: self.accent,
+            mark: Color::WHITE,
+            radius: 4.5,
+            ..base_cb
+        });
+        k
+    }
+}
+
+fn sans(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size, weight)
+}
+
+fn mono(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size, weight).mono()
+}
+
+fn tabular(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size, weight).features("'tnum' 1")
+}
+
+pub fn handle_key(s: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if event.key == Key::Escape {
+        if s.pending_exclude.is_some() {
+            s.pending_exclude = None;
+            return true;
+        }
+        if s.exclude_error.is_some() {
+            s.exclude_error = None;
+            return true;
+        }
+        if s.show_confirm_clean {
+            s.show_confirm_clean = false;
+            return true;
+        }
+        if s.show_log_sheet {
+            s.show_log_sheet = false;
+            return true;
+        }
+        if s.show_settings {
+            s.show_settings = false;
+            return true;
+        }
+        if s.is_search_expanded {
+            s.search_edit = TextEdit::new("");
+            s.is_search_expanded = false;
+            return true;
+        }
+        return false;
+    }
+
+    if event.mods.cmd {
+        match &event.key {
+            Key::Text(ch) if ch.eq_ignore_ascii_case("f") => {
+                s.is_search_expanded = true;
+                tx.focus("repo-search-input", true);
+                return true;
+            }
+            Key::Text(ch) if ch == "," => {
+                s.show_settings = !s.show_settings;
+                return true;
+            }
+            Key::Text(ch) if ch.eq_ignore_ascii_case("r") => {
+                if !s.is_scanning && !s.is_cleaning && !s.config.watched_folders.is_empty() {
+                    s.scan_now();
+                }
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let p = Palette::for_mode(cx.system_dark());
+    let k = p.kit();
+    let mut overlays = Vec::new();
+
+    let header = toolbar(s, &p, &k, cx.chrome_insets());
+    let tree_scroll = cleanup_targets(s, &p, &k);
+    let footer = cleanup_footer(s, &p, &k);
+
+    build_confirm_clean_dialog(s, &p, &k, &mut overlays);
+    build_settings_dialog(s, &p, &k, &mut overlays);
+    build_activity_log_dialog(s, &p, &k, &mut overlays);
+    build_exclude_confirm_dialog(s, &p, &k, &mut overlays);
+    build_exclude_error_dialog(s, &p, &k, &mut overlays);
+
+    let window = col()
+        .key("window")
+        .role("window")
+        .w_full()
+        .h_full()
+        .fill(p.bg)
+        .child(header)
+        .child(tree_scroll)
+        .child(thin_divider(&p, 0.0))
+        .child(footer);
+
+    rune_kit::root(window, overlays)
+}
+
+fn toolbar(s: &AppState, p: &Palette, k: &Kit, insets: rune::ChromeInsets) -> El {
+    let leading = insets.leading.max(20.0);
+    let trailing = insets.trailing.max(20.0);
+
+    let title_block = col()
+        .key("title-block")
+        .gap(1.0)
+        .child(
+            text("MacClean")
+                .key("app-title")
+                .font(sans(16.0, 600.0))
+                .color(p.text),
+        )
+        .child(
+            text(s.status_message.as_str())
+                .key("status-subtitle")
+                .font(sans(11.5, 400.0))
+                .color(p.text_secondary),
+        );
+
+    let search_widget = if s.is_search_expanded {
+        row()
+            .key("search-expanded")
+            .h(30.0)
+            .px(8.0)
+            .center_y()
+            .gap(6.0)
+            .radius(15.0)
+            .fill(p.card_bg)
+            .border(1.0, p.card_border)
+            .child(icon(&glyphs::SEARCH, 13.0).color(p.text_secondary))
+            .child(
+                el().key("search-input-wrap").w(165.0).child(
+                    TextInput::new(&s.search_edit)
+                        .label("Filter repositories")
+                        .placeholder("Filter repos...")
+                        .plain()
+                        .on_edit(|s: &mut AppState| &mut s.search_edit)
+                        .build(k)
+                        .key("repo-search-input"),
+                ),
+            )
+            .child(
+                IconButton::new(&glyphs::CIRCLE_X)
+                    .label("Clear and close search")
+                    .variant(IconButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState| {
+                        s.search_edit = TextEdit::new("");
+                        s.is_search_expanded = false;
+                    })
+                    .build(k)
+                    .key("search-clear"),
+            )
+    } else {
+        toolbar_icon_button(
+            p,
+            k,
+            "search-open",
+            "Search repos",
+            &glyphs::SEARCH,
+            false,
+            |s: &mut AppState, tx: &mut Tx| {
+                s.is_search_expanded = true;
+                tx.focus("repo-search-input", true);
+            },
+        )
+    };
+
+    let select_stale_btn = toolbar_icon_button(
+        p,
+        k,
+        "btn-select-stale",
+        "Select all stale artifacts",
+        &icons::CHECKLIST,
+        s.is_scanning || s.is_cleaning,
+        |s: &mut AppState, _| s.select_all_stale(),
+    );
+
+    let clear_btn = toolbar_icon_button(
+        p,
+        k,
+        "btn-clear-selection",
+        "Deselect everything",
+        &icons::CLEAR_CIRCLE,
+        !s.has_selection() || s.is_cleaning,
+        |s: &mut AppState, _| s.deselect_all(),
+    );
+
+    let log_help = format!("View cleanup log ({})", s.log_entries.len());
+    let log_btn = toolbar_icon_button(
+        p,
+        k,
+        "btn-activity-log",
+        log_help,
+        &icons::LOG_LIST,
+        false,
+        |s: &mut AppState, _| s.show_log_sheet = true,
+    );
+
+    let rescan_disabled = s.is_scanning || s.is_cleaning || s.config.watched_folders.is_empty();
+    let rescan_btn = if s.is_scanning {
+        el().key("btn-rescan-busy")
+            .size(30.0, 30.0)
+            .center()
+            .radius(15.0)
+            .fill(p.card_bg)
+            .border(1.0, p.card_border)
+            .child(Spinner::new().size(14.0).color(p.accent).build(k))
+    } else {
+        toolbar_icon_button(
+            p,
+            k,
+            "btn-rescan",
+            "Rescan watched folders",
+            &icons::REFRESH,
+            rescan_disabled,
+            |s: &mut AppState, _| s.scan_now(),
+        )
+    };
+
+    let settings_btn = toolbar_icon_button(
+        p,
+        k,
+        "btn-settings",
+        if cfg!(target_os = "macos") {
+            "Settings (⌘,)"
+        } else {
+            "Settings (Ctrl+,)"
+        },
+        &icons::SETTINGS,
+        false,
+        |s: &mut AppState, _| s.show_settings = true,
+    );
+
+    let actions = row()
+        .key("toolbar-actions")
+        .center_y()
+        .gap(7.0)
+        .child(search_widget)
+        .child(select_stale_btn)
+        .child(clear_btn)
+        .child(log_btn)
+        .child(rescan_btn)
+        .child(settings_btn);
+
+    row()
+        .key("toolbar")
+        .w_full()
+        .h(56.0)
+        .pl(leading)
+        .pr(trailing)
+        .center_y()
+        .justify_between()
+        .window_drag()
+        .child(title_block)
+        .child(actions)
+}
+
+fn toolbar_icon_button(
+    p: &Palette,
+    k: &Kit,
+    key: &'static str,
+    help: impl Into<String>,
+    glyph: &'static rune::Icon,
+    disabled: bool,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let label = help.into();
+    el().key(format!("{key}-pill"))
+        .size(30.0, 30.0)
+        .center()
+        .radius(15.0)
+        .fill(p.card_bg)
+        .border(1.0, p.card_border)
+        .child(
+            IconButton::new(glyph)
+                .label(label.clone())
+                .help(label)
+                .variant(IconButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .disabled(disabled)
+                .on_press(on_press)
+                .build(k)
+                .key(key),
+        )
+}
+
+fn cleanup_targets(s: &AppState, p: &Palette, k: &Kit) -> El {
+    let filtered = s.filtered_repos();
+    let filtered_total = s.filtered_repos_total_bytes();
+    let sys_total = s.system_total_bytes();
+    let has_available_sys = s.system_items.iter().any(|i| i.is_available);
+
+    let root_row = row()
+        .key("root-header")
+        .w_full()
+        .px(14.0)
+        .py(12.0)
+        .center_y()
+        .gap(10.0)
+        .hover(p.row_hover)
+        .on_press(|s: &mut AppState| s.is_root_expanded = !s.is_root_expanded)
+        .child(disclosure_chevron(
+            p,
+            "root-chevron",
+            s.is_root_expanded,
+            |s: &mut AppState| s.is_root_expanded = !s.is_root_expanded,
+        ))
+        .child(tri_checkbox(
+            k,
+            "root-checkbox",
+            "Select all cleanup targets",
+            s.root_checkbox_state(),
+            filtered.is_empty() && !has_available_sys,
+            |s: &mut AppState| s.toggle_all_targets_selection(),
+        ))
+        .child(icon(&icons::SPARKLES, 15.0).color(p.accent))
+        .child(
+            text("All Cleanup Targets")
+                .key("root-title")
+                .font(sans(14.0, 600.0))
+                .color(p.text),
+        )
+        .child(el().grow(1.0))
+        .child(
+            text(format_bytes(filtered_total + sys_total))
+                .key("root-total")
+                .font(tabular(13.0, 600.0))
+                .color(p.text_secondary),
+        );
+
+    let mut card = col()
+        .key("targets-card")
+        .w_full()
+        .radius(14.0)
+        .fill(p.card_bg)
+        .border(1.0, p.card_border)
+        .clip_rounded(14.0)
+        .child(root_row);
+
+    if s.is_root_expanded {
+        card = card
+            .child(thin_divider(p, 0.0))
+            .child(repositories_section(s, p, k, &filtered, filtered_total))
+            .child(thin_divider(p, 30.0))
+            .child(system_section(s, p, k, sys_total, has_available_sys));
+    }
+
+    let viewport = col()
+        .key("targets-scroll-viewport")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .scroll(ScrollSpec::default())
+        .px(20.0)
+        .pt(4.0)
+        .pb(16.0)
+        .child(card);
+
+    rune_kit::scroll_bar(k, "targets-scroll-area", "targets-scrollbar", viewport)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+}
+
+fn repositories_section(
+    s: &AppState,
+    p: &Palette,
+    k: &Kit,
+    filtered: &[&RepoGroup],
+    filtered_total: u64,
+) -> El {
+    let header = row()
+        .key("repos-header")
+        .w_full()
+        .pl(30.0)
+        .pr(14.0)
+        .py(10.0)
+        .center_y()
+        .gap(10.0)
+        .hover(p.row_hover)
+        .on_press(|s: &mut AppState| s.is_repos_section_expanded = !s.is_repos_section_expanded)
+        .child(disclosure_chevron(
+            p,
+            "repos-chevron",
+            s.is_repos_section_expanded,
+            |s: &mut AppState| s.is_repos_section_expanded = !s.is_repos_section_expanded,
+        ))
+        .child(tri_checkbox(
+            k,
+            "repos-checkbox",
+            "Select all repositories",
+            s.repositories_checkbox_state(),
+            filtered.is_empty(),
+            |s: &mut AppState| s.toggle_all_filtered_repos_selection(),
+        ))
+        .child(icon(&icons::FOLDER, 14.0).color(p.accent))
+        .child(text("Repositories").font(sans(13.5, 600.0)).color(p.text))
+        .child(count_pill(p, filtered.len()))
+        .child(el().grow(1.0))
+        .child(
+            text(format_bytes(filtered_total))
+                .font(tabular(12.5, 500.0))
+                .color(p.text_secondary),
+        );
+
+    let mut section = col().key("repos-section").w_full().child(header);
+
+    if s.is_repos_section_expanded {
+        if filtered.is_empty() {
+            section = section.child(empty_repos_view(s, p));
+        } else {
+            let now = s.now();
+            let last_idx = filtered.len().saturating_sub(1);
+            for (idx, repo) in filtered.iter().enumerate() {
+                section = section.child(repo_row(s, p, k, repo, now));
+                if idx < last_idx {
+                    section = section.child(thin_divider(p, 48.0));
+                }
+            }
+        }
+    }
+
+    section
+}
+
+fn repo_row(
+    s: &AppState,
+    p: &Palette,
+    k: &Kit,
+    repo: &RepoGroup,
+    now: std::time::SystemTime,
+) -> El {
+    let is_expanded = !s.collapsed_repo_ids.contains(&repo.id);
+    let repo_id_expand = repo.id.clone();
+    let repo_id_chevron = repo.id.clone();
+    let repo_id_check = repo.id.clone();
+    let repo_id_pin = repo.id.clone();
+    let repo_id_exclude = repo.id.clone();
+    let days = repo.days_since_activity(now);
+
+    let mut name_row = row().center_y().gap(6.0).child(
+        text(repo.display_name.as_str())
+            .font(sans(13.5, 500.0))
+            .color(p.text),
+    );
+    if repo.is_pinned {
+        name_row = name_row.child(
+            Badge::new("Pinned")
+                .colors(p.amber.alpha(0.16), p.amber, None)
+                .build(k),
+        );
+    }
+
+    let info_col = col().min_w(0.0).gap(1.0).child(name_row).child(
+        text(abbreviate_home(&repo.parent_path))
+            .font(sans(11.5, 400.0))
+            .color(p.text_muted),
+    );
+
+    let exclude_btn = Button::new("Never clean")
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .help("Add a .noclean marker file to skip this repo")
+        .disabled(s.is_scanning || s.is_cleaning)
+        .on_press(move |s: &mut AppState| s.request_exclude_repo(&repo_id_exclude))
+        .build(k)
+        .key(format!("exclude-{}", repo.id));
+
+    let age_pill = el().px(8.0).py(2.5).radius(10.0).fill(p.pill_bg).child(
+        text(format!("{days}d ago"))
+            .font(tabular(11.5, 400.0))
+            .color(p.text_secondary),
+    );
+
+    let pin_icon = if repo.is_pinned {
+        &icons::PIN_FILLED
+    } else {
+        &icons::PIN
+    };
+    let pin_btn = el()
+        .key(format!("pin-{}", repo.id))
+        .role("button")
+        .label(if repo.is_pinned {
+            "Unpin repo"
+        } else {
+            "Pin repo (never auto-select)"
+        })
+        .focusable(true)
+        .size(24.0, 24.0)
+        .center()
+        .radius(6.0)
+        .hover(p.row_hover)
+        .on_press(move |s: &mut AppState| s.toggle_pin(&repo_id_pin))
+        .child(icon(pin_icon, 12.5).color(if repo.is_pinned {
+            p.amber
+        } else {
+            p.text_muted
+        }));
+
+    let header = row()
+        .key(format!("repo-row-{}", repo.id))
+        .w_full()
+        .pl(48.0)
+        .pr(14.0)
+        .py(9.0)
+        .center_y()
+        .gap(10.0)
+        .hover(p.row_hover)
+        .on_press(move |s: &mut AppState| s.toggle_repo_expanded(&repo_id_expand))
+        .child(disclosure_chevron(
+            p,
+            format!("repo-chev-{}", repo.id),
+            is_expanded,
+            move |s: &mut AppState| s.toggle_repo_expanded(&repo_id_chevron),
+        ))
+        .child(tri_checkbox(
+            k,
+            format!("repo-cb-{}", repo.id),
+            format!("Select all artifacts in {}", repo.display_name),
+            AppState::repo_checkbox_state(repo),
+            false,
+            move |s: &mut AppState| s.toggle_repo_selection(&repo_id_check),
+        ))
+        .child(info_col)
+        .child(el().grow(1.0))
+        .child(exclude_btn)
+        .child(age_pill)
+        .child(
+            el().min_w(72.0).justify_end().child(
+                text(format_bytes(repo.total_size_bytes()))
+                    .font(tabular(12.5, 500.0))
+                    .color(p.text),
+            ),
+        )
+        .child(pin_btn);
+
+    let mut group = col()
+        .key(format!("repo-group-{}", repo.id))
+        .w_full()
+        .child(header);
+
+    if is_expanded {
+        let mut leaves = col().w_full().pb(6.0);
+        for art in &repo.artifacts {
+            let repo_id_row = repo.id.clone();
+            let art_id_row = art.id.clone();
+            let repo_id_cb = repo.id.clone();
+            let art_id_cb = art.id.clone();
+            let reveal_path = art.path.clone();
+
+            let mut leaf = row()
+                .key(format!("artifact-{}", art.id))
+                .w_full()
+                .pl(76.0)
+                .pr(14.0)
+                .py(6.0)
+                .center_y()
+                .gap(9.0)
+                .hover(p.row_hover)
+                .on_press(move |s: &mut AppState| {
+                    s.toggle_artifact_selection(&repo_id_row, &art_id_row)
+                })
+                .child(tri_checkbox(
+                    k,
+                    format!("art-cb-{}", art.id),
+                    format!("Select {}", art.relative_path),
+                    if art.is_selected {
+                        TriState::Checked
+                    } else {
+                        TriState::Unchecked
+                    },
+                    false,
+                    move |s: &mut AppState| s.toggle_artifact_selection(&repo_id_cb, &art_id_cb),
+                ))
+                .child(icon(icons::artifact_icon(art.kind), 13.0).color(p.text_secondary))
+                .child(
+                    text(art.relative_path.as_str())
+                        .font(mono(12.5, 400.0))
+                        .color(p.text),
+                )
+                .child(
+                    Badge::new(art.kind.display_name())
+                        .colors(p.accent.alpha(0.13), p.accent, None)
+                        .build(k),
+                );
+
+            if !art.is_stale {
+                leaf = leaf.child(
+                    Badge::new("Recent")
+                        .colors(p.green.alpha(0.15), p.green, None)
+                        .build(k),
+                );
+            }
+
+            let reveal_label = if cfg!(target_os = "macos") {
+                "Reveal in Finder"
+            } else if cfg!(target_os = "windows") {
+                "Reveal in Explorer"
+            } else {
+                "Reveal in File Manager"
+            };
+
+            let reveal_btn = IconButton::new(&icons::EXTERNAL)
+                .label(reveal_label)
+                .help(reveal_label)
+                .variant(IconButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |_: &mut AppState, tx: &mut Tx| {
+                    let _ = tx.reveal_path(&reveal_path);
+                })
+                .build(k)
+                .key(format!("reveal-{}", art.id));
+
+            leaf = leaf
+                .child(el().grow(1.0))
+                .child(
+                    text(format_bytes(art.size_bytes))
+                        .font(tabular(12.5, 400.0))
+                        .color(p.text_secondary),
+                )
+                .child(reveal_btn);
+
+            leaves = leaves.child(leaf);
+        }
+        group = group.child(leaves);
+    }
+
+    group
+}
+
+fn system_section(
+    s: &AppState,
+    p: &Palette,
+    k: &Kit,
+    sys_total: u64,
+    has_available_sys: bool,
+) -> El {
+    let available_count = s.system_items.iter().filter(|i| i.is_available).count();
+
+    let mut header = row()
+        .key("system-header")
+        .w_full()
+        .pl(30.0)
+        .pr(14.0)
+        .py(10.0)
+        .center_y()
+        .gap(10.0)
+        .hover(p.row_hover)
+        .on_press(|s: &mut AppState| s.is_system_section_expanded = !s.is_system_section_expanded)
+        .child(disclosure_chevron(
+            p,
+            "system-chevron",
+            s.is_system_section_expanded,
+            |s: &mut AppState| s.is_system_section_expanded = !s.is_system_section_expanded,
+        ))
+        .child(tri_checkbox(
+            k,
+            "system-checkbox",
+            "Select all system cleanup tasks",
+            s.system_checkbox_state(),
+            !has_available_sys,
+            |s: &mut AppState| s.toggle_all_system_items_selection(),
+        ))
+        .child(icon(&icons::WRENCH, 14.0).color(p.accent))
+        .child(
+            text("System & Package Managers")
+                .font(sans(13.5, 600.0))
+                .color(p.text),
+        )
+        .child(count_pill(p, available_count))
+        .child(el().grow(1.0));
+
+    if sys_total > 0 {
+        header = header.child(
+            text(format_bytes(sys_total))
+                .font(tabular(12.5, 500.0))
+                .color(p.text_secondary),
+        );
+    }
+
+    let mut section = col().key("system-section").w_full().child(header);
+
+    if s.is_system_section_expanded {
+        let last_idx = s.system_items.len().saturating_sub(1);
+        for (idx, item) in s.system_items.iter().enumerate() {
+            section = section.child(system_item_row(p, k, item));
+            if idx < last_idx {
+                section = section.child(thin_divider(p, 56.0));
+            }
+        }
+    }
+
+    section
+}
+
+fn system_item_row(p: &Palette, k: &Kit, item: &SystemCleanupItem) -> El {
+    let kind_row = item.id;
+    let kind_cb = item.id;
+    let is_available = item.is_available;
+
+    let trailing = if let Some(size) = item.estimated_size_bytes {
+        text(format_bytes(size))
+            .font(tabular(12.5, 400.0))
+            .color(p.text_secondary)
+    } else {
+        text(if is_available {
+            "CLI task"
+        } else {
+            "Unavailable"
+        })
+        .font(sans(11.5, 400.0))
+        .color(p.text_muted)
+    };
+
+    let mut r = row()
+        .key(format!("sys-{}", item.id.id()))
+        .w_full()
+        .pl(56.0)
+        .pr(14.0)
+        .py(9.0)
+        .center_y()
+        .gap(10.0);
+
+    if is_available {
+        r = r
+            .hover(p.row_hover)
+            .on_press(move |s: &mut AppState| s.toggle_system_item(kind_row));
+    }
+
+    r.child(tri_checkbox(
+        k,
+        format!("sys-cb-{}", item.id.id()),
+        format!("Select {}", item.title),
+        if item.is_selected {
+            TriState::Checked
+        } else {
+            TriState::Unchecked
+        },
+        !is_available,
+        move |s: &mut AppState| s.toggle_system_item(kind_cb),
+    ))
+    .child(
+        col()
+            .gap(2.0)
+            .child(
+                text(item.title.as_str())
+                    .font(sans(13.5, 500.0))
+                    .color(if is_available { p.text } else { p.text_muted }),
+            )
+            .child(
+                text(item.command_description.as_str())
+                    .font(mono(11.5, 400.0))
+                    .color(p.text_secondary),
+            ),
+    )
+    .child(el().grow(1.0))
+    .child(trailing)
+}
+
+fn empty_repos_view(s: &AppState, p: &Palette) -> El {
+    let headline = if s.is_scanning {
+        "Scanning..."
+    } else {
+        "No matching build artifacts found"
+    };
+    let hint = if s.config.watched_folders.is_empty() {
+        "Add a folder in Settings to start scanning."
+    } else if s.config.show_stale_only {
+        "Turn off \"Stale repos only\" in Settings to see active repos."
+    } else {
+        "Try clearing the filter or rescanning."
+    };
+
+    col()
+        .key("empty-repos")
+        .w_full()
+        .py(28.0)
+        .center()
+        .gap(6.0)
+        .child(
+            icon(
+                if s.is_scanning {
+                    &glyphs::SEARCH
+                } else {
+                    &icons::CHECK_CIRCLE
+                },
+                22.0,
+            )
+            .color(p.text_muted),
+        )
+        .child(text(headline).font(sans(13.5, 500.0)).color(p.text))
+        .child(text(hint).font(sans(12.0, 400.0)).color(p.text_secondary))
+}
+
+fn cleanup_footer(s: &AppState, p: &Palette, k: &Kit) -> El {
+    let selected_count = s.selected_artifact_count() + s.selected_system_count();
+    let summary_text = if selected_count > 0 {
+        format!(
+            "{} selected ({} item{})",
+            format_bytes(s.selected_bytes()),
+            selected_count,
+            if selected_count == 1 { "" } else { "s" }
+        )
+    } else {
+        format!("{} selected", format_bytes(0))
+    };
+
+    let clean_label = if s.is_cleaning {
+        "Cleaning..."
+    } else {
+        "Clean selected"
+    };
+    let clean_disabled = !s.has_selection() || s.is_cleaning || s.is_scanning;
+
+    row()
+        .key("footer")
+        .w_full()
+        .px(20.0)
+        .py(14.0)
+        .center_y()
+        .justify_between()
+        .child(
+            row()
+                .center_y()
+                .gap(10.0)
+                .child(
+                    text(summary_text)
+                        .key("selected-summary")
+                        .font(tabular(14.0, 600.0))
+                        .color(p.text),
+                )
+                .child(
+                    Badge::new(s.config.clean_mode.display_name())
+                        .variant(if s.config.clean_mode == CleanMode::DeletePermanently {
+                            BadgeVariant::Warning
+                        } else {
+                            BadgeVariant::Neutral
+                        })
+                        .build(k),
+                ),
+        )
+        .child(
+            Button::new(clean_label)
+                .variant(if s.config.clean_mode == CleanMode::DeletePermanently {
+                    ButtonVariant::Danger
+                } else {
+                    ButtonVariant::Contrast
+                })
+                .control_size(ControlSize::Regular)
+                .leading_with(|ink| icon(&icons::TRASH, 14.0).color(ink))
+                .help(s.config.clean_mode.display_name())
+                .disabled(clean_disabled)
+                .on_press(|s: &mut AppState| s.show_confirm_clean = true)
+                .build(k)
+                .key("btn-clean-selected"),
+        )
+}
+
+fn build_confirm_clean_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
+    let title = format!(
+        "Clean {} folder(s) and {} system task(s)?",
+        s.selected_artifact_count(),
+        s.selected_system_count()
+    );
+    let desc = format!(
+        "Estimated space to free: {}. Mode: {}.",
+        format_bytes(s.selected_bytes()),
+        s.config.clean_mode.display_name()
+    );
+
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(space::S2)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Outline)
+                .on_press(|s: &mut AppState| s.show_confirm_clean = false)
+                .build(k)
+                .key("confirm-clean-cancel"),
+        )
+        .child(
+            Button::new(s.config.clean_mode.display_name())
+                .variant(ButtonVariant::Danger)
+                .on_press(|s: &mut AppState| s.clean_selected())
+                .build(k)
+                .key("confirm-clean-proceed"),
+        );
+
+    Dialog::alert("confirm-clean-dialog", title)
+        .open(s.show_confirm_clean)
+        .width(460.0)
+        .fit()
+        .body_padded(true)
+        .description(desc)
+        .child(
+            text(if s.config.clean_mode == CleanMode::DeletePermanently {
+                "Permanent deletion cannot be undone."
+            } else {
+                "Project folders will be moved to Trash. Package manager CLI tasks run immediately."
+            })
+            .font(sans(12.5, 400.0))
+            .color(p.text_secondary)
+            .wrap(),
+        )
+        .footer(footer)
+        .on_close(|s: &mut AppState| s.show_confirm_clean = false)
+        .build(k, overlays);
+}
+
+fn build_exclude_confirm_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
+    let path_str = s
+        .pending_exclude
+        .as_ref()
+        .map(|e| e.root_path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(space::S2)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Outline)
+                .on_press(|s: &mut AppState| s.pending_exclude = None)
+                .build(k)
+                .key("exclude-cancel"),
+        )
+        .child(
+            Button::new("Add .noclean")
+                .variant(ButtonVariant::Contrast)
+                .on_press(|s: &mut AppState| s.confirm_exclude_repo())
+                .build(k)
+                .key("exclude-confirm"),
+        );
+
+    Dialog::alert("exclude-confirm-dialog", "Never clean this repo?")
+        .open(s.pending_exclude.is_some())
+        .width(460.0)
+        .fit()
+        .body_padded(true)
+        .child(
+            text(format!(
+                "MacClean will add an empty .noclean file to {path_str}. Git may show it as untracked. MacClean will skip this repo until you remove the file and scan again."
+            ))
+            .font(sans(13.0, 400.0))
+            .color(p.text_secondary)
+            .wrap(),
+        )
+        .footer(footer)
+        .on_close(|s: &mut AppState| s.pending_exclude = None)
+        .build(k, overlays);
+}
+
+fn build_exclude_error_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
+    let msg = s.exclude_error.clone().unwrap_or_default();
+    let footer = row().w_full().justify_end().child(
+        Button::new("OK")
+            .variant(ButtonVariant::Contrast)
+            .on_press(|s: &mut AppState| s.exclude_error = None)
+            .build(k)
+            .key("exclude-error-ok"),
+    );
+
+    Dialog::alert("exclude-error-dialog", "Couldn't add .noclean")
+        .open(s.exclude_error.is_some())
+        .width(400.0)
+        .fit()
+        .body_padded(true)
+        .child(text(msg).font(sans(13.0, 400.0)).color(p.red).wrap())
+        .footer(footer)
+        .on_close(|s: &mut AppState| s.exclude_error = None)
+        .build(k, overlays);
+}
+
+fn build_settings_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
+    // 1. Watched folders
+    let mut folders_col = col().w_full().gap(6.0);
+    if s.config.watched_folders.is_empty() {
+        folders_col = folders_col.child(
+            text("No folders selected")
+                .font(sans(12.5, 400.0))
+                .color(p.text_muted),
+        );
+    } else {
+        for folder in &s.config.watched_folders {
+            let folder_rm = folder.clone();
+            folders_col = folders_col.child(
+                row()
+                    .key(format!("watched-{folder}"))
+                    .w_full()
+                    .px(10.0)
+                    .py(7.0)
+                    .center_y()
+                    .gap(8.0)
+                    .radius(8.0)
+                    .fill(p.pill_bg)
+                    .child(icon(&icons::FOLDER, 14.0).color(p.accent))
+                    .child(
+                        text(abbreviate_home(folder))
+                            .font(mono(12.0, 400.0))
+                            .color(p.text),
+                    )
+                    .child(el().grow(1.0))
+                    .child(
+                        IconButton::new(&icons::MINUS)
+                            .label(format!("Remove {folder}"))
+                            .help("Remove folder")
+                            .variant(IconButtonVariant::Ghost)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |s: &mut AppState| s.remove_watched_folder(&folder_rm))
+                            .build(k)
+                            .key(format!("rm-folder-{folder}")),
+                    ),
+            );
+        }
+    }
+
+    let add_folder_btn = Button::new("Add folder...")
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .leading_with(|ink| icon(&icons::PLUS, 13.0).color(ink))
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.add_watched_folder_dialog(tx))
+        .build(k)
+        .key("btn-add-folder");
+
+    let folders_section = settings_section(
+        p,
+        "Watched folders",
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(folders_col)
+            .child(add_folder_btn),
+    );
+
+    // 2. Age thresholds
+    let t = &s.config.thresholds;
+    let thresholds_col = col()
+        .w_full()
+        .gap(6.0)
+        .child(threshold_row(
+            p,
+            k,
+            "JS / Bun",
+            ThresholdField::Js,
+            t.js_days,
+        ))
+        .child(threshold_row(
+            p,
+            k,
+            "Rust",
+            ThresholdField::Rust,
+            t.rust_days,
+        ))
+        .child(threshold_row(
+            p,
+            k,
+            "Android",
+            ThresholdField::Android,
+            t.android_days,
+        ))
+        .child(threshold_row(
+            p,
+            k,
+            "Swift",
+            ThresholdField::Swift,
+            t.swift_days,
+        ))
+        .child(threshold_row(
+            p,
+            k,
+            "Python",
+            ThresholdField::Python,
+            t.python_days,
+        ))
+        .child(threshold_row(
+            p,
+            k,
+            "Nix GC",
+            ThresholdField::NixGc,
+            t.nix_gc_days,
+        ));
+    let thresholds_section = settings_section(p, "Age thresholds", thresholds_col);
+
+    // 3. Cleanup behavior
+    let mode_labels = [
+        CleanMode::MoveToTrash.display_name(),
+        CleanMode::DeletePermanently.display_name(),
+    ];
+    let selected_mode = match s.config.clean_mode {
+        CleanMode::MoveToTrash => Some(0),
+        CleanMode::DeletePermanently => Some(1),
+    };
+    let mode_control = SegmentedControl::new(&mode_labels, selected_mode)
+        .key("clean-mode-segmented")
+        .label("Cleanup mode")
+        .fit()
+        .on_pick(|s: &mut AppState, idx: usize, _: &mut Tx| {
+            let mode = if idx == 1 {
+                CleanMode::DeletePermanently
+            } else {
+                CleanMode::MoveToTrash
+            };
+            s.set_clean_mode(mode);
+        })
+        .build(k);
+
+    let stale_row = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(
+            col()
+                .gap(1.0)
+                .child(
+                    text("Stale repos only")
+                        .font(sans(13.0, 500.0))
+                        .color(p.text),
+                )
+                .child(
+                    text("Hide repositories with no stale artifacts")
+                        .font(sans(11.5, 400.0))
+                        .color(p.text_secondary),
+                ),
+        )
+        .child(
+            Switch::new(s.config.show_stale_only)
+                .key("switch-stale-only")
+                .label("Stale repos only")
+                .hide_label()
+                .on_toggle(|s: &mut AppState| s.toggle_show_stale_only())
+                .build(k),
+        );
+
+    let cleanup_section = settings_section(
+        p,
+        "Cleanup",
+        col()
+            .w_full()
+            .gap(12.0)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(text("Mode").font(sans(13.0, 500.0)).color(p.text))
+                    .child(mode_control),
+            )
+            .child(Divider::horizontal().build(k))
+            .child(stale_row),
+    );
+
+    let footer = row().w_full().justify_end().child(
+        Button::new("Done")
+            .variant(ButtonVariant::Contrast)
+            .on_press(|s: &mut AppState| s.show_settings = false)
+            .build(k)
+            .key("settings-done"),
+    );
+
+    Dialog::new("settings-dialog", "Settings")
+        .open(s.show_settings)
+        .width(540.0)
+        .height(560.0)
+        .body_padded(true)
+        .body_scrollable(true)
+        .child(
+            col()
+                .w_full()
+                .gap(16.0)
+                .child(folders_section)
+                .child(thresholds_section)
+                .child(cleanup_section),
+        )
+        .footer(footer)
+        .on_close(|s: &mut AppState| s.show_settings = false)
+        .build(k, overlays);
+}
+
+fn settings_section(p: &Palette, title: &'static str, body: El) -> El {
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(text(title).font(sans(11.5, 600.0)).color(p.text_secondary))
+        .child(
+            col()
+                .w_full()
+                .px(12.0)
+                .py(12.0)
+                .radius(10.0)
+                .fill(p.bg)
+                .border(1.0, p.card_border)
+                .child(body),
+        )
+}
+
+fn threshold_row(
+    p: &Palette,
+    k: &Kit,
+    label: &'static str,
+    field: ThresholdField,
+    days: u32,
+) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(text(label).font(sans(13.0, 400.0)).color(p.text))
+        .child(
+            row()
+                .center_y()
+                .gap(6.0)
+                .child(
+                    IconButton::new(&icons::MINUS)
+                        .label(format!("Decrease {label} threshold"))
+                        .variant(IconButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .disabled(days <= 1)
+                        .on_press(move |s: &mut AppState| s.adjust_threshold(field, -1))
+                        .build(k)
+                        .key(format!("dec-{label}")),
+                )
+                .child(
+                    el().w(44.0).center().child(
+                        text(format!("{days}d"))
+                            .font(tabular(12.5, 500.0))
+                            .color(p.text),
+                    ),
+                )
+                .child(
+                    IconButton::new(&icons::PLUS)
+                        .label(format!("Increase {label} threshold"))
+                        .variant(IconButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .disabled(days >= 365)
+                        .on_press(move |s: &mut AppState| s.adjust_threshold(field, 1))
+                        .build(k)
+                        .key(format!("inc-{label}")),
+                ),
+        )
+}
+
+fn build_activity_log_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
+    let body = if s.log_entries.is_empty() {
+        col().w_full().py(48.0).center().child(
+            text("No cleanup actions run yet.")
+                .font(sans(13.0, 400.0))
+                .color(p.text_secondary),
+        )
+    } else {
+        let mut list = col().w_full().gap(8.0);
+        for entry in &s.log_entries {
+            let mut item = row()
+                .key(format!("log-{}", entry.id))
+                .w_full()
+                .px(10.0)
+                .py(10.0)
+                .radius(8.0)
+                .fill(p.bg)
+                .border(1.0, p.card_border)
+                .gap(10.0)
+                .child(
+                    icon(
+                        if entry.succeeded {
+                            &icons::CHECK_CIRCLE
+                        } else {
+                            &icons::WARNING
+                        },
+                        15.0,
+                    )
+                    .color(if entry.succeeded { p.green } else { p.red }),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(entry.target.as_str())
+                                .font(mono(12.0, 400.0))
+                                .color(p.text),
+                        )
+                        .child(
+                            text(entry.detail.as_str())
+                                .font(sans(11.5, 400.0))
+                                .color(p.text_secondary),
+                        ),
+                );
+            if let Some(freed) = entry.freed_bytes {
+                item = item.child(
+                    text(format_bytes(freed))
+                        .font(tabular(12.0, 400.0))
+                        .color(p.text_secondary),
+                );
+            }
+            list = list.child(item);
+        }
+        list
+    };
+
+    let footer = row().w_full().justify_end().child(
+        Button::new("Done")
+            .variant(ButtonVariant::Contrast)
+            .on_press(|s: &mut AppState| s.show_log_sheet = false)
+            .build(k)
+            .key("log-done"),
+    );
+
+    Dialog::new("activity-log-dialog", "Cleanup Activity Log")
+        .open(s.show_log_sheet)
+        .width(620.0)
+        .height(420.0)
+        .body_padded(true)
+        .body_scrollable(true)
+        .child(body)
+        .footer(footer)
+        .on_close(|s: &mut AppState| s.show_log_sheet = false)
+        .build(k, overlays);
+}
+
+fn tri_checkbox(
+    k: &Kit,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    state: TriState,
+    disabled: bool,
+    on_toggle: impl Fn(&mut AppState) + 'static,
+) -> El {
+    let key_str = key.into();
+    el().key(key_str).child(
+        Checkbox::new(state == TriState::Checked)
+            .indeterminate(state == TriState::Indeterminate)
+            .label(label)
+            .hide_label()
+            .disabled(disabled)
+            .on_toggle(on_toggle)
+            .build(k),
+    )
+}
+
+fn disclosure_chevron(
+    p: &Palette,
+    key: impl Into<String>,
+    expanded: bool,
+    on_press: impl Fn(&mut AppState) + 'static,
+) -> El {
+    el().key(key.into())
+        .role("button")
+        .label(if expanded { "Collapse" } else { "Expand" })
+        .focusable(true)
+        .size(18.0, 18.0)
+        .center()
+        .radius(4.0)
+        .motion(motion::SNAPPY)
+        .hover(p.row_hover)
+        .on_press(on_press)
+        .child(
+            icon(
+                if expanded {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                12.0,
+            )
+            .color(p.text_secondary),
+        )
+}
+
+fn count_pill(p: &Palette, count: usize) -> El {
+    el().px(7.0).py(2.0).radius(999.0).fill(p.pill_bg).child(
+        text(count.to_string())
+            .font(tabular(11.0, 500.0))
+            .color(p.text_secondary),
+    )
+}
+
+fn thin_divider(p: &Palette, leading: f32) -> El {
+    el().w_full()
+        .pl(leading)
+        .child(el().w_full().h(1.0).fill(p.divider))
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use super::*;
+
+    #[test]
+    fn headless_demo_renders_and_toggles_selection() {
+        let mut state = AppState::default();
+        state.apply_demo_scene();
+        let initial_selected = state.selected_artifact_count();
+        assert_eq!(initial_selected, 5);
+
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), env);
+        rt.frame(0.0);
+
+        let (x, y) = rt.find("btn-clear-selection").expect("clear button exists");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+
+        assert_eq!(rt.state.selected_artifact_count(), 0);
+        assert!(!rt.state.has_selection());
+
+        let (sx, sy) = rt.find("btn-select-stale").expect("select stale exists");
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(1.0 / 60.0);
+
+        assert_eq!(rt.state.selected_artifact_count(), 5);
+    }
+
+    #[test]
+    fn headless_opens_settings_and_confirm_dialogs() {
+        let mut state = AppState::default();
+        state.apply_demo_scene();
+        let env = Env {
+            system_dark: false,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), env);
+        rt.frame(0.0);
+
+        let (x, y) = rt.find("btn-settings").expect("settings button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.show_settings);
+
+        let (dx, dy) = rt.find("settings-done").expect("settings done button");
+        rt.pointer_down(dx, dy);
+        rt.pointer_up(dx, dy);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.show_settings);
+
+        let (cx, cy) = rt
+            .find("btn-clean-selected")
+            .expect("clean selected button");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.show_confirm_clean);
+    }
+}

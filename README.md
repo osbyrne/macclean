@@ -1,6 +1,6 @@
 # MacClean
 
-A native macOS SwiftUI utility for reviewing and cleaning stale developer build artifacts and package manager caches with full visibility before anything is deleted.
+A cross-platform, native GPU-rendered utility written in **Rust** and **[Rune](https://github.com/anomalyco/rune)** for reviewing and cleaning stale developer build artifacts and package manager caches across **macOS**, **Windows**, and **Linux** (including **Flatpak** and **NixOS**) with full visibility before anything is deleted.
 
 ![MacClean Screenshot](Assets/screenshot.png)
 
@@ -13,20 +13,67 @@ A native macOS SwiftUI utility for reviewing and cleaning stale developer build 
   - **Android**: `.gradle`, `build`, `app/build`, `.cxx` (default: 14 days)
   - **Swift**: `.build` (default: 14 days)
   - **Python**: `.venv`, `venv`, `__pycache__` (default: 14 days)
-- **System & package managers**: Clean Bun global cache (`~/.bun/install/cache`), Xcode `DerivedData`, Homebrew (`brew cleanup --prune=all`), Nix garbage collection (`nix-collect-garbage`), and `nix store optimise`.
-- **Safe by default**: Uses **Move to Trash** by default (with an option for permanent deletion), and logs every cleanup. Pin a repo to prevent automatic selection. Hover over a repo and choose **Never clean this repo** to add an empty `.noclean` file at its root after confirmation. Scans skip marked repos until you remove the file and rescan.
+- **Cross-platform system & package manager cleanup**:
+  - **All platforms**: Bun global cache, Cargo registry cache, npm cache.
+  - **macOS**: Xcode `DerivedData`, Homebrew (`brew cleanup --prune=all`), Nix garbage collection, and `nix store optimise`.
+  - **Linux**: Homebrew (Linuxbrew), Nix garbage collection, `nix store optimise`, and Flatpak unused runtimes.
+  - **Windows**: Scoop download cache.
+- **Safe by default**: Uses **Move to Trash** / **Move to Recycle Bin** by default (with an option for permanent deletion) and logs every cleanup. Pin a repo to prevent automatic selection, or choose **Never clean** to write an empty `.noclean` marker file at the repo root after confirmation.
 
-## Build & Install
+## Install
+
+Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/macclean/releases/latest):
+
+- **macOS**: Download `MacClean-<version>.dmg` and drag **MacClean** to Applications.
+- **Windows**: Download and run `MacClean-<version>-x86_64.msi`.
+- **Linux (Flatpak)**: Download `MacClean-<version>-x86_64.flatpak` and install:
+  ```sh
+  flatpak install --user MacClean-<version>-x86_64.flatpak
+  ```
+- **NixOS / Nix**: Run directly or add this flake to your NixOS configuration:
+  ```sh
+  nix run github:osbyrne/macclean
+  ```
+  Or in your NixOS `flake.nix`:
+  ```nix
+  inputs.macclean.url = "github:osbyrne/macclean";
+  # Then add `inputs.macclean.packages.${pkgs.system}.default` to `environment.systemPackages`,
+  # or use `inputs.macclean.overlays.default` for `pkgs.macclean`.
+  ```
+
+## Development
+
+The Rune framework revision and Rust toolchain are pinned with Nix in `flake.nix` and `flake.lock`.
 
 ```bash
+# Enter the pinned Rust + Rune dev shell
+nix develop
+
 # Run in development
-swift run
+cargo run
 
-# Run unit tests
-swift test
+# Run unit and headless UI tests
+cargo test
 
-# Build release .app bundle and install to /Applications/MacClean.app
+# Run formatting, lints, and Nix flake checks (including Rune pin verification)
+cargo clippy --all-targets -- -D warnings
+nix flake check
+
+# Render a headless UI snapshot without opening a window
+cargo run -- --snap demo.png --scene demo --theme dark
+
+# Build release macOS .app bundle and install to /Applications/MacClean.app
 ./scripts/build-app.sh --install
+```
+
+### Updating the pinned Rune version
+
+Nix (`flake.lock`) is the source of truth for the pinned `anomalyco/rune` commit:
+
+```bash
+nix flake update rune
+./scripts/sync-rune-pin.sh
+nix flake check
 ```
 
 ## Website
@@ -71,8 +118,8 @@ GITHUB_TOKEN="$(gh auth token)" bun alchemy deploy --config stacks/github.ts --p
 For manual recovery from `docs/`, run `bun run deploy --profile osbyrne --adopt`
 and then `bun verify.ts`.
 
-The site also rebuilds after a successful Release DMG workflow or a manual
-GitHub release change. The build reads GitHub’s latest published release and
+The site also rebuilds after a successful Release workflow or a manual
+GitHub release change. The build reads GitHub's latest published release and
 embeds its tag and DMG URL together. The browser checks again on page load
 and when the tab becomes visible. If that check fails, the built values
 remain in place. If no suitable DMG exists, the button opens the latest

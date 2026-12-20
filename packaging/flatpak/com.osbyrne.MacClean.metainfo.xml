@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.osbyrne.MacClean</id>
+  <name>MacClean</name>
+  <summary>Review and clean stale developer build artifacts and package caches</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      MacClean is a native GPU-rendered desktop utility written in Rust and Rune
+      for reviewing and cleaning stale developer build folders (node_modules,
+      Cargo target, Gradle build, Swift .build, Python virtual environments) and
+      package manager caches with full visibility before anything is removed.
+    </p>
+    <p>
+      Features include a recursive tri-state tree, per-ecosystem age thresholds,
+      repo pinning and .noclean exclusions, Trash-by-default safety, and an
+      activity log.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.osbyrne.MacClean.desktop</launchable>
+  <url type="homepage">https://github.com/osbyrne/macclean</url>
+  <url type="bugtracker">https://github.com/osbyrne/macclean/issues</url>
+  <developer id="com.osbyrne">
+    <name>osbyrne</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.3.0" date="2026-12-20">
+      <description>
+        <p>Full cross-platform Rust and Rune rewrite supporting macOS, Windows, and Linux.</p>
+      </description>
+    </release>
+  </releases>
+</component>

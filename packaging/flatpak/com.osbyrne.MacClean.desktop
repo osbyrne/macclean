@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=MacClean
+Comment=Review and clean stale developer build artifacts and package caches
+Exec=MacClean
+Icon=com.osbyrne.MacClean
+Terminal=false
+Type=Application
+Categories=Development;System;Utility;
+Keywords=clean;disk;cache;node_modules;target;rust;developer;
+StartupWMClass=com.osbyrne.MacClean

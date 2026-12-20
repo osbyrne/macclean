@@ -3,16 +3,21 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="MacClean"
-BUNDLE_ID="com.osbyrne.macclean"
-APP_VERSION="${VERSION:-0.2.0}"
+BUNDLE_ID="com.osbyrne.MacClean"
+APP_VERSION="${VERSION:-0.3.0}"
 APP_DIR="$ROOT_DIR/$APP_NAME.app"
 INSTALL_DIR="/Applications/$APP_NAME.app"
 
 echo "Building $APP_NAME (release)..."
 cd "$ROOT_DIR"
-swift build -c release
 
-BIN_PATH="$(swift build -c release --show-bin-path)/$APP_NAME"
+if [[ -n "${BIN_PATH:-}" && -x "${BIN_PATH}" ]]; then
+  echo "Using prebuilt binary at $BIN_PATH"
+else
+  cargo build --release --locked
+  BIN_PATH="$ROOT_DIR/target/release/$APP_NAME"
+fi
+
 if [[ ! -x "$BIN_PATH" ]]; then
   echo "Error: built binary not found at $BIN_PATH" >&2
   exit 1
@@ -51,7 +56,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key>
   <string>$APP_VERSION</string>
   <key>CFBundleVersion</key>
-  <string>2</string>
+  <string>$APP_VERSION</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
@@ -60,7 +65,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-codesign --force --deep --sign - "$APP_DIR"
+SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR"
 
 if [[ "${1:-}" == "--install" ]]; then
   echo "Installing to $INSTALL_DIR..."

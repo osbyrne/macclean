@@ -1,0 +1,36 @@
+id: com.osbyrne.MacClean
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: MacClean
+
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  # Developer cleanup needs read/write access to project directories and caches in $HOME.
+  - --filesystem=home
+  # Native folder picker, theme preference, and "Reveal in File Manager" over D-Bus.
+  - --talk-name=org.freedesktop.FileManager1
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.portal.FileChooser
+  - --talk-name=org.freedesktop.portal.Settings
+
+modules:
+  - name: macclean
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 MacClean /app/bin/MacClean
+      - install -Dm644 com.osbyrne.MacClean.desktop /app/share/applications/com.osbyrne.MacClean.desktop
+      - install -Dm644 com.osbyrne.MacClean.metainfo.xml /app/share/metainfo/com.osbyrne.MacClean.metainfo.xml
+      - install -Dm644 AppIcon-1024.png /app/share/icons/hicolor/512x512/apps/com.osbyrne.MacClean.png
+    sources:
+      - type: file
+        path: ../../target/release/MacClean
+      - type: file
+        path: com.osbyrne.MacClean.desktop
+      - type: file
+        path: com.osbyrne.MacClean.metainfo.xml
+      - type: file
+        path: ../../Assets/AppIcon-1024.png

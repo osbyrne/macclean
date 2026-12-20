@@ -1,0 +1,63 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use rune::{App, AppSpec, ColorScheme, MacWindowOptions};
+
+use macclean::ui::state::AppState;
+use macclean::ui::view::{handle_key, view};
+
+fn scene_demo(s: &mut AppState) {
+    s.apply_demo_scene();
+}
+
+fn scene_settings(s: &mut AppState) {
+    s.apply_demo_scene();
+    s.show_settings = true;
+}
+
+fn scene_confirm(s: &mut AppState) {
+    s.apply_demo_scene();
+    s.show_confirm_clean = true;
+}
+
+fn scene_log(s: &mut AppState) {
+    s.apply_demo_scene();
+    s.show_log_sheet = true;
+}
+
+fn main() {
+    rune::set_app_id("com.osbyrne.MacClean");
+
+    let spec = AppSpec::<AppState> {
+        min_size: Some((760.0, 520.0)),
+        scenes: &[
+            ("demo", scene_demo),
+            ("settings", scene_settings),
+            ("confirm", scene_confirm),
+            ("log", scene_log),
+        ],
+        on_key: Some(handle_key),
+        ..AppSpec::new("MacClean", (960.0, 640.0), AppState::default, view)
+    };
+
+    let app = App::new(spec)
+        .color_scheme(ColorScheme::System)
+        .macos_window(MacWindowOptions::default());
+
+    let handle = app.handle();
+    let ready_handle = handle.clone();
+    app.init(move || AppState {
+        app_handle: Some(handle),
+        ..AppState::default()
+    })
+    .on_ready(move |_| {
+        if rune::is_headless() {
+            return;
+        }
+        ready_handle.update(|s, _| {
+            if !s.has_initial_scan && !s.config.watched_folders.is_empty() {
+                s.scan_now();
+            }
+        });
+    })
+    .run();
+}

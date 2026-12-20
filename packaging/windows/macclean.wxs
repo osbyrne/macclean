@@ -1,0 +1,54 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="MacClean"
+    Manufacturer="osbyrne"
+    Version="$(var.Version)"
+    UpgradeCode="8E3B9C1A-4D2F-4F7A-9B83-2A6C1E9D4F51"
+    Scope="perMachine">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of MacClean is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="MacCleanIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="MacCleanIcon.ico" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/osbyrne/macclean" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="MacClean">
+        <Component Id="MainExecutable" Guid="B5D1C42E-7A34-4B68-8F91-3C1E7A5D9B02">
+          <File
+            Id="MacCleanExe"
+            Source="$(var.BinPath)"
+            KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="MacClean">
+        <Component Id="StartMenuShortcut" Guid="4F7D2A9E-6C1B-48A3-9E12-7D8F3B2C6A10">
+          <Shortcut
+            Id="MacCleanStartMenuShortcut"
+            Name="MacClean"
+            Description="Review and clean stale developer build artifacts and package caches"
+            Target="[INSTALLFOLDER]MacClean.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="MacCleanIcon.ico" />
+          <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+          <RegistryValue
+            Root="HKCU"
+            Key="Software\osbyrne\MacClean"
+            Name="installed"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainApplication" Title="MacClean" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

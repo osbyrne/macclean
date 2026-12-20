@@ -1,0 +1,309 @@
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArtifactKind {
+    Javascript,
+    Rust,
+    Android,
+    Swift,
+    Python,
+}
+
+impl ArtifactKind {
+    pub const ALL: [ArtifactKind; 5] = [
+        ArtifactKind::Javascript,
+        ArtifactKind::Rust,
+        ArtifactKind::Android,
+        ArtifactKind::Swift,
+        ArtifactKind::Python,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ArtifactKind::Javascript => "JS / Bun",
+            ArtifactKind::Rust => "Rust",
+            ArtifactKind::Android => "Android",
+            ArtifactKind::Swift => "Swift",
+            ArtifactKind::Python => "Python",
+        }
+    }
+
+    pub fn default_max_age_days(self) -> u32 {
+        match self {
+            ArtifactKind::Javascript => 7,
+            ArtifactKind::Rust => 30,
+            ArtifactKind::Android => 14,
+            ArtifactKind::Swift => 14,
+            ArtifactKind::Python => 14,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactItem {
+    pub id: String,
+    pub path: PathBuf,
+    pub relative_path: String,
+    pub kind: ArtifactKind,
+    pub size_bytes: u64,
+    pub is_stale: bool,
+    pub is_selected: bool,
+}
+
+impl ArtifactItem {
+    pub fn new(
+        path: PathBuf,
+        relative_path: String,
+        kind: ArtifactKind,
+        size_bytes: u64,
+        is_stale: bool,
+        is_selected: bool,
+    ) -> Self {
+        let id = path.to_string_lossy().into_owned();
+        Self {
+            id,
+            path,
+            relative_path,
+            kind,
+            size_bytes,
+            is_stale,
+            is_selected,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoGroup {
+    pub id: String,
+    pub root_path: PathBuf,
+    pub display_name: String,
+    pub parent_path: String,
+    pub last_activity: SystemTime,
+    pub artifacts: Vec<ArtifactItem>,
+    pub is_pinned: bool,
+}
+
+impl RepoGroup {
+    pub fn new(
+        root_path: PathBuf,
+        display_name: String,
+        parent_path: String,
+        last_activity: SystemTime,
+        artifacts: Vec<ArtifactItem>,
+        is_pinned: bool,
+    ) -> Self {
+        let id = root_path.to_string_lossy().into_owned();
+        Self {
+            id,
+            root_path,
+            display_name,
+            parent_path,
+            last_activity,
+            artifacts,
+            is_pinned,
+        }
+    }
+
+    pub fn total_size_bytes(&self) -> u64 {
+        self.artifacts.iter().map(|a| a.size_bytes).sum()
+    }
+
+    pub fn selected_size_bytes(&self) -> u64 {
+        self.artifacts
+            .iter()
+            .filter(|a| a.is_selected)
+            .map(|a| a.size_bytes)
+            .sum()
+    }
+
+    pub fn has_stale_artifacts(&self) -> bool {
+        self.artifacts.iter().any(|a| a.is_stale)
+    }
+
+    pub fn days_since_activity(&self, now: SystemTime) -> u32 {
+        days_between(self.last_activity, now)
+    }
+}
+
+pub fn days_between(earlier: SystemTime, later: SystemTime) -> u32 {
+    match later.duration_since(earlier) {
+        Ok(dur) => (dur.as_secs() / 86_400) as u32,
+        Err(_) => 0,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SystemCleanupKind {
+    BunCache,
+    CargoCache,
+    NpmCache,
+    XcodeDerivedData,
+    Homebrew,
+    NixGc,
+    NixOptimise,
+    FlatpakUnused,
+    ScoopCache,
+}
+
+impl SystemCleanupKind {
+    pub fn id(self) -> &'static str {
+        match self {
+            SystemCleanupKind::BunCache => "bunCache",
+            SystemCleanupKind::CargoCache => "cargoCache",
+            SystemCleanupKind::NpmCache => "npmCache",
+            SystemCleanupKind::XcodeDerivedData => "xcodeDerivedData",
+            SystemCleanupKind::Homebrew => "homebrew",
+            SystemCleanupKind::NixGc => "nixGC",
+            SystemCleanupKind::NixOptimise => "nixOptimise",
+            SystemCleanupKind::FlatpakUnused => "flatpakUnused",
+            SystemCleanupKind::ScoopCache => "scoopCache",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemCleanupItem {
+    pub id: SystemCleanupKind,
+    pub title: String,
+    pub subtitle: String,
+    pub command_description: String,
+    pub estimated_size_bytes: Option<u64>,
+    pub is_available: bool,
+    pub is_selected: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CleanMode {
+    #[default]
+    MoveToTrash,
+    DeletePermanently,
+}
+
+impl CleanMode {
+    pub const ALL: [CleanMode; 2] = [CleanMode::MoveToTrash, CleanMode::DeletePermanently];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            CleanMode::MoveToTrash => {
+                if cfg!(target_os = "windows") {
+                    "Move to Recycle Bin"
+                } else {
+                    "Move to Trash"
+                }
+            }
+            CleanMode::DeletePermanently => "Delete Permanently",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CleanupLogEntry {
+    pub id: u64,
+    pub timestamp_secs: u64,
+    pub target: String,
+    pub freed_bytes: Option<u64>,
+    pub succeeded: bool,
+    pub detail: String,
+}
+
+impl CleanupLogEntry {
+    pub fn new(
+        id: u64,
+        target: impl Into<String>,
+        freed_bytes: Option<u64>,
+        succeeded: bool,
+        detail: impl Into<String>,
+    ) -> Self {
+        let timestamp_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_secs();
+        Self {
+            id,
+            timestamp_secs,
+            target: target.into(),
+            freed_bytes,
+            succeeded,
+            detail: detail.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanThresholds {
+    pub js_days: u32,
+    pub rust_days: u32,
+    pub android_days: u32,
+    pub swift_days: u32,
+    pub python_days: u32,
+    #[serde(rename = "nixGCDays", alias = "nixGcDays")]
+    pub nix_gc_days: u32,
+}
+
+impl Default for ScanThresholds {
+    fn default() -> Self {
+        Self {
+            js_days: ArtifactKind::Javascript.default_max_age_days(),
+            rust_days: ArtifactKind::Rust.default_max_age_days(),
+            android_days: ArtifactKind::Android.default_max_age_days(),
+            swift_days: ArtifactKind::Swift.default_max_age_days(),
+            python_days: ArtifactKind::Python.default_max_age_days(),
+            nix_gc_days: 14,
+        }
+    }
+}
+
+impl ScanThresholds {
+    pub fn max_age_days(&self, kind: ArtifactKind) -> u32 {
+        match kind {
+            ArtifactKind::Javascript => self.js_days,
+            ArtifactKind::Rust => self.rust_days,
+            ArtifactKind::Android => self.android_days,
+            ArtifactKind::Swift => self.swift_days,
+            ArtifactKind::Python => self.python_days,
+        }
+    }
+}
+
+/// Formats a byte count using decimal SI units (KB, MB, GB, TB) to match
+/// macOS Finder / `ByteCountFormatter(.file)` and modern file managers.
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1_000.0;
+    const MB: f64 = 1_000_000.0;
+    const GB: f64 = 1_000_000_000.0;
+    const TB: f64 = 1_000_000_000_000.0;
+
+    let b = bytes as f64;
+    if bytes < 1_000 {
+        format!("{bytes} B")
+    } else if b < MB {
+        format!("{:.1} KB", b / KB)
+    } else if b < GB {
+        format!("{:.1} MB", b / MB)
+    } else if b < TB {
+        format!("{:.2} GB", b / GB)
+    } else {
+        format!("{:.2} TB", b / TB)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_byte_sizes() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1_500), "1.5 KB");
+        assert_eq!(format_bytes(25_400_000), "25.4 MB");
+        assert_eq!(format_bytes(1_250_000_000), "1.25 GB");
+    }
+}
