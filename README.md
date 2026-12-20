@@ -28,3 +28,17 @@ swift test
 # Build release .app bundle and install to /Applications/MacClean.app
 ./scripts/build-app.sh --install
 ```
+
+## Website
+
+The landing page uses Bun, TypeScript and Effect. From the repository root, run
+
+```sh
+cd docs
+bun install --frozen-lockfile
+bun run dev
+```
+
+Open the URL printed by Bun. Run `bun test` to check selection behavior and
+`bun run build` to type-check and bundle the site. Serve `docs/dist/` as the
+static web root in production.
