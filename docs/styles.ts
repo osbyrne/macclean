@@ -3,6 +3,15 @@ import * as stylex from "@stylexjs/stylex";
 const mobile = "@media (max-width: 680px)";
 const dark = "@media (prefers-color-scheme: dark)";
 
+const flatten = stylex.keyframes({
+  from: {
+    transform:
+      "translateY(-28px) perspective(1350px) rotateX(20deg) scale(0.96)",
+  },
+  to: { transform: "none" },
+});
+const motion = "@media (prefers-reduced-motion: no-preference)";
+
 export const styles = stylex.create({
   page: { colorScheme: "light dark" },
   body: {
@@ -227,6 +236,16 @@ export const styles = stylex.create({
     fontSize: "13px",
   },
   window: {
+    transformOrigin: "center 75%",
+    animationName: {
+      default: "none",
+      [motion]: { "@supports (animation-timeline: scroll())": flatten },
+    },
+    animationTimeline: "scroll(root block)",
+    animationRangeEnd: "min(32vh, 320px)",
+    animationTimingFunction: "linear",
+    animationFillMode: "both",
+
     width: "min(900px, 92%)",
     margin: "auto",
     color: "white",
