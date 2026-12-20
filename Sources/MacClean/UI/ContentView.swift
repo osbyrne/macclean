@@ -208,6 +208,13 @@ public struct ContentView: View {
             }
             .disabled(vm.isScanning || vm.isCleaning || vm.config.watchedFolders.isEmpty)
             .help("Rescan watched folders")
+
+            Button {
+                openSettings()
+            } label: {
+                Label("Settings", systemImage: "gearshape")
+            }
+            .help("Settings (⌘,)")
         }
         .labelStyle(.iconOnly)
         .buttonStyle(ToolbarBubbleStyle())
