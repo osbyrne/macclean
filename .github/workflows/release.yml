@@ -11,11 +11,11 @@ permissions:
 jobs:
   build-release:
     name: Build macOS DMG
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Run tests
         run: swift test
