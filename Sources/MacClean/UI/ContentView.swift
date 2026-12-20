@@ -134,6 +134,7 @@ public struct ContentView: View {
         detailContent
         .navigationTitle("MacClean")
         .navigationSubtitle(vm.statusMessage)
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             if #available(macOS 26.0, *) {
                 ToolbarItem(placement: .primaryAction) { toolbarButtons }
