@@ -4,6 +4,42 @@ import Testing
 
 @Suite("RepoScanner")
 struct RepoScannerTests {
+    @Test("Excluding a repo clears its selection and skips future scans until the marker is removed")
+    @MainActor
+    func excludeRepo() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root.appendingPathComponent("node_modules"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: root.appendingPathComponent("package.json"))
+        try Data([1]).write(to: root.appendingPathComponent("node_modules/file"))
+
+        let scanner = RepoScanner()
+        func scan() -> [RepoGroup] {
+            scanner.scan(roots: [root], thresholds: ScanThresholds(), pinnedRepoPaths: [])
+        }
+        let vm = AppViewModel()
+        vm.repos = scan()
+        let repo = try #require(vm.repos.first)
+        vm.toggleRepoSelection(repoID: repo.id)
+        let marker = root.appendingPathComponent(".noclean")
+        #expect(!fm.fileExists(atPath: marker.path))
+        #expect(vm.selectedArtifactCount == 1)
+
+        try vm.excludeRepo(repo)
+        #expect(vm.selectedArtifactCount == 0)
+        #expect(try Data(contentsOf: marker).isEmpty)
+        #expect(scan().isEmpty)
+
+        let existing = Data("keep".utf8)
+        try existing.write(to: marker)
+        try scanner.excludeRepo(at: root)
+        #expect(try Data(contentsOf: marker) == existing)
+        try fm.removeItem(at: marker)
+        #expect(scan().count == 1)
+    }
+
     @Test("Detects JS, Rust, and Android artifacts and applies age thresholds")
     func detectsArtifactsAndThresholds() throws {
         let fm = FileManager.default

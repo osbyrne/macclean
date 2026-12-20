@@ -186,6 +186,14 @@ public final class AppViewModel: ObservableObject {
         repos[rIdx].artifacts[aIdx].isSelected.toggle()
     }
 
+    func excludeRepo(_ repo: RepoGroup) throws {
+        guard !isScanning, !isCleaning else { return }
+        try scanner.excludeRepo(at: repo.rootURL)
+        repos.removeAll { $0.id == repo.id }
+        collapsedRepoIDs.remove(repo.id)
+        statusMessage = "Excluded \(repo.displayName) from cleanup"
+    }
+
     public func togglePin(repoID: String) {
         guard let rIdx = repos.firstIndex(where: { $0.id == repoID }) else { return }
         repos[rIdx].isPinned.toggle()

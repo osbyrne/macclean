@@ -594,6 +594,14 @@ private struct RepoDropdownRow: View {
     let repo: RepoGroup
     @ObservedObject var vm: AppViewModel
 
+    private final class RowState: ObservableObject {
+        @Published var isHovered = false
+        @Published var confirmExclusion = false
+        @Published var exclusionError: String?
+    }
+
+    @StateObject private var row = RowState()
+
     private var isExpanded: Bool {
         !vm.collapsedRepoIDs.contains(repo.id)
     }
@@ -638,6 +646,14 @@ private struct RepoDropdownRow: View {
 
                 Spacer()
 
+                if row.isHovered {
+                    Button("Never clean this repo") {
+                        row.confirmExclusion = true
+                    }
+                    .controlSize(.small)
+                    .disabled(vm.isScanning || vm.isCleaning)
+                }
+
                 Text("\(repo.daysSinceActivity)d ago")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -666,6 +682,27 @@ private struct RepoDropdownRow: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 toggleExpanded()
+            }
+            .onHover { row.isHovered = $0 }
+            .alert("Never clean this repo?", isPresented: $row.confirmExclusion) {
+                Button("Cancel", role: .cancel) {}
+                Button("Add .noclean") {
+                    do {
+                        try vm.excludeRepo(repo)
+                    } catch {
+                        row.exclusionError = error.localizedDescription
+                    }
+                }
+            } message: {
+                Text("MacClean will add an empty .noclean file to \(repo.rootURL.path). Git may show it as untracked. MacClean will skip this repo until you remove the file and scan again.")
+            }
+            .alert("Couldn’t add .noclean", isPresented: Binding(
+                get: { row.exclusionError != nil },
+                set: { if !$0 { row.exclusionError = nil } }
+            )) {
+                Button("OK") {}
+            } message: {
+                Text(row.exclusionError ?? "")
             }
 
             // Level 2: Artifact leaf rows

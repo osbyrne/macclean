@@ -37,10 +37,11 @@ public struct RepoScanner: Sendable {
 
         var groups: [RepoGroup] = []
         for repoURL in discoveredRepos {
+            guard !hasNoCleanMarker(at: repoURL) else { continue }
             if let group = inspectRepo(
                 at: repoURL,
                 thresholds: thresholds,
-                isPinned: pinnedRepoPaths.contains(repoURL.path) || hasNoCleanMarker(at: repoURL),
+                isPinned: pinnedRepoPaths.contains(repoURL.path),
                 now: now
             ) {
                 groups.append(group)
@@ -109,6 +110,11 @@ public struct RepoScanner: Sendable {
             "build.gradle.kts"
         ]
         return markers.contains { fm.fileExists(atPath: directory.appendingPathComponent($0).path) }
+    }
+
+    func excludeRepo(at repoURL: URL) throws {
+        guard !hasNoCleanMarker(at: repoURL) else { return }
+        try Data().write(to: repoURL.appendingPathComponent(".noclean"), options: .withoutOverwriting)
     }
 
     private func hasNoCleanMarker(at repoURL: URL) -> Bool {

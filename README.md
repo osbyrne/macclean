@@ -14,7 +14,7 @@ A native macOS SwiftUI utility for reviewing and cleaning stale developer build 
   - **Swift**: `.build` (default: 14 days)
   - **Python**: `.venv`, `venv`, `__pycache__` (default: 14 days)
 - **System & package managers**: Clean Bun global cache (`~/.bun/install/cache`), Xcode `DerivedData`, Homebrew (`brew cleanup --prune=all`), Nix garbage collection (`nix-collect-garbage`), and `nix store optimise`.
-- **Safe by default**: Uses **Move to Trash** by default (with an option for permanent deletion), supports pinning repos in the UI or via a `.noclean` marker file, and logs every action.
+- **Safe by default**: Uses **Move to Trash** by default (with an option for permanent deletion), and logs every cleanup. Pin a repo to prevent automatic selection. Hover over a repo and choose **Never clean this repo** to add an empty `.noclean` file at its root after confirmation. Scans skip marked repos until you remove the file and rescan.
 
 ## Build & Install
 
