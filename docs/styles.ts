@@ -32,7 +32,7 @@ export const styles = stylex.create({
       radial-gradient(ellipse 77% 55% at 95% 75%, #8963f7 50%, #ffbccc 75%, #ffe4cd 85%, transparent 86%),
       radial-gradient(ellipse at 48% 8%, #fff 6%, #f3f5ff 32%, #bad4ff 60%, #779aff)`,
       [dark]: `linear-gradient(transparent 65%, #0b0c16),
-      radial-gradient(ellipse max(340px, 35%) 250px at 50% 40%, #0b0c16aa 28%, transparent 100%),
+      radial-gradient(ellipse 48% 26% at 50% 40%, #0b0c16aa 28%, transparent 100%),
       radial-gradient(ellipse 75% 48% at 108% 89%, #191053 15%, #502fc2 55%, #c783ff 78%, transparent 79%),
       radial-gradient(ellipse 95% 56% at -15% 92%, #101346, #2038ad 60%, #4185ec 82%, #88cfff 90%, transparent 91%),
       radial-gradient(ellipse 77% 55% at 95% 75%, #4920ac 50%, #903976 75%, #dc7969 85%, transparent 86%),
