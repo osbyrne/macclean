@@ -1,4 +1,19 @@
-import { fetchRelease } from "./release";
+import {
+  detectEnvironment,
+  formatPlatformMeta,
+  isPlatformId,
+  primaryActionLabel,
+  readBrowserSignals,
+  resolveBrowserEnvironment,
+  type DetectedEnvironment,
+  type PlatformId,
+} from "./platform";
+import {
+  fetchRelease,
+  latest,
+  pickDownload,
+  type PlatformDownloads,
+} from "./release";
 import * as Effect from "effect/Effect";
 import { createSelection } from "./selection";
 
@@ -87,12 +102,97 @@ for (const { box, files } of controls) {
 action.onclick = () => render(selection.toggleCleanup);
 render(selection.read);
 
+const downloadLink = document.querySelector<HTMLAnchorElement>("#download")!;
+const downloadLabel = document.querySelector<HTMLElement>("#downloadLabel")!;
+const versionEl = document.querySelector<HTMLElement>("#version")!;
+const platformMetaEl = document.querySelector<HTMLElement>("#platformMeta")!;
+const platformsSummaryEl =
+  document.querySelector<HTMLElement>("#platformsSummary")!;
+
+const downloadIcons = new Map<string, SVGElement>();
+for (const svg of downloadLink.querySelectorAll<SVGElement>("[data-icon]")) {
+  downloadIcons.set(svg.dataset.icon!, svg);
+}
+
+const platformLinks = new Map<PlatformId, HTMLAnchorElement>();
+for (const link of document.querySelectorAll<HTMLAnchorElement>(
+  "[data-platform]",
+)) {
+  const id = link.dataset.platform;
+  if (id && isPlatformId(id)) platformLinks.set(id, link);
+}
+
+function readStampedDownloads(): Record<PlatformId, PlatformDownloads> {
+  const fallback: PlatformDownloads = {
+    default: latest,
+    arm64: latest,
+    x64: latest,
+  };
+  const result: Record<PlatformId, PlatformDownloads> = {
+    macos: fallback,
+    windows: fallback,
+    flatpak: fallback,
+    nix: fallback,
+  };
+  for (const [id, link] of platformLinks) {
+    const def = link.getAttribute("href") || latest;
+    result[id] = {
+      default: def,
+      arm64: link.dataset.urlArm64 || def,
+      x64: link.dataset.urlX64 || def,
+    };
+  }
+  return result;
+}
+
+let activeEnv: DetectedEnvironment = detectEnvironment(readBrowserSignals());
+let activeDownloads: Record<PlatformId, PlatformDownloads> =
+  readStampedDownloads();
+
+function renderDownloads() {
+  const { platform, arch } = activeEnv;
+  const activeIcon = platform ?? "default";
+  for (const [name, svg] of downloadIcons) {
+    svg.toggleAttribute("hidden", name !== activeIcon);
+  }
+
+  downloadLabel.textContent = primaryActionLabel(platform);
+  downloadLink.href = platform
+    ? pickDownload(activeDownloads[platform], arch)
+    : latest;
+  platformMetaEl.textContent = formatPlatformMeta(activeEnv);
+  platformsSummaryEl.textContent = platform
+    ? "Other platforms"
+    : "All platforms";
+
+  for (const [id, link] of platformLinks) {
+    link.hidden = id === platform;
+    const sameOs =
+      id === platform ||
+      ((id === "flatpak" || id === "nix") &&
+        (platform === "flatpak" || platform === "nix"));
+    link.href = pickDownload(activeDownloads[id], sameOs ? arch : "unknown");
+  }
+}
+
+renderDownloads();
+
+void resolveBrowserEnvironment().then((refined) => {
+  if (
+    refined.platform !== activeEnv.platform ||
+    refined.arch !== activeEnv.arch
+  ) {
+    activeEnv = refined;
+    renderDownloads();
+  }
+});
+
 async function refreshRelease() {
   const release = await fetchRelease().catch(() => undefined);
   if (!release) return;
-  document.querySelector<HTMLAnchorElement>(".download")!.href =
-    release.download;
-  document.querySelector("#version")!.textContent = release.version;
+  activeDownloads = release.downloads;
+  versionEl.textContent = release.version;
+  renderDownloads();
 }
 
 void refreshRelease();

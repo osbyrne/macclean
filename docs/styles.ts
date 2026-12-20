@@ -226,6 +226,13 @@ export const styles = stylex.create({
     fontWeight: 550,
     boxShadow: "0 6px 16px #23215530, inset 0 1px 2px #ffffff55",
   },
+  downloadIcon: {
+    display: {
+      default: "block",
+      ":is([hidden])": "none",
+    },
+    flexShrink: 0,
+  },
   version: {
     display: "block",
     marginTop: "13px",
@@ -234,6 +241,110 @@ export const styles = stylex.create({
       [dark]: "#c6c9e2",
     },
     fontSize: "13px",
+  },
+  platforms: {
+    marginTop: "12px",
+    textAlign: "center",
+  },
+  platformsToggle: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    cursor: "pointer",
+    listStyle: "none",
+    fontSize: "13px",
+    fontWeight: 500,
+    color: {
+      default: "#484958",
+      [dark]: "#c6c9e2",
+      ":hover": {
+        default: "#141420",
+        [dark]: "#ffffff",
+      },
+    },
+    padding: "4px 10px",
+    borderRadius: "999px",
+    userSelect: "none",
+    "::-webkit-details-marker": {
+      display: "none",
+    },
+    "::after": {
+      content: '""',
+      width: "5px",
+      height: "5px",
+      borderStyle: "solid",
+      borderColor: "currentColor",
+      borderWidth: "0 1.5px 1.5px 0",
+      transform: {
+        default: "translateY(-1px) rotate(45deg)",
+        [stylex.when.ancestor(":is([open])")]:
+          "translateY(1px) rotate(-135deg)",
+      },
+      transition: "transform 150ms ease",
+      boxSizing: "border-box",
+    },
+  },
+  platformList: {
+    display: "flex",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: "8px",
+    marginTop: "12px",
+    maxWidth: "560px",
+    marginInline: "auto",
+  },
+  platformOption: {
+    display: {
+      default: "inline-flex",
+      ":is([hidden])": "none",
+    },
+    alignItems: "center",
+    gap: "7px",
+    padding: "8px 14px",
+    borderRadius: "999px",
+    fontSize: "13px",
+    fontWeight: 550,
+    color: {
+      default: "#141420",
+      [dark]: "#f6f7ff",
+    },
+    backgroundColor: {
+      default: "#ffffffc4",
+      [dark]: "#ffffff14",
+      ":hover": {
+        default: "#ffffff",
+        [dark]: "#ffffff24",
+      },
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "#1414201a",
+      [dark]: "#ffffff22",
+      ":hover": {
+        default: "#14142030",
+        [dark]: "#ffffff3d",
+      },
+    },
+    boxShadow: {
+      default: "0 2px 8px #23215510",
+      [dark]: "none",
+    },
+    backdropFilter: "blur(8px)",
+    boxSizing: "border-box",
+  },
+  platformIcon: {
+    display: "block",
+    flexShrink: 0,
+    opacity: 0.85,
+  },
+  platformHint: {
+    fontSize: "11px",
+    fontWeight: 500,
+    color: {
+      default: "#5d5e74",
+      [dark]: "#b2b6d4",
+    },
   },
   window: {
     transformOrigin: "center 75%",
