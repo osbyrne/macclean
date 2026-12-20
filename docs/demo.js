@@ -75,6 +75,6 @@ action.onclick = () => {
     .querySelectorAll(".window input")
     .forEach((box) => (box.disabled = !reset));
   if (reset) update();
-  action.textContent = reset ? "Simulate cleanup" : "Reset demo";
+  action.textContent = reset ? "Simulate cleanup" : "Reset";
 };
 update();
