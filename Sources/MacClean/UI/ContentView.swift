@@ -235,6 +235,13 @@ public struct ContentView: View {
     }
 
     private var detailContent: some View {
+        VStack(spacing: 0) {
+            cleanupTargets
+            cleanupFooter
+        }
+    }
+
+    private var cleanupTargets: some View {
         ScrollView {
             VStack(spacing: 0) {
                 // Level 0: Unified Root Dropdown
@@ -282,12 +289,6 @@ public struct ContentView: View {
             }
             .liquidGlassCard(cornerRadius: 14)
             .padding(20)
-            .padding(.bottom, 84)
-        }
-        .safeAreaInset(edge: .bottom) {
-            floatingActionBar
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
         }
     }
 
@@ -461,50 +462,30 @@ public struct ContentView: View {
         .padding(.vertical, 28)
     }
 
-    // MARK: - Floating Liquid Glass Action Bar
-
-    private var floatingActionBar: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(ByteFormatting.string(from: vm.selectedBytes))
-                    .font(.headline.monospacedDigit())
-                Text("\(vm.selectedArtifactCount) folder(s), \(vm.selectedSystemCount) system task(s)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+    private var cleanupFooter: some View {
+        HStack {
+            Text("\(ByteFormatting.string(from: vm.selectedBytes)) selected")
+                .font(.headline.monospacedDigit())
 
             Spacer()
-
-            Picker("Mode", selection: Binding(
-                get: { vm.config.cleanMode },
-                set: { vm.config.cleanMode = $0; vm.saveConfig() }
-            )) {
-                ForEach(CleanMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 165)
 
             Button {
                 vm.showConfirmClean = true
             } label: {
-                if vm.isCleaning {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Label("Clean Selected", systemImage: vm.config.cleanMode == .moveToTrash ? "trash" : "flame")
-                }
+                Text(vm.isCleaning ? "Cleaning…" : "Clean selected")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(Color.blue, in: RoundedRectangle(cornerRadius: 9))
             }
-            .liquidGlassButton(prominent: true)
-            .tint(vm.config.cleanMode == .deletePermanently ? .red : .accentColor)
+            .buttonStyle(.plain)
+            .help(vm.config.cleanMode.displayName)
             .disabled(!vm.hasSelection || vm.isCleaning || vm.isScanning)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 11)
-        .liquidGlassCapsuleBar()
+        .padding(.horizontal, 20)
+        .padding(.bottom, 18)
     }
-
 }
 
 private struct RepoSearch: View {
@@ -673,7 +654,16 @@ struct SettingsView: View {
                 ))
             }
 
-            Section("Filter") {
+            Section("Cleanup") {
+                Picker("Mode", selection: Binding(
+                    get: { vm.config.cleanMode },
+                    set: { vm.config.cleanMode = $0; vm.saveConfig() }
+                )) {
+                    ForEach(CleanMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
                 Toggle("Stale repos only", isOn: Binding(
                     get: { vm.config.showStaleOnly },
                     set: { vm.config.showStaleOnly = $0; vm.saveConfig() }
