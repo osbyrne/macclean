@@ -163,11 +163,6 @@ small {
     40px 0 #29c840;
   margin-right: 42px;
 }
-.bar span {
-  margin-left: auto;
-  font-size: 12px;
-  color: #c6c6ce;
-}
 .workspace {
   display: flex;
 }
