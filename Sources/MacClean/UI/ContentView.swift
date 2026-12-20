@@ -109,21 +109,22 @@ private extension View {
 public struct ContentView: View {
     @ObservedObject var vm: AppViewModel
 
+    @EnvironmentObject private var delegate: AppDelegate
+    @Environment(\.openSettings) private var openSettings
+
     public init(vm: AppViewModel) {
         self.vm = vm
     }
 
     public var body: some View {
-        NavigationSplitView {
-            sidebar
-                .navigationSplitViewColumnWidth(min: 235, ideal: 260, max: 310)
-        } detail: {
-            detailContent
-        }
+        detailContent
         .navigationTitle("MacClean")
         .navigationSubtitle(vm.statusMessage)
-        .searchable(text: $vm.searchQuery, placement: .toolbar, prompt: "Filter repos")
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                RepoSearch(query: $vm.searchQuery, expanded: $vm.isSearchExpanded)
+            }
+
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     vm.selectAllStale()
@@ -164,6 +165,7 @@ public struct ContentView: View {
         }
         .frame(minWidth: 900, minHeight: 600)
         .onAppear {
+            delegate.openSettings = openSettings
             if vm.repos.isEmpty && !vm.config.watchedFolders.isEmpty {
                 vm.scanNow()
             }
@@ -185,93 +187,6 @@ public struct ContentView: View {
         }
         .sheet(isPresented: $vm.showLogSheet) {
             ActivityLogSheet(entries: vm.logEntries)
-        }
-    }
-
-    // MARK: - Sidebar
-
-    private var sidebar: some View {
-        List {
-            Section("Watched Folders") {
-                if vm.config.watchedFolders.isEmpty {
-                    Text("No folders selected")
-                        .foregroundStyle(.secondary)
-                        .font(.callout)
-                } else {
-                    ForEach(vm.config.watchedFolders, id: \.self) { folder in
-                        HStack(spacing: 8) {
-                            Image(systemName: "folder.fill")
-                                .foregroundStyle(.tint)
-                            Text(abbreviateHome(folder))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .help(folder)
-                            Spacer()
-                            Button {
-                                vm.removeWatchedFolder(folder)
-                            } label: {
-                                Image(systemName: "minus.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Remove folder")
-                        }
-                    }
-                }
-                Button {
-                    vm.addWatchedFolder()
-                } label: {
-                    Label("Add Folder…", systemImage: "plus")
-                }
-                .buttonStyle(.borderless)
-            }
-
-            Section("Age Thresholds") {
-                thresholdRow("JS / Bun", value: Binding(
-                    get: { vm.config.thresholds.jsDays },
-                    set: { vm.config.thresholds.jsDays = $0; vm.saveConfig() }
-                ))
-                thresholdRow("Rust", value: Binding(
-                    get: { vm.config.thresholds.rustDays },
-                    set: { vm.config.thresholds.rustDays = $0; vm.saveConfig() }
-                ))
-                thresholdRow("Android", value: Binding(
-                    get: { vm.config.thresholds.androidDays },
-                    set: { vm.config.thresholds.androidDays = $0; vm.saveConfig() }
-                ))
-                thresholdRow("Swift", value: Binding(
-                    get: { vm.config.thresholds.swiftDays },
-                    set: { vm.config.thresholds.swiftDays = $0; vm.saveConfig() }
-                ))
-                thresholdRow("Python", value: Binding(
-                    get: { vm.config.thresholds.pythonDays },
-                    set: { vm.config.thresholds.pythonDays = $0; vm.saveConfig() }
-                ))
-                thresholdRow("Nix GC", value: Binding(
-                    get: { vm.config.thresholds.nixGCDays },
-                    set: { vm.config.thresholds.nixGCDays = $0; vm.saveConfig() }
-                ))
-            }
-
-            Section("Filter") {
-                Toggle("Stale repos only", isOn: Binding(
-                    get: { vm.config.showStaleOnly },
-                    set: { vm.config.showStaleOnly = $0; vm.saveConfig() }
-                ))
-            }
-        }
-        .listStyle(.sidebar)
-    }
-
-    private func thresholdRow(_ label: String, value: Binding<Int>) -> some View {
-        Stepper(value: value, in: 1...365) {
-            HStack {
-                Text(label)
-                Spacer()
-                Text("\(value.wrappedValue)d")
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -507,8 +422,8 @@ public struct ContentView: View {
             Text(vm.isScanning ? "Scanning…" : "No matching build artifacts found")
                 .font(.subheadline.weight(.medium))
             Text(vm.config.showStaleOnly
-                 ? "Uncheck \"Stale repos only\" in the sidebar to see active repos."
-                 : "Add a folder in the sidebar and click Rescan.")
+                 ? "Uncheck \"Stale repos only\" in Settings to see active repos."
+                 : "Add a folder in Settings to start scanning.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -558,6 +473,150 @@ public struct ContentView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 11)
         .liquidGlassCapsuleBar()
+    }
+
+}
+
+private struct RepoSearch: View {
+    @Binding var query: String
+    @Binding var expanded: Bool
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: expanded ? 6 : 0) {
+            Button {
+                if expanded { focused = true } else { expanded = true }
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .frame(width: 24, height: 24)
+                    .contentShape(Circle())
+            }
+            .keyboardShortcut("f", modifiers: .control)
+            .accessibilityLabel("Search repos")
+            .help("Search repos (⌃F)")
+
+            if expanded {
+                TextField("Filter repos", text: $query)
+                    .textFieldStyle(.plain)
+                    .focused($focused)
+                    .frame(width: 160)
+                    .task {
+                        await Task.yield()
+                        if expanded { focused = true }
+                    }
+                    .onChange(of: focused) {
+                        if !focused && query.isEmpty { expanded = false }
+                    }
+                    .onExitCommand { close() }
+
+                Button(action: close) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Clear and close search")
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, expanded ? 8 : 3)
+        .frame(height: 30)
+        .background(.quaternary, in: Capsule())
+        .animation(.snappy(duration: 0.18), value: expanded)
+    }
+
+    private func close() {
+        query = ""
+        focused = false
+        expanded = false
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var vm: AppViewModel
+
+    var body: some View {
+        Form {
+            Section("Watched folders") {
+                if vm.config.watchedFolders.isEmpty {
+                    Text("No folders selected")
+                        .foregroundStyle(.secondary)
+                        .font(.callout)
+                } else {
+                    ForEach(vm.config.watchedFolders, id: \.self) { folder in
+                        HStack(spacing: 8) {
+                            Image(systemName: "folder.fill")
+                                .foregroundStyle(.tint)
+                            Text(abbreviateHome(folder))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(folder)
+                            Spacer()
+                            Button {
+                                vm.removeWatchedFolder(folder)
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Remove folder")
+                        }
+                    }
+                }
+                Button {
+                    vm.addWatchedFolder()
+                } label: {
+                    Label("Add folder…", systemImage: "plus")
+                }
+                .buttonStyle(.borderless)
+            }
+
+            Section("Age thresholds") {
+                thresholdRow("JS / Bun", value: Binding(
+                    get: { vm.config.thresholds.jsDays },
+                    set: { vm.config.thresholds.jsDays = $0; vm.saveConfig() }
+                ))
+                thresholdRow("Rust", value: Binding(
+                    get: { vm.config.thresholds.rustDays },
+                    set: { vm.config.thresholds.rustDays = $0; vm.saveConfig() }
+                ))
+                thresholdRow("Android", value: Binding(
+                    get: { vm.config.thresholds.androidDays },
+                    set: { vm.config.thresholds.androidDays = $0; vm.saveConfig() }
+                ))
+                thresholdRow("Swift", value: Binding(
+                    get: { vm.config.thresholds.swiftDays },
+                    set: { vm.config.thresholds.swiftDays = $0; vm.saveConfig() }
+                ))
+                thresholdRow("Python", value: Binding(
+                    get: { vm.config.thresholds.pythonDays },
+                    set: { vm.config.thresholds.pythonDays = $0; vm.saveConfig() }
+                ))
+                thresholdRow("Nix GC", value: Binding(
+                    get: { vm.config.thresholds.nixGCDays },
+                    set: { vm.config.thresholds.nixGCDays = $0; vm.saveConfig() }
+                ))
+            }
+
+            Section("Filter") {
+                Toggle("Stale repos only", isOn: Binding(
+                    get: { vm.config.showStaleOnly },
+                    set: { vm.config.showStaleOnly = $0; vm.saveConfig() }
+                ))
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 460, height: 540)
+    }
+
+    private func thresholdRow(_ label: String, value: Binding<Int>) -> some View {
+        Stepper(value: value, in: 1...365) {
+            HStack {
+                Text(label)
+                Spacer()
+                Text("\(value.wrappedValue)d")
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func abbreviateHome(_ path: String) -> String {

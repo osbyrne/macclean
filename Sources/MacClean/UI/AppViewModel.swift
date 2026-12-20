@@ -12,6 +12,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var isScanning: Bool = false
     @Published public var isCleaning: Bool = false
     @Published public var statusMessage: String = "Ready to scan"
+    @Published var isSearchExpanded = false
     @Published public var searchQuery: String = ""
     @Published public var showConfirmClean: Bool = false
     @Published public var showLogSheet: Bool = false
