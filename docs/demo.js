@@ -62,7 +62,7 @@ action.onclick = () => {
   const reset = all.disabled;
   if (!reset) {
     output.textContent =
-      sum(files.filter((file) => file.checked)) + " cleared in demo";
+      sum(files.filter((file) => file.checked)) + " cleared";
     repos
       .querySelectorAll("input:checked")
       .forEach((box) => box.closest("label, .row").classList.add("cleared"));
