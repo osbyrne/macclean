@@ -433,7 +433,7 @@ fn cleanup_targets(s: &AppState, p: &Palette, k: &Kit) -> El {
         card = card
             .child(thin_divider(p, 0.0))
             .child(repositories_section(s, p, k, &filtered, filtered_total))
-            .child(thin_divider(p, 30.0))
+            .child(thin_divider(p, 32.0))
             .child(system_section(s, p, k, sys_total, has_available_sys));
     }
 
@@ -506,11 +506,11 @@ fn repositories_section(
     let header = row()
         .key("repos-header")
         .w_full()
-        .pl(30.0)
+        .pl(32.0)
         .pr(14.0)
         .py(9.0)
         .center_y()
-        .gap(8.0)
+        .gap(10.0)
         .hover(p.row_hover)
         .on_press(|s: &mut AppState| s.is_repos_section_expanded = !s.is_repos_section_expanded)
         .child(disclosure_chevron(
@@ -559,7 +559,7 @@ fn repositories_section(
             for (idx, repo) in filtered.iter().enumerate() {
                 section = section.child(repo_row(s, p, k, repo, now, max_repo_bytes));
                 if idx < last_idx {
-                    section = section.child(thin_divider(p, 48.0));
+                    section = section.child(thin_divider(p, 50.0));
                 }
             }
         }
@@ -695,11 +695,11 @@ fn repo_row(
     let mut header = row()
         .key(format!("repo-row-{}", repo.id))
         .w_full()
-        .pl(48.0)
+        .pl(50.0)
         .pr(14.0)
         .py(9.0)
         .center_y()
-        .gap(9.0)
+        .gap(10.0)
         .hover(p.row_hover)
         .on_press(move |s: &mut AppState| s.toggle_repo_expanded(&repo_id_expand));
     if is_focused {
@@ -749,7 +749,7 @@ fn repo_row(
             let mut leaf = row()
                 .key(format!("artifact-{}", art.id))
                 .w_full()
-                .pl(76.0)
+                .pl(96.0)
                 .pr(14.0)
                 .py(6.0)
                 .center_y()
@@ -839,7 +839,7 @@ fn system_section(
     let mut header = row()
         .key("system-header")
         .w_full()
-        .pl(30.0)
+        .pl(32.0)
         .pr(14.0)
         .py(10.0)
         .center_y()
@@ -882,7 +882,7 @@ fn system_section(
     if s.is_system_section_expanded {
         if available.is_empty() {
             section = section.child(
-                el().w_full().pl(56.0).pr(14.0).py(16.0).child(
+                el().w_full().pl(78.0).pr(14.0).py(16.0).child(
                     text(if s.is_scanning {
                         "Checking package manager caches..."
                     } else {
@@ -903,7 +903,7 @@ fn system_section(
             for (idx, item) in available.iter().enumerate() {
                 section = section.child(system_item_row(p, k, item, max_sys_bytes));
                 if idx < last_idx {
-                    section = section.child(thin_divider(p, 56.0));
+                    section = section.child(thin_divider(p, 78.0));
                 }
             }
         }
@@ -953,7 +953,7 @@ fn system_item_row(p: &Palette, k: &Kit, item: &SystemCleanupItem, max_sys_bytes
     let mut r = row()
         .key(format!("sys-{}", item.id.id()))
         .w_full()
-        .pl(56.0)
+        .pl(78.0)
         .pr(14.0)
         .py(9.0)
         .center_y()
