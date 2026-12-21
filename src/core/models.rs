@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -260,45 +260,33 @@ impl CleanMode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CleanupLogEntry {
-    pub id: u64,
-    pub timestamp_secs: u64,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CleanupOutcome {
     pub target: String,
     pub freed_bytes: Option<u64>,
-    #[serde(default)]
     pub moved_to_trash: bool,
     pub succeeded: bool,
     pub detail: String,
 }
 
-impl CleanupLogEntry {
+impl CleanupOutcome {
     pub fn new(
-        id: u64,
         target: impl Into<String>,
         freed_bytes: Option<u64>,
         succeeded: bool,
         detail: impl Into<String>,
     ) -> Self {
-        Self::with_trash_flag(id, target, freed_bytes, false, succeeded, detail)
+        Self::with_trash_flag(target, freed_bytes, false, succeeded, detail)
     }
 
     pub fn with_trash_flag(
-        id: u64,
         target: impl Into<String>,
         freed_bytes: Option<u64>,
         moved_to_trash: bool,
         succeeded: bool,
         detail: impl Into<String>,
     ) -> Self {
-        let timestamp_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or(Duration::ZERO)
-            .as_secs();
         Self {
-            id,
-            timestamp_secs,
             target: target.into(),
             freed_bytes,
             moved_to_trash,

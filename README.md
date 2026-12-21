@@ -18,7 +18,7 @@ A cross-platform, native GPU-rendered utility written in **Rust** and **[Rune](h
   - **macOS**: Xcode `DerivedData`, Homebrew (`brew cleanup --prune=all`), Nix garbage collection, and `nix store optimise`.
   - **Linux**: Homebrew (Linuxbrew), Nix garbage collection, `nix store optimise`, and Flatpak unused runtimes.
   - **Windows**: Scoop download cache.
-- **Safe by default**: Uses **Move to Trash** / **Move to Recycle Bin** by default (with an option for permanent deletion) and logs every cleanup. Pin a repo to prevent automatic selection, or choose **Never clean** to write an empty `.noclean` marker file at the repo root after confirmation.
+- **Safe by default**: Uses **Move to Trash** / **Move to Recycle Bin** by default (with an option for permanent deletion). Pin a repo to prevent automatic selection, or choose **Never clean** to write an empty `.noclean` marker file at the repo root after confirmation.
 
 ## Install
 

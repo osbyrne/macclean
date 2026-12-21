@@ -5,7 +5,6 @@ use serde::Serialize;
 
 use super::cleaner::{SystemCleaner, disk_space_for_path};
 use super::config::{ConfigStore, abbreviate_home, home_dir};
-use super::history::HistoryStore;
 use super::models::{CleanMode, DiskSpace, RepoGroup, SystemCleanupItem, format_bytes};
 use super::scanner::RepoScanner;
 use super::scheduler::{CheckOutcome, NotifyStateStore, run_background_check};
@@ -134,7 +133,7 @@ where
 pub fn try_run_cli() -> Option<i32> {
     match parse_cli_args(std::env::args()) {
         Ok(None) => None,
-        Ok(Some(cmd)) => Some(execute_cli(cmd, &ConfigStore::new(), &HistoryStore::new())),
+        Ok(Some(cmd)) => Some(execute_cli(cmd, &ConfigStore::new())),
         Err(err) => {
             eprintln!("error: {err}\nRun `MacClean --help` for usage.");
             Some(2)
@@ -142,7 +141,7 @@ pub fn try_run_cli() -> Option<i32> {
     }
 }
 
-fn execute_cli(cmd: CliCommand, config_store: &ConfigStore, history_store: &HistoryStore) -> i32 {
+fn execute_cli(cmd: CliCommand, config_store: &ConfigStore) -> i32 {
     match cmd {
         CliCommand::Help => {
             print_help();
@@ -166,7 +165,6 @@ fn execute_cli(cmd: CliCommand, config_store: &ConfigStore, history_store: &Hist
             roots,
         } => run_clean(
             config_store,
-            history_store,
             include_all,
             include_system,
             permanent,
@@ -473,7 +471,6 @@ fn run_scan(
 #[allow(clippy::too_many_arguments)]
 fn run_clean(
     config_store: &ConfigStore,
-    history_store: &HistoryStore,
     include_all: bool,
     include_system: bool,
     permanent: bool,
@@ -550,30 +547,32 @@ fn run_clean(
     }
 
     let cleaner = SystemCleaner::new();
-    let mut entries = Vec::new();
+    let mut failures = 0usize;
     for art in &targets {
-        let entry = cleaner.delete_directory(&art.path, mode, art.size_bytes);
+        let outcome = cleaner.delete_directory(&art.path, mode, art.size_bytes);
         println!(
             "  [{}] {} - {}",
-            if entry.succeeded { "ok" } else { "err" },
-            abbreviate_home(&entry.target),
-            entry.detail
+            if outcome.succeeded { "ok" } else { "err" },
+            abbreviate_home(&outcome.target),
+            outcome.detail
         );
-        entries.push(entry);
+        if !outcome.succeeded {
+            failures += 1;
+        }
     }
     for item in &sys_targets {
-        let entry = cleaner.run_system_cleanup(item, mode, config.thresholds.nix_gc_days);
+        let outcome = cleaner.run_system_cleanup(item, mode, config.thresholds.nix_gc_days);
         println!(
             "  [{}] {} - {}",
-            if entry.succeeded { "ok" } else { "err" },
-            entry.target,
-            entry.detail
+            if outcome.succeeded { "ok" } else { "err" },
+            outcome.target,
+            outcome.detail
         );
-        entries.push(entry);
+        if !outcome.succeeded {
+            failures += 1;
+        }
     }
 
-    let failures = entries.iter().filter(|e| !e.succeeded).count();
-    let _ = history_store.prepend_and_save(entries);
     if failures > 0 { 1 } else { 0 }
 }
 

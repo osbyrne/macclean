@@ -2,33 +2,10 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::config::{abbreviate_home, home_dir};
-use super::models::{CleanMode, CleanupLogEntry, DiskSpace, SystemCleanupItem, SystemCleanupKind};
+use super::models::{CleanMode, CleanupOutcome, DiskSpace, SystemCleanupItem, SystemCleanupKind};
 use super::scanner::directory_size_info;
-
-static NEXT_LOG_ID: AtomicU64 = AtomicU64::new(1);
-
-pub fn next_log_id() -> u64 {
-    NEXT_LOG_ID.fetch_add(1, Ordering::Relaxed)
-}
-
-pub fn advance_log_id_past(max_existing: u64) {
-    let mut current = NEXT_LOG_ID.load(Ordering::Relaxed);
-    let target = max_existing.saturating_add(1);
-    while current < target {
-        match NEXT_LOG_ID.compare_exchange_weak(
-            current,
-            target,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => break,
-            Err(actual) => current = actual,
-        }
-    }
-}
 
 struct DirCacheSpec {
     id: SystemCleanupKind,
@@ -424,12 +401,11 @@ impl SystemCleaner {
         path: &Path,
         mode: CleanMode,
         expected_size: u64,
-    ) -> CleanupLogEntry {
+    ) -> CleanupOutcome {
         let target = path.to_string_lossy().into_owned();
         match mode {
             CleanMode::MoveToTrash => match rune::trash_paths([path]) {
-                Ok(()) => CleanupLogEntry::with_trash_flag(
-                    next_log_id(),
+                Ok(()) => CleanupOutcome::with_trash_flag(
                     target,
                     Some(expected_size),
                     true,
@@ -440,21 +416,13 @@ impl SystemCleaner {
                         "Moved to Trash (empty Trash to reclaim space)"
                     },
                 ),
-                Err(err) => {
-                    CleanupLogEntry::new(next_log_id(), target, None, false, err.to_string())
-                }
+                Err(err) => CleanupOutcome::new(target, None, false, err.to_string()),
             },
             CleanMode::DeletePermanently => match remove_dir_all_force(path) {
-                Ok(()) => CleanupLogEntry::new(
-                    next_log_id(),
-                    target,
-                    Some(expected_size),
-                    true,
-                    "Deleted permanently",
-                ),
-                Err(err) => {
-                    CleanupLogEntry::new(next_log_id(), target, None, false, err.to_string())
+                Ok(()) => {
+                    CleanupOutcome::new(target, Some(expected_size), true, "Deleted permanently")
                 }
+                Err(err) => CleanupOutcome::new(target, None, false, err.to_string()),
             },
         }
     }
@@ -465,10 +433,10 @@ impl SystemCleaner {
         title: &str,
         mode: CleanMode,
         expected_size: u64,
-    ) -> CleanupLogEntry {
+    ) -> CleanupOutcome {
         let existing: Vec<&PathBuf> = paths.iter().filter(|p| p.exists()).collect();
         if existing.is_empty() {
-            return CleanupLogEntry::new(next_log_id(), title, Some(0), true, "Already clean");
+            return CleanupOutcome::new(title, Some(0), true, "Already clean");
         }
         if existing.len() == 1 {
             return self.delete_directory(existing[0], mode, expected_size);
@@ -478,8 +446,7 @@ impl SystemCleaner {
             CleanMode::MoveToTrash => {
                 let refs: Vec<&Path> = existing.iter().map(|p| p.as_path()).collect();
                 match rune::trash_paths(refs) {
-                    Ok(()) => CleanupLogEntry::with_trash_flag(
-                        next_log_id(),
+                    Ok(()) => CleanupOutcome::with_trash_flag(
                         title,
                         Some(expected_size),
                         true,
@@ -490,9 +457,7 @@ impl SystemCleaner {
                             "Moved to Trash (empty Trash to reclaim space)"
                         },
                     ),
-                    Err(err) => {
-                        CleanupLogEntry::new(next_log_id(), title, None, false, err.to_string())
-                    }
+                    Err(err) => CleanupOutcome::new(title, None, false, err.to_string()),
                 }
             }
             CleanMode::DeletePermanently => {
@@ -503,15 +468,9 @@ impl SystemCleaner {
                     }
                 }
                 if errors.is_empty() {
-                    CleanupLogEntry::new(
-                        next_log_id(),
-                        title,
-                        Some(expected_size),
-                        true,
-                        "Deleted permanently",
-                    )
+                    CleanupOutcome::new(title, Some(expected_size), true, "Deleted permanently")
                 } else {
-                    CleanupLogEntry::new(next_log_id(), title, None, false, errors.join("; "))
+                    CleanupOutcome::new(title, None, false, errors.join("; "))
                 }
             }
         }
@@ -522,7 +481,7 @@ impl SystemCleaner {
         item: &SystemCleanupItem,
         mode: CleanMode,
         nix_gc_days: u32,
-    ) -> CleanupLogEntry {
+    ) -> CleanupOutcome {
         let expected = item.estimated_size_bytes.unwrap_or(0);
         match item.id {
             SystemCleanupKind::BunCache => match bun_cache_dir() {
@@ -599,8 +558,7 @@ impl SystemCleaner {
                     trashed = dir_res.moved_to_trash;
                     details.push(dir_res.detail);
                 }
-                CleanupLogEntry::with_trash_flag(
-                    next_log_id(),
+                CleanupOutcome::with_trash_flag(
                     &item.title,
                     if all_ok && expected > 0 {
                         Some(expected)
@@ -625,13 +583,7 @@ impl SystemCleaner {
                         "/home/linuxbrew/.linuxbrew/bin/brew",
                     ],
                 ) else {
-                    return CleanupLogEntry::new(
-                        next_log_id(),
-                        &item.title,
-                        None,
-                        false,
-                        "brew not found",
-                    );
+                    return CleanupOutcome::new(&item.title, None, false, "brew not found");
                 };
                 run_host_process(&brew, &["cleanup", "--prune=all"], &item.title)
             }
@@ -643,8 +595,7 @@ impl SystemCleaner {
                         "/run/current-system/sw/bin/nix-collect-garbage",
                     ],
                 ) else {
-                    return CleanupLogEntry::new(
-                        next_log_id(),
+                    return CleanupOutcome::new(
                         &item.title,
                         None,
                         false,
@@ -662,37 +613,19 @@ impl SystemCleaner {
                         "/run/current-system/sw/bin/nix",
                     ],
                 ) else {
-                    return CleanupLogEntry::new(
-                        next_log_id(),
-                        &item.title,
-                        None,
-                        false,
-                        "nix not found",
-                    );
+                    return CleanupOutcome::new(&item.title, None, false, "nix not found");
                 };
                 run_host_process(&nix, &["store", "optimise"], &item.title)
             }
             SystemCleanupKind::FlatpakUnused => {
                 let Some(flatpak) = find_host_executable("flatpak", &["/usr/bin/flatpak"]) else {
-                    return CleanupLogEntry::new(
-                        next_log_id(),
-                        &item.title,
-                        None,
-                        false,
-                        "flatpak not found",
-                    );
+                    return CleanupOutcome::new(&item.title, None, false, "flatpak not found");
                 };
                 run_host_process(&flatpak, &["uninstall", "--unused", "-y"], &item.title)
             }
             SystemCleanupKind::ScoopCache => {
                 let Some(scoop) = find_host_executable("scoop", &[]) else {
-                    return CleanupLogEntry::new(
-                        next_log_id(),
-                        &item.title,
-                        None,
-                        false,
-                        "scoop not found",
-                    );
+                    return CleanupOutcome::new(&item.title, None, false, "scoop not found");
                 };
                 run_host_process(&scoop, &["cache", "rm", "*"], &item.title)
             }
@@ -700,14 +633,8 @@ impl SystemCleaner {
     }
 }
 
-fn missing_dir_entry(title: &str) -> CleanupLogEntry {
-    CleanupLogEntry::new(
-        next_log_id(),
-        title,
-        None,
-        false,
-        "Cache directory not found",
-    )
+fn missing_dir_entry(title: &str) -> CleanupOutcome {
+    CleanupOutcome::new(title, None, false, "Cache directory not found")
 }
 
 /// Queries available and total bytes on the filesystem hosting `path`.
@@ -1047,7 +974,7 @@ fn find_host_executable(name: &str, extra_paths: &[&str]) -> Option<PathBuf> {
     find_executable(name, extra_paths)
 }
 
-fn run_host_process(executable: &Path, arguments: &[&str], title: &str) -> CleanupLogEntry {
+fn run_host_process(executable: &Path, arguments: &[&str], title: &str) -> CleanupOutcome {
     let result = if is_running_in_flatpak() {
         Command::new("flatpak-spawn")
             .arg("--host")
@@ -1084,9 +1011,9 @@ fn run_host_process(executable: &Path, arguments: &[&str], title: &str) -> Clean
             } else {
                 tail_chars(trimmed, 240)
             };
-            CleanupLogEntry::new(next_log_id(), title, parsed_freed, succeeded, detail)
+            CleanupOutcome::new(title, parsed_freed, succeeded, detail)
         }
-        Err(err) => CleanupLogEntry::new(next_log_id(), title, None, false, err.to_string()),
+        Err(err) => CleanupOutcome::new(title, None, false, err.to_string()),
     }
 }
 
