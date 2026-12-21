@@ -55,3 +55,7 @@ export function parsePlatformParam(search: string): PlatformId | null {
   if (value === "nix" || value === "nixos") return "nix";
   return null;
 }
+
+export function isMacOsPlatform(detectedOs: DetectedOs | null, search: string): boolean {
+  return (parsePlatformParam(search) ?? detectedOs) === "macos";
+}

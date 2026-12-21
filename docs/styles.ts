@@ -354,6 +354,66 @@ export const styles = stylex.create({
     },
     fontSize: "13px",
   },
+  nixAppStoreGroup: {
+    display: {
+      default: "flex",
+      ":is([hidden])": "none",
+    },
+    flexDirection: "column",
+    alignItems: "center",
+    marginTop: "10px",
+    gap: "6px",
+  },
+  nixAppStoreButton: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "9px",
+    minHeight: "46px",
+    padding: "11px 22px",
+    borderRadius: "40px",
+    fontSize: "15px",
+    fontWeight: 550,
+    backgroundColor: {
+      default: "#ffffffcc",
+      [dark]: "#1b1d33cc",
+      ":hover": {
+        default: "#ffffff",
+        [dark]: "#252845",
+      },
+    },
+    color: {
+      default: "#181929",
+      [dark]: "#f2f4ff",
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "#1a1c381a",
+      [dark]: "#ffffff24",
+    },
+    boxShadow: {
+      default: "0 4px 12px #1c1d4514",
+      [dark]: "0 4px 14px #00000044",
+    },
+    boxSizing: "border-box",
+  },
+  nixAppStoreSubtext: {
+    fontSize: "13px",
+    fontWeight: 500,
+    color: {
+      default: "#464866",
+      [dark]: "#c4c9eb",
+      ":hover": {
+        default: "#141420",
+        [dark]: "#ffffff",
+      },
+    },
+    textDecoration: {
+      default: "none",
+      ":hover": "underline",
+    },
+  },
   allDownloadsLink: {
     marginTop: "10px",
     fontSize: "13px",

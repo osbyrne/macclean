@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { detectOs, parsePlatformParam } from "./platform";
+import { detectOs, isMacOsPlatform, parsePlatformParam } from "./platform";
 
 test("prefers structured User-Agent Client Hints when present", () => {
   expect(detectOs({ userAgentDataPlatform: "macOS" })).toBe("macos");
@@ -69,4 +69,14 @@ test("parses optional os query parameter aliases", () => {
   expect(parsePlatformParam("?os=nixos")).toBe("nix");
   expect(parsePlatformParam("?os=unknown")).toBeNull();
   expect(parsePlatformParam("")).toBeNull();
+});
+
+test("enables Nix App Store CTA only on macOS or explicit macos override", () => {
+  expect(isMacOsPlatform("macos", "")).toBe(true);
+  expect(isMacOsPlatform("windows", "")).toBe(false);
+  expect(isMacOsPlatform("flatpak", "")).toBe(false);
+  expect(isMacOsPlatform(null, "")).toBe(false);
+  expect(isMacOsPlatform("windows", "?os=macos")).toBe(true);
+  expect(isMacOsPlatform("macos", "?os=windows")).toBe(false);
+  expect(isMacOsPlatform("macos", "?os=nix")).toBe(false);
 });

@@ -1,4 +1,10 @@
-import { detectBrowserOs, parsePlatformParam, type DetectedOs, type PlatformId } from "./platform";
+import {
+  detectBrowserOs,
+  isMacOsPlatform,
+  parsePlatformParam,
+  type DetectedOs,
+  type PlatformId,
+} from "./platform";
 import {
   fallbackRelease,
   fetchRelease,
@@ -128,7 +134,9 @@ const heroDownload = document.querySelector<HTMLAnchorElement>("#hero-download")
 const heroLabel = document.querySelector<HTMLElement>("#hero-label")!;
 const heroDetail = document.querySelector<HTMLElement>("#hero-detail")!;
 const heroNix = document.querySelector<HTMLElement>("#hero-nix")!;
+const heroNixAppStore = document.querySelector<HTMLElement>("#hero-nix-app-store")!;
 const heroIcons = document.querySelectorAll<SVGSVGElement>("[data-hero-icon]");
+const showNixAppStore = isMacOsPlatform(detectedOs, window.location.search);
 
 function applyDetectedOs() {
   for (const card of document.querySelectorAll<HTMLElement>("[data-card]")) {
@@ -150,6 +158,7 @@ function renderPlatform(platform: PlatformId) {
 
   heroDownload.hidden = isNix;
   heroNix.hidden = !isNix;
+  heroNixAppStore.hidden = !showNixAppStore;
   heroDetail.textContent = copy.detail;
 
   if (!isNix) {
