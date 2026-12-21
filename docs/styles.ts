@@ -302,76 +302,8 @@ export const styles = stylex.create({
     },
     fontSize: "13px",
   },
-  platformSwitcher: {
-    display: "inline-flex",
-    alignItems: "center",
-    flexWrap: "wrap",
-    justifyContent: "center",
-    gap: "4px",
-    marginTop: "18px",
-    padding: "4px",
-    borderRadius: "999px",
-    backgroundColor: {
-      default: "#ffffffb8",
-      [dark]: "#141628b8",
-    },
-    borderWidth: 1,
-    borderStyle: "solid",
-    borderColor: {
-      default: "#1a1c3818",
-      [dark]: "#ffffff1f",
-    },
-    boxShadow: {
-      default: "0 4px 14px #1d204a12",
-      [dark]: "0 4px 16px #00000040",
-    },
-    backdropFilter: "blur(10px)",
-    boxSizing: "border-box",
-  },
-  platformTab: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "6px",
-    padding: {
-      default: "7px 13px",
-      [mobile]: "7px 10px",
-    },
-    borderRadius: "999px",
-    fontSize: "13px",
-    fontWeight: 550,
-    color: {
-      default: "#4a4b63",
-      [dark]: "#c1c5e3",
-      ':is([aria-pressed="false"]:hover)': {
-        default: "#141420",
-        [dark]: "#ffffff",
-      },
-      ':is([aria-pressed="true"])': {
-        default: "#141420",
-        [dark]: "#121326",
-      },
-    },
-    backgroundColor: {
-      default: "transparent",
-      ':is([aria-pressed="false"]:hover)': {
-        default: "#1414200c",
-        [dark]: "#ffffff14",
-      },
-      ':is([aria-pressed="true"])': {
-        default: "#ffffff",
-        [dark]: "#eef0ff",
-      },
-    },
-    boxShadow: {
-      default: "none",
-      ':is([aria-pressed="true"])': {
-        default: "0 2px 8px #1a1c4220",
-        [dark]: "0 2px 8px #00000044",
-      },
-    },
-  },
   allDownloadsLink: {
-    marginTop: "11px",
+    marginTop: "10px",
     fontSize: "13px",
     fontWeight: 500,
     color: {

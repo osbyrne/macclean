@@ -123,6 +123,6 @@ GitHub release change. The build reads GitHub's latest published release and
 embeds its tag, platform installer URLs (macOS `.dmg`, Windows `.msi`, and
 Linux `.flatpak`), and SHA-256 checksum links together. The browser auto-detects
 the visitor's OS, checks again on page load and when the tab becomes visible,
-and lets visitors switch between macOS, Windows, Linux (Flatpak), and Nix. If
+and links to all platforms (macOS, Windows, Linux Flatpak, and Nix). If
 that check fails, the built values remain in place. If a platform installer is
 missing, its button opens the latest release page.

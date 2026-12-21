@@ -140,8 +140,6 @@ const heroLabel = document.querySelector<HTMLElement>("#hero-label")!;
 const heroDetail = document.querySelector<HTMLElement>("#hero-detail")!;
 const heroNix = document.querySelector<HTMLElement>("#hero-nix")!;
 const heroIcons = document.querySelectorAll<SVGSVGElement>("[data-hero-icon]");
-const platformTabs =
-  document.querySelectorAll<HTMLButtonElement>("[data-platform]");
 
 function applyDetectedOs() {
   for (const card of document.querySelectorAll<HTMLElement>("[data-card]")) {
@@ -173,10 +171,6 @@ function renderPlatform(platform: PlatformId) {
     for (const icon of heroIcons) {
       icon.toggleAttribute("hidden", icon.dataset.heroIcon !== target);
     }
-  }
-
-  for (const tab of platformTabs) {
-    tab.setAttribute("aria-pressed", String(tab.dataset.platform === platform));
   }
 }
 
@@ -218,13 +212,6 @@ function applyRelease(release: ResolvedRelease) {
   }
 
   renderPlatform(activePlatform);
-}
-
-for (const tab of platformTabs) {
-  tab.onclick = () => {
-    const platform = tab.dataset.platform as PlatformId | undefined;
-    if (platform) renderPlatform(platform);
-  };
 }
 
 const copyTimers = new WeakMap<HTMLButtonElement, number>();
