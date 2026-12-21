@@ -165,13 +165,20 @@ pub enum SystemCleanupKind {
     PnpmStore,
     YarnCache,
     GradleCache,
+    MavenCache,
     UvCache,
     PipCache,
+    PoetryCache,
     GoCache,
+    GoModCache,
+    PlaywrightCache,
+    HuggingFaceCache,
+    OllamaModels,
     XcodeDerivedData,
     XcodeSimulators,
     XcodeArchives,
     CocoaPodsCache,
+    DockerPrune,
     Homebrew,
     NixGc,
     NixOptimise,
@@ -189,13 +196,20 @@ impl SystemCleanupKind {
             SystemCleanupKind::PnpmStore => "pnpmStore",
             SystemCleanupKind::YarnCache => "yarnCache",
             SystemCleanupKind::GradleCache => "gradleCache",
+            SystemCleanupKind::MavenCache => "mavenCache",
             SystemCleanupKind::UvCache => "uvCache",
             SystemCleanupKind::PipCache => "pipCache",
+            SystemCleanupKind::PoetryCache => "poetryCache",
             SystemCleanupKind::GoCache => "goCache",
+            SystemCleanupKind::GoModCache => "goModCache",
+            SystemCleanupKind::PlaywrightCache => "playwrightCache",
+            SystemCleanupKind::HuggingFaceCache => "huggingFaceCache",
+            SystemCleanupKind::OllamaModels => "ollamaModels",
             SystemCleanupKind::XcodeDerivedData => "xcodeDerivedData",
             SystemCleanupKind::XcodeSimulators => "xcodeSimulators",
             SystemCleanupKind::XcodeArchives => "xcodeArchives",
             SystemCleanupKind::CocoaPodsCache => "cocoapodsCache",
+            SystemCleanupKind::DockerPrune => "dockerPrune",
             SystemCleanupKind::Homebrew => "homebrew",
             SystemCleanupKind::NixGc => "nixGC",
             SystemCleanupKind::NixOptimise => "nixOptimise",
@@ -207,7 +221,8 @@ impl SystemCleanupKind {
     pub fn is_cli_task(self) -> bool {
         matches!(
             self,
-            SystemCleanupKind::Homebrew
+            SystemCleanupKind::DockerPrune
+                | SystemCleanupKind::Homebrew
                 | SystemCleanupKind::NixGc
                 | SystemCleanupKind::NixOptimise
                 | SystemCleanupKind::FlatpakUnused

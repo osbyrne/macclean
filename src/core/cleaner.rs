@@ -120,6 +120,22 @@ impl SystemCleaner {
             });
         }
 
+        if let Some(path) = maven_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::MavenCache,
+                title: "Maven Local Repository",
+                paths: vec![path],
+                command_description: if cfg!(target_os = "windows") {
+                    "Remove %USERPROFILE%\\.m2\\repository".into()
+                } else {
+                    "rm -rf ~/.m2/repository".into()
+                },
+                subtitle_hint: Some(
+                    "Downloaded Java/Kotlin Maven artifacts (re-downloaded on demand)".into(),
+                ),
+            });
+        }
+
         if let Some(path) = uv_cache_dir() {
             dir_specs.push(DirCacheSpec {
                 id: SystemCleanupKind::UvCache,
@@ -140,6 +156,16 @@ impl SystemCleaner {
             });
         }
 
+        if let Some(path) = poetry_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::PoetryCache,
+                title: "Poetry Cache",
+                paths: vec![path.clone()],
+                command_description: format!("Remove {}", abbreviate_home(&path.to_string_lossy())),
+                subtitle_hint: Some("Cached Python wheels and artifacts from Poetry".into()),
+            });
+        }
+
         if let Some(path) = go_cache_dir() {
             dir_specs.push(DirCacheSpec {
                 id: SystemCleanupKind::GoCache,
@@ -147,6 +173,52 @@ impl SystemCleaner {
                 paths: vec![path.clone()],
                 command_description: format!("Remove {}", abbreviate_home(&path.to_string_lossy())),
                 subtitle_hint: None,
+            });
+        }
+
+        if let Some(path) = go_mod_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::GoModCache,
+                title: "Go Module Cache",
+                paths: vec![path.clone()],
+                command_description: format!("Remove {}", abbreviate_home(&path.to_string_lossy())),
+                subtitle_hint: Some("Downloaded Go modules (re-downloaded on demand)".into()),
+            });
+        }
+
+        if let Some(path) = playwright_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::PlaywrightCache,
+                title: "Playwright Browser Cache",
+                paths: vec![path.clone()],
+                command_description: format!("Remove {}", abbreviate_home(&path.to_string_lossy())),
+                subtitle_hint: Some(
+                    "Downloaded browser binaries (re-installed via playwright install)".into(),
+                ),
+            });
+        }
+
+        if let Some(path) = huggingface_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::HuggingFaceCache,
+                title: "HuggingFace Model Cache",
+                paths: vec![path.clone()],
+                command_description: format!("Remove {}", abbreviate_home(&path.to_string_lossy())),
+                subtitle_hint: Some(
+                    "Cached ML model weights and tokenizers (re-downloaded on demand)".into(),
+                ),
+            });
+        }
+
+        if let Some(path) = ollama_models_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::OllamaModels,
+                title: "Ollama Models",
+                paths: vec![path.clone()],
+                command_description: format!("Remove {}", abbreviate_home(&path.to_string_lossy())),
+                subtitle_hint: Some(
+                    "Downloaded local LLM weights (re-pull with ollama pull)".into(),
+                ),
             });
         }
 
@@ -257,6 +329,25 @@ impl SystemCleaner {
                 estimated_size_bytes: sim_size.filter(|&b| b > 0),
                 shared_clone_bytes: sim_shared,
                 is_available: has_xcrun || sim_size.unwrap_or(0) > 0 || sim_shared > 0,
+                is_selected: false,
+            });
+        }
+
+        // Docker / OrbStack / Colima build cache & dangling images (all platforms)
+        {
+            let docker = find_docker_executable();
+            items.push(SystemCleanupItem {
+                id: SystemCleanupKind::DockerPrune,
+                title: "Docker / OrbStack Prune".into(),
+                subtitle: if docker.is_some() {
+                    "Remove stopped containers, dangling images, and unused build cache".into()
+                } else {
+                    "Docker not installed".into()
+                },
+                command_description: "docker system prune -f".into(),
+                estimated_size_bytes: None,
+                shared_clone_bytes: 0,
+                is_available: docker.is_some(),
                 is_selected: false,
             });
         }
@@ -512,6 +603,10 @@ impl SystemCleaner {
                 Some(path) => self.delete_directory(&path, mode, expected),
                 None => missing_dir_entry(&item.title),
             },
+            SystemCleanupKind::MavenCache => match maven_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
             SystemCleanupKind::UvCache => match uv_cache_dir() {
                 Some(path) => self.delete_directory(&path, mode, expected),
                 None => missing_dir_entry(&item.title),
@@ -520,7 +615,27 @@ impl SystemCleaner {
                 Some(path) => self.delete_directory(&path, mode, expected),
                 None => missing_dir_entry(&item.title),
             },
+            SystemCleanupKind::PoetryCache => match poetry_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
             SystemCleanupKind::GoCache => match go_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::GoModCache => match go_mod_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::PlaywrightCache => match playwright_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::HuggingFaceCache => match huggingface_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::OllamaModels => match ollama_models_dir() {
                 Some(path) => self.delete_directory(&path, mode, expected),
                 None => missing_dir_entry(&item.title),
             },
@@ -573,6 +688,12 @@ impl SystemCleaner {
                         details.join("; ")
                     },
                 )
+            }
+            SystemCleanupKind::DockerPrune => {
+                let Some(docker) = find_docker_executable() else {
+                    return CleanupOutcome::new(&item.title, None, false, "docker not found");
+                };
+                run_host_process(&docker, &["system", "prune", "-f"], &item.title)
             }
             SystemCleanupKind::Homebrew => {
                 let Some(brew) = find_host_executable(
@@ -832,6 +953,10 @@ fn gradle_cache_dir() -> Option<PathBuf> {
     Some(home_dir()?.join(".gradle").join("caches"))
 }
 
+fn maven_cache_dir() -> Option<PathBuf> {
+    Some(home_dir()?.join(".m2").join("repository"))
+}
+
 fn uv_cache_dir() -> Option<PathBuf> {
     if let Ok(uv_cache) = env::var("UV_CACHE_DIR")
         && !uv_cache.is_empty()
@@ -845,6 +970,15 @@ fn pip_cache_dir() -> Option<PathBuf> {
     platform_cache_dir(&["pip"], &["pip"], &["pip", "Cache"])
 }
 
+fn poetry_cache_dir() -> Option<PathBuf> {
+    if let Ok(poetry_cache) = env::var("POETRY_CACHE_DIR")
+        && !poetry_cache.is_empty()
+    {
+        return Some(PathBuf::from(poetry_cache));
+    }
+    platform_cache_dir(&["pypoetry"], &["pypoetry"], &["pypoetry", "Cache"])
+}
+
 fn go_cache_dir() -> Option<PathBuf> {
     if let Ok(go_cache) = env::var("GOCACHE")
         && !go_cache.is_empty()
@@ -853,6 +987,81 @@ fn go_cache_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(go_cache));
     }
     platform_cache_dir(&["go-build"], &["go-build"], &["go-build"])
+}
+
+fn go_mod_cache_dir() -> Option<PathBuf> {
+    if let Ok(mod_cache) = env::var("GOMODCACHE")
+        && !mod_cache.is_empty()
+    {
+        return Some(PathBuf::from(mod_cache));
+    }
+    if let Ok(gopath) = env::var("GOPATH")
+        && !gopath.is_empty()
+    {
+        let first = env::split_paths(&gopath).next()?;
+        return Some(first.join("pkg").join("mod"));
+    }
+    Some(home_dir()?.join("go").join("pkg").join("mod"))
+}
+
+fn playwright_cache_dir() -> Option<PathBuf> {
+    if let Ok(pw_path) = env::var("PLAYWRIGHT_BROWSERS_PATH")
+        && !pw_path.is_empty()
+        && pw_path != "0"
+    {
+        return Some(PathBuf::from(pw_path));
+    }
+    platform_cache_dir(&["ms-playwright"], &["ms-playwright"], &["ms-playwright"])
+}
+
+fn huggingface_cache_dir() -> Option<PathBuf> {
+    if let Ok(hub_cache) = env::var("HF_HUB_CACHE")
+        && !hub_cache.is_empty()
+    {
+        return Some(PathBuf::from(hub_cache));
+    }
+    if let Ok(hf_home) = env::var("HF_HOME")
+        && !hf_home.is_empty()
+    {
+        return Some(PathBuf::from(hf_home).join("hub"));
+    }
+    if let Ok(xdg_cache) = env::var("XDG_CACHE_HOME")
+        && !xdg_cache.is_empty()
+    {
+        return Some(PathBuf::from(xdg_cache).join("huggingface").join("hub"));
+    }
+    Some(home_dir()?.join(".cache").join("huggingface").join("hub"))
+}
+
+fn ollama_models_dir() -> Option<PathBuf> {
+    if let Ok(models) = env::var("OLLAMA_MODELS")
+        && !models.is_empty()
+    {
+        return Some(PathBuf::from(models));
+    }
+    Some(home_dir()?.join(".ollama").join("models"))
+}
+
+fn find_docker_executable() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        find_host_executable(
+            "docker",
+            &[r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"],
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        find_host_executable(
+            "docker",
+            &[
+                "/opt/homebrew/bin/docker",
+                "/usr/local/bin/docker",
+                "/usr/bin/docker",
+                "/Applications/OrbStack.app/Contents/MacOS/xbin/docker",
+            ],
+        )
+    }
 }
 
 fn xcode_derived_data_dir() -> Option<PathBuf> {
@@ -1017,12 +1226,13 @@ fn run_host_process(executable: &Path, arguments: &[&str], title: &str) -> Clean
     }
 }
 
-/// Best-effort parser for CLI tool summaries like `124 store paths deleted, 2.14 GiB freed`
-/// or `This operation has freed approximately 312.4MB of disk space.`
+/// Best-effort parser for CLI tool summaries like `124 store paths deleted, 2.14 GiB freed`,
+/// `This operation has freed approximately 312.4MB of disk space.`, or
+/// `Total reclaimed space: 14.2GB` (Docker).
 fn parse_freed_bytes_from_output(output: &str) -> Option<u64> {
     for line in output.lines().rev() {
         let lower = line.to_ascii_lowercase();
-        if !lower.contains("freed") {
+        if !lower.contains("freed") && !lower.contains("reclaimed") {
             continue;
         }
         let tokens: Vec<&str> = line.split_whitespace().collect();
@@ -1161,6 +1371,12 @@ mod tests {
 
         let brew_out = "==> This operation has freed approximately 312.5MB of disk space.";
         assert_eq!(parse_freed_bytes_from_output(brew_out), Some(312_500_000));
+
+        let docker_out = "Deleted build cache objects:\nabc123\n\nTotal reclaimed space: 14.2GB\n";
+        assert_eq!(
+            parse_freed_bytes_from_output(docker_out),
+            Some(14_200_000_000)
+        );
 
         assert_eq!(parse_freed_bytes_from_output("Nothing to do"), None);
     }

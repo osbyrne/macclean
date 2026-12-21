@@ -14,8 +14,8 @@ A cross-platform, native GPU-rendered utility written in **Rust** and **[Rune](h
   - **Swift**: `.build` (default: 14 days)
   - **Python**: `.venv`, `venv`, `__pycache__` (default: 14 days)
 - **Cross-platform system & package manager cleanup**:
-  - **All platforms**: Bun global cache, Cargo registry cache, npm cache.
-  - **macOS**: Xcode `DerivedData`, Homebrew (`brew cleanup --prune=all`), Nix garbage collection, and `nix store optimise`.
+  - **All platforms**: Bun global cache, Cargo registry cache & extracted sources, npm / pnpm / Yarn caches, Gradle & Maven caches, uv / pip / Poetry caches, Go build & module caches, Playwright browsers, HuggingFace model cache, Ollama models, and Docker / OrbStack prune.
+  - **macOS**: Xcode `DerivedData`, Simulators & caches, Archives, CocoaPods cache, Homebrew (`brew cleanup --prune=all`), Nix garbage collection, and `nix store optimise`.
   - **Linux**: Homebrew (Linuxbrew), Nix garbage collection, `nix store optimise`, and Flatpak unused runtimes.
   - **Windows**: Scoop download cache.
 - **Safe by default**: Uses **Move to Trash** / **Move to Recycle Bin** by default (with an option for permanent deletion). Pin a repo to prevent automatic selection, or choose **Never clean** to write an empty `.noclean` marker file at the repo root after confirmation.
