@@ -1,3 +1,5 @@
+use std::time::{Duration, UNIX_EPOCH};
+
 use rune::tok::{self, motion, space};
 use rune::{
     Color, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text,
@@ -8,7 +10,9 @@ use rune_kit::{
     glyphs,
 };
 
-use crate::core::config::abbreviate_home;
+use crate::core::cleaner::open_trash;
+use crate::core::config::{abbreviate_home, suggested_watched_folders};
+use crate::core::history::format_relative_timestamp;
 use crate::core::models::{CleanMode, RepoGroup, SystemCleanupItem, format_bytes};
 use crate::ui::icons;
 use crate::ui::state::{ActiveModal, AppState, ThresholdField, TriState};
@@ -134,6 +138,50 @@ pub fn handle_key(s: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.scan_now();
         }
         return true;
+    } else if event.is_command('a') {
+        if s.active_modal.is_none() && !s.is_search_expanded {
+            s.toggle_all_targets_selection();
+            return true;
+        }
+    } else if event.mods.cmd && matches!(event.key, Key::Backspace | Key::Delete) {
+        if s.active_modal.is_none()
+            && !s.is_search_expanded
+            && s.has_selection()
+            && !s.is_cleaning
+            && !s.is_scanning
+        {
+            s.active_modal = Some(ActiveModal::ConfirmClean);
+            return true;
+        }
+    } else if s.active_modal.is_none()
+        && !s.is_search_expanded
+        && !event.mods.cmd
+        && !event.mods.ctrl
+        && !event.mods.alt
+    {
+        match &event.key {
+            Key::Down => {
+                s.move_focus(1);
+                return true;
+            }
+            Key::Up => {
+                s.move_focus(-1);
+                return true;
+            }
+            Key::Right => {
+                s.set_focused_repo_expanded(true);
+                return true;
+            }
+            Key::Left => {
+                s.set_focused_repo_expanded(false);
+                return true;
+            }
+            Key::Text(ch) if ch == " " && s.focused_repo_id.is_some() => {
+                s.toggle_focused_repo_selection();
+                return true;
+            }
+            _ => {}
+        }
     }
     false
 }
@@ -268,14 +316,25 @@ fn toolbar(s: &AppState, p: &Palette, k: &Kit, insets: rune::ChromeInsets) -> El
     );
 
     let rescan_disabled = s.is_scanning || s.is_cleaning || s.config.watched_folders.is_empty();
-    let rescan_btn = if s.is_scanning {
-        el().key("btn-rescan-busy")
-            .size(30.0, 30.0)
-            .center()
+    let rescan_btn = if s.is_scanning || s.is_cleaning {
+        row()
+            .key("btn-rescan-busy")
+            .h(30.0)
+            .px(10.0)
+            .center_y()
+            .gap(6.0)
             .radius(15.0)
             .fill(p.card_bg)
             .border(1.0, p.card_border)
-            .child(Spinner::new().size(14.0).color(p.accent).build(k))
+            .child(Spinner::new().size(13.0).color(p.accent).build(k))
+            .child(
+                Button::new("Cancel")
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState| s.cancel_active_operation())
+                    .build(k)
+                    .key("btn-cancel-op"),
+            )
     } else {
         toolbar_icon_button(
             p,
@@ -670,7 +729,8 @@ fn repo_row(
             p.text_muted
         }));
 
-    let header = row()
+    let is_focused = s.focused_repo_id.as_deref() == Some(repo.id.as_str());
+    let mut header = row()
         .key(format!("repo-row-{}", repo.id))
         .w_full()
         .pl(48.0)
@@ -679,7 +739,11 @@ fn repo_row(
         .center_y()
         .gap(9.0)
         .hover(p.row_hover)
-        .on_press(move |s: &mut AppState| s.toggle_repo_expanded(&repo_id_expand))
+        .on_press(move |s: &mut AppState| s.toggle_repo_expanded(&repo_id_expand));
+    if is_focused {
+        header = header.fill(p.accent.alpha(0.09));
+    }
+    let header = header
         .child(disclosure_chevron(
             p,
             format!("repo-chev-{}", repo.id),
@@ -904,20 +968,25 @@ fn system_item_row(p: &Palette, k: &Kit, item: &SystemCleanupItem, max_sys_bytes
         );
     }
 
-    let detail_col = col()
-        .min_w(0.0)
-        .gap(2.0)
-        .child(title_row)
-        .child(
+    let show_subtitle =
+        !item.subtitle.is_empty() && !item.command_description.contains(item.subtitle.as_str());
+    let mut detail_col = col().min_w(0.0).gap(2.0).child(title_row);
+    if show_subtitle {
+        detail_col = detail_col.child(
             text(item.subtitle.as_str())
                 .font(sans(11.5, 400.0))
                 .color(p.text_secondary),
-        )
-        .child(
-            text(item.command_description.as_str())
-                .font(mono(11.0, 400.0))
-                .color(p.text_muted),
         );
+    }
+    let detail_col = detail_col.child(
+        text(item.command_description.as_str())
+            .font(mono(11.0, 400.0))
+            .color(if show_subtitle {
+                p.text_muted
+            } else {
+                p.text_secondary
+            }),
+    );
 
     let mut r = row()
         .key(format!("sys-{}", item.id.id()))
@@ -986,26 +1055,37 @@ fn size_proportion_bar(p: &Palette, ratio: f32, fill: Color) -> El {
 }
 
 fn empty_repos_view(s: &AppState, p: &Palette, k: &Kit) -> El {
-    let _ = k;
     let headline = if s.is_scanning {
         "Scanning..."
+    } else if s.config.watched_folders.is_empty() {
+        "Choose folders to scan"
+    } else if !s.search_query().trim().is_empty() {
+        "No repositories match your filter"
+    } else if s.config.show_stale_only && !s.repos.is_empty() {
+        "All repositories are active"
     } else {
         "No matching build artifacts found"
     };
-    let hint = if s.config.watched_folders.is_empty() {
-        "Add a folder in Settings to start scanning."
-    } else if s.config.show_stale_only {
-        "Turn off \"Stale repos only\" in Settings to see active repos."
+
+    let hint = if s.is_scanning {
+        "Inspecting repositories and caches..."
+    } else if s.config.watched_folders.is_empty() {
+        "Pick a parent folder containing your repositories to start."
+    } else if !s.search_query().trim().is_empty() {
+        "Try clearing the search query."
+    } else if s.config.show_stale_only && !s.repos.is_empty() {
+        "Switch to All to inspect recently active repositories."
     } else {
-        "Try clearing the filter or rescanning."
+        "Try adding another watched folder or rescanning."
     };
 
-    col()
+    let mut box_col = col()
         .key("empty-repos")
         .w_full()
         .py(28.0)
+        .px(20.0)
         .center()
-        .gap(6.0)
+        .gap(8.0)
         .child(
             icon(
                 if s.is_scanning {
@@ -1018,15 +1098,66 @@ fn empty_repos_view(s: &AppState, p: &Palette, k: &Kit) -> El {
             .color(p.text_muted),
         )
         .child(text(headline).font(sans(13.5, 500.0)).color(p.text))
-        .child(text(hint).font(sans(12.0, 400.0)).color(p.text_secondary))
+        .child(text(hint).font(sans(12.0, 400.0)).color(p.text_secondary));
+
+    if !s.is_scanning {
+        if s.config.watched_folders.is_empty() {
+            let mut actions = row().center_y().gap(8.0).child(
+                Button::new("Add Folder...")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Small)
+                    .leading_with(|ink| icon(&icons::PLUS, 13.0).color(ink))
+                    .on_press(|s: &mut AppState, tx: &mut Tx| s.add_watched_folder_dialog(tx))
+                    .build(k)
+                    .key("empty-add-folder"),
+            );
+            for suggestion in suggested_watched_folders().into_iter().take(3) {
+                let label = format!("+ {}", abbreviate_home(&suggestion));
+                let path = suggestion.clone();
+                actions = actions.child(
+                    Button::new(label)
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut AppState| s.add_watched_folder_path(path.clone()))
+                        .build(k)
+                        .key(format!("empty-suggest-{suggestion}")),
+                );
+            }
+            box_col = box_col.child(actions);
+        } else if !s.search_query().trim().is_empty() {
+            box_col = box_col.child(
+                Button::new("Clear filter")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState| {
+                        s.search_edit = TextEdit::new("");
+                        s.is_search_expanded = false;
+                    })
+                    .build(k)
+                    .key("empty-clear-filter"),
+            );
+        } else if s.config.show_stale_only && !s.repos.is_empty() {
+            box_col = box_col.child(
+                Button::new(format!("Show all repositories ({})", s.repos.len()))
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState| s.toggle_show_stale_only())
+                    .build(k)
+                    .key("empty-show-all"),
+            );
+        }
+    }
+
+    box_col
 }
 
 fn cleanup_footer(s: &AppState, p: &Palette, k: &Kit) -> El {
     let selected_count = s.selected_artifact_count() + s.selected_system_count();
+    let selected_bytes = s.selected_bytes();
     let summary_text = if selected_count > 0 {
         format!(
             "{} selected ({} item{})",
-            format_bytes(s.selected_bytes()),
+            format_bytes(selected_bytes),
             selected_count,
             if selected_count == 1 { "" } else { "s" }
         )
@@ -1041,6 +1172,92 @@ fn cleanup_footer(s: &AppState, p: &Palette, k: &Kit) -> El {
     };
     let clean_disabled = !s.has_selection() || s.is_cleaning || s.is_scanning;
 
+    let mode_toggle = el()
+        .key("footer-mode-toggle")
+        .role("button")
+        .label("Toggle cleanup mode")
+        .focusable(true)
+        .on_press(|s: &mut AppState| {
+            let next = match s.config.clean_mode {
+                CleanMode::MoveToTrash => CleanMode::DeletePermanently,
+                CleanMode::DeletePermanently => CleanMode::MoveToTrash,
+            };
+            s.set_clean_mode(next);
+        })
+        .child(
+            Badge::new(s.config.clean_mode.display_name())
+                .variant(if s.config.clean_mode == CleanMode::DeletePermanently {
+                    BadgeVariant::Warning
+                } else {
+                    BadgeVariant::Neutral
+                })
+                .build(k),
+        );
+
+    let mut left_group = row()
+        .center_y()
+        .gap(10.0)
+        .child(
+            text(summary_text)
+                .key("selected-summary")
+                .font(tabular(14.0, 600.0))
+                .color(p.text),
+        )
+        .child(mode_toggle);
+
+    if let Some(ds) = s.disk_space {
+        let disk_text = if s.config.clean_mode == CleanMode::DeletePermanently && selected_bytes > 0
+        {
+            format!(
+                "{} -> {} free",
+                format_bytes(ds.available_bytes),
+                format_bytes(ds.available_bytes.saturating_add(selected_bytes))
+            )
+        } else {
+            format!("{} free", format_bytes(ds.available_bytes))
+        };
+        left_group = left_group.child(
+            text(disk_text)
+                .key("footer-disk-free")
+                .font(tabular(12.0, 400.0))
+                .color(p.text_muted),
+        );
+    }
+
+    let mut right_group = row().center_y().gap(8.0);
+    if s.last_cleanup_trashed && !s.is_cleaning {
+        right_group = right_group.child(
+            Button::new(if cfg!(target_os = "windows") {
+                "Open Recycle Bin"
+            } else {
+                "Open Trash"
+            })
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Regular)
+            .on_press(|_: &mut AppState| {
+                let _ = open_trash();
+            })
+            .build(k)
+            .key("btn-open-trash"),
+        );
+    }
+
+    right_group = right_group.child(
+        Button::new(clean_label)
+            .variant(if s.config.clean_mode == CleanMode::DeletePermanently {
+                ButtonVariant::Danger
+            } else {
+                ButtonVariant::Contrast
+            })
+            .control_size(ControlSize::Regular)
+            .leading_with(|ink| icon(&icons::TRASH, 14.0).color(ink))
+            .help(s.config.clean_mode.display_name())
+            .disabled(clean_disabled)
+            .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::ConfirmClean))
+            .build(k)
+            .key("btn-clean-selected"),
+    );
+
     row()
         .key("footer")
         .w_full()
@@ -1048,54 +1265,129 @@ fn cleanup_footer(s: &AppState, p: &Palette, k: &Kit) -> El {
         .py(14.0)
         .center_y()
         .justify_between()
-        .child(
+        .child(left_group)
+        .child(right_group)
+}
+
+fn build_confirm_clean_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
+    let selected_artifacts: Vec<_> = s
+        .filtered_repos()
+        .into_iter()
+        .flat_map(|r| r.artifacts.iter().filter(|a| a.is_selected))
+        .collect();
+    let selected_system: Vec<_> = s
+        .system_items
+        .iter()
+        .filter(|i| i.is_available && i.is_selected)
+        .collect();
+
+    let title = format!(
+        "Clean {} folder(s) and {} system task(s)?",
+        selected_artifacts.len(),
+        selected_system.len()
+    );
+    let desc = format!(
+        "Estimated size: {}. Mode: {}.",
+        format_bytes(s.selected_bytes()),
+        s.config.clean_mode.display_name()
+    );
+
+    let mut preview_list = col().w_full().gap(5.0);
+    let mode_tag = if s.config.clean_mode == CleanMode::DeletePermanently {
+        "Delete"
+    } else {
+        "Trash"
+    };
+    for art in selected_artifacts.iter().take(12) {
+        preview_list = preview_list.child(
             row()
+                .w_full()
                 .center_y()
-                .gap(10.0)
+                .gap(8.0)
                 .child(
-                    text(summary_text)
-                        .key("selected-summary")
-                        .font(tabular(14.0, 600.0))
-                        .color(p.text),
-                )
-                .child(
-                    Badge::new(s.config.clean_mode.display_name())
+                    Badge::new(mode_tag)
                         .variant(if s.config.clean_mode == CleanMode::DeletePermanently {
                             BadgeVariant::Warning
                         } else {
                             BadgeVariant::Neutral
                         })
                         .build(k),
+                )
+                .child(
+                    text(abbreviate_home(&art.path.to_string_lossy()))
+                        .font(mono(11.5, 400.0))
+                        .color(p.text),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    text(format_bytes(art.size_bytes))
+                        .font(tabular(11.5, 400.0))
+                        .color(p.text_secondary),
                 ),
-        )
-        .child(
-            Button::new(clean_label)
-                .variant(if s.config.clean_mode == CleanMode::DeletePermanently {
-                    ButtonVariant::Danger
-                } else {
-                    ButtonVariant::Contrast
-                })
-                .control_size(ControlSize::Regular)
-                .leading_with(|ink| icon(&icons::TRASH, 14.0).color(ink))
-                .help(s.config.clean_mode.display_name())
-                .disabled(clean_disabled)
-                .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::ConfirmClean))
-                .build(k)
-                .key("btn-clean-selected"),
-        )
-}
+        );
+    }
+    if selected_artifacts.len() > 12 {
+        preview_list = preview_list.child(
+            text(format!(
+                "... and {} more folder(s)",
+                selected_artifacts.len() - 12
+            ))
+            .font(sans(11.5, 400.0))
+            .color(p.text_muted),
+        );
+    }
+    for item in &selected_system {
+        let is_cli = item.id.is_cli_task();
+        preview_list = preview_list.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    Badge::new(if is_cli { "CLI" } else { mode_tag })
+                        .variant(
+                            if is_cli || s.config.clean_mode == CleanMode::DeletePermanently {
+                                BadgeVariant::Warning
+                            } else {
+                                BadgeVariant::Neutral
+                            },
+                        )
+                        .build(k),
+                )
+                .child(
+                    text(if is_cli {
+                        item.command_description.as_str()
+                    } else {
+                        item.title.as_str()
+                    })
+                    .font(if is_cli {
+                        mono(11.5, 400.0)
+                    } else {
+                        sans(12.0, 500.0)
+                    })
+                    .color(p.text),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    text(
+                        item.estimated_size_bytes
+                            .map(format_bytes)
+                            .unwrap_or_else(|| "CLI".into()),
+                    )
+                    .font(tabular(11.5, 400.0))
+                    .color(p.text_secondary),
+                ),
+        );
+    }
 
-fn build_confirm_clean_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
-    let title = format!(
-        "Clean {} folder(s) and {} system task(s)?",
-        s.selected_artifact_count(),
-        s.selected_system_count()
-    );
-    let desc = format!(
-        "Estimated space to free: {}. Mode: {}.",
-        format_bytes(s.selected_bytes()),
-        s.config.clean_mode.display_name()
-    );
+    let preview_box = col()
+        .w_full()
+        .px(10.0)
+        .py(9.0)
+        .radius(8.0)
+        .fill(p.bg)
+        .border(1.0, p.card_border)
+        .child(preview_list);
 
     let footer = row()
         .w_full()
@@ -1118,19 +1410,25 @@ fn build_confirm_clean_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut
 
     Dialog::alert("confirm-clean-dialog", title)
         .open(matches!(s.active_modal, Some(ActiveModal::ConfirmClean)))
-        .width(460.0)
+        .width(520.0)
         .fit()
         .body_padded(true)
         .description(desc)
         .child(
-            text(if s.config.clean_mode == CleanMode::DeletePermanently {
-                "Permanent deletion cannot be undone."
-            } else {
-                "Project folders will be moved to Trash. Package manager CLI tasks run immediately."
-            })
-            .font(sans(12.5, 400.0))
-            .color(p.text_secondary)
-            .wrap(),
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(preview_box)
+                .child(
+                    text(if s.config.clean_mode == CleanMode::DeletePermanently {
+                        "Permanent deletion cannot be undone."
+                    } else {
+                        "Folders and directory caches move to Trash (empty Trash to reclaim disk space). CLI tasks run immediately."
+                    })
+                    .font(sans(12.0, 400.0))
+                    .color(p.text_secondary)
+                    .wrap(),
+                ),
         )
         .footer(footer)
         .on_close(|s: &mut AppState| s.active_modal = None)
@@ -1436,46 +1734,71 @@ fn threshold_row(
     field: ThresholdField,
     days: u32,
 ) -> El {
+    let mut presets = row().center_y().gap(4.0);
+    for preset in [7u32, 14, 30, 90] {
+        let is_active = days == preset;
+        presets = presets.child(
+            Button::new(format!("{preset}d"))
+                .variant(if is_active {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::GhostMuted
+                })
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut AppState| s.set_threshold(field, preset))
+                .build(k)
+                .key(format!("preset-{label}-{preset}")),
+        );
+    }
+
     row()
         .w_full()
         .center_y()
         .justify_between()
         .child(text(label).font(sans(13.0, 400.0)).color(p.text))
         .child(
-            row()
-                .center_y()
-                .gap(6.0)
-                .child(
-                    IconButton::new(&icons::MINUS)
-                        .label(format!("Decrease {label} threshold"))
-                        .variant(IconButtonVariant::Neutral)
-                        .control_size(ControlSize::Small)
-                        .disabled(days <= 1)
-                        .on_press(move |s: &mut AppState| s.adjust_threshold(field, -1))
-                        .build(k)
-                        .key(format!("dec-{label}")),
-                )
-                .child(
-                    el().w(44.0).center().child(
-                        text(format!("{days}d"))
-                            .font(tabular(12.5, 500.0))
-                            .color(p.text),
+            row().center_y().gap(8.0).child(presets).child(
+                row()
+                    .center_y()
+                    .gap(4.0)
+                    .child(
+                        IconButton::new(&icons::MINUS)
+                            .label(format!("Decrease {label} threshold"))
+                            .variant(IconButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .disabled(days <= 1)
+                            .on_press(move |s: &mut AppState| s.adjust_threshold(field, -1))
+                            .build(k)
+                            .key(format!("dec-{label}")),
+                    )
+                    .child(
+                        el().w(40.0).center().child(
+                            text(format!("{days}d"))
+                                .font(tabular(12.5, 500.0))
+                                .color(p.text),
+                        ),
+                    )
+                    .child(
+                        IconButton::new(&icons::PLUS)
+                            .label(format!("Increase {label} threshold"))
+                            .variant(IconButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .disabled(days >= 365)
+                            .on_press(move |s: &mut AppState| s.adjust_threshold(field, 1))
+                            .build(k)
+                            .key(format!("inc-{label}")),
                     ),
-                )
-                .child(
-                    IconButton::new(&icons::PLUS)
-                        .label(format!("Increase {label} threshold"))
-                        .variant(IconButtonVariant::Neutral)
-                        .control_size(ControlSize::Small)
-                        .disabled(days >= 365)
-                        .on_press(move |s: &mut AppState| s.adjust_threshold(field, 1))
-                        .build(k)
-                        .key(format!("inc-{label}")),
-                ),
+            ),
         )
 }
 
 fn build_activity_log_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
+    let now_secs = s
+        .now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs();
+
     let body = if s.log_entries.is_empty() {
         col().w_full().py(48.0).center().child(
             text("No cleanup actions run yet.")
@@ -1483,7 +1806,26 @@ fn build_activity_log_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut 
                 .color(p.text_secondary),
         )
     } else {
-        let mut list = col().w_full().gap(8.0);
+        let mut list = col().w_full().gap(8.0).child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .pb(4.0)
+                .child(
+                    text(format!("{} recorded action(s)", s.log_entries.len()))
+                        .font(sans(12.0, 500.0))
+                        .color(p.text_secondary),
+                )
+                .child(
+                    text(format!(
+                        "Total logged: {}",
+                        format_bytes(s.lifetime_cleaned_bytes())
+                    ))
+                    .font(tabular(12.0, 600.0))
+                    .color(p.text),
+                ),
+        );
         for entry in &s.log_entries {
             let mut item = row()
                 .key(format!("log-{}", entry.id))
@@ -1511,7 +1853,7 @@ fn build_activity_log_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut 
                         .min_w(0.0)
                         .gap(2.0)
                         .child(
-                            text(entry.target.as_str())
+                            text(abbreviate_home(&entry.target))
                                 .font(mono(12.0, 400.0))
                                 .color(p.text),
                         )
@@ -1521,30 +1863,48 @@ fn build_activity_log_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut 
                                 .color(p.text_secondary),
                         ),
                 );
+            let mut meta_col = col().gap(2.0);
             if let Some(freed) = entry.freed_bytes {
-                item = item.child(
+                meta_col = meta_col.child(
                     text(format_bytes(freed))
-                        .font(tabular(12.0, 400.0))
-                        .color(p.text_secondary),
+                        .font(tabular(12.0, 500.0))
+                        .color(p.text),
                 );
             }
+            meta_col = meta_col.child(
+                text(format_relative_timestamp(entry.timestamp_secs, now_secs))
+                    .font(tabular(11.0, 400.0))
+                    .color(p.text_muted),
+            );
+            item = item.child(meta_col);
             list = list.child(item);
         }
         list
     };
 
-    let footer = row().w_full().justify_end().child(
-        Button::new("Done")
-            .variant(ButtonVariant::Contrast)
-            .on_press(|s: &mut AppState| s.active_modal = None)
-            .build(k)
-            .key("log-done"),
-    );
+    let footer = row()
+        .w_full()
+        .justify_between()
+        .child(
+            Button::new("Clear log")
+                .variant(ButtonVariant::GhostMuted)
+                .disabled(s.log_entries.is_empty())
+                .on_press(|s: &mut AppState| s.clear_log())
+                .build(k)
+                .key("log-clear"),
+        )
+        .child(
+            Button::new("Done")
+                .variant(ButtonVariant::Contrast)
+                .on_press(|s: &mut AppState| s.active_modal = None)
+                .build(k)
+                .key("log-done"),
+        );
 
     Dialog::new("activity-log-dialog", "Cleanup Activity Log")
         .open(matches!(s.active_modal, Some(ActiveModal::ActivityLog)))
-        .width(620.0)
-        .height(420.0)
+        .width(640.0)
+        .height(440.0)
         .body_padded(true)
         .body_scrollable(true)
         .child(body)
@@ -1682,5 +2042,38 @@ mod tests {
         rt.pointer_up(cx, cy);
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.active_modal, Some(ActiveModal::ConfirmClean));
+    }
+
+    #[test]
+    fn headless_toggles_footer_mode_and_threshold_presets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::core::config::ConfigStore::with_path(tmp.path().join("config.json"));
+        let mut state = AppState::with_config_store(store);
+        state.apply_demo_scene();
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), env);
+        rt.frame(0.0);
+
+        // Toggle clean mode right from the footer badge.
+        assert_eq!(rt.state.config.clean_mode, CleanMode::MoveToTrash);
+        let (mx, my) = rt.find("footer-mode-toggle").expect("footer mode toggle");
+        rt.pointer_down(mx, my);
+        rt.pointer_up(mx, my);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.config.clean_mode, CleanMode::DeletePermanently);
+
+        // Open Settings and click the 90d Rust preset.
+        let (sx, sy) = rt.find("btn-settings").expect("settings button");
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(1.0 / 60.0);
+        let (px, py) = rt.find("preset-Rust-90").expect("Rust 90d preset");
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.config.thresholds.rust_days, 90);
     }
 }

@@ -1,15 +1,17 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use rune::{AppHandle, FileDialogOptions, FileDialogRequest, TextEdit, Tx};
 
-use crate::core::cleaner::SystemCleaner;
-use crate::core::config::ConfigStore;
+use crate::core::cleaner::{SystemCleaner, disk_space_for_path};
+use crate::core::config::{ConfigStore, home_dir};
 use crate::core::history::HistoryStore;
 use crate::core::models::{
-    ArtifactItem, ArtifactKind, CleanMode, CleanupLogEntry, RepoGroup, SystemCleanupItem,
-    SystemCleanupKind, format_bytes,
+    ArtifactItem, ArtifactKind, CleanMode, CleanupLogEntry, DiskSpace, RepoGroup,
+    SystemCleanupItem, SystemCleanupKind, format_bytes,
 };
 use crate::core::scanner::RepoScanner;
 
@@ -83,7 +85,9 @@ pub struct AppState {
     pub is_scanning: bool,
     pub is_cleaning: bool,
     pub has_initial_scan: bool,
+    pub last_cleanup_trashed: bool,
     pub status_message: String,
+    pub disk_space: Option<DiskSpace>,
 
     pub is_search_expanded: bool,
     pub search_edit: TextEdit,
@@ -91,6 +95,7 @@ pub struct AppState {
     pub active_modal: Option<ActiveModal>,
 
     pub repo_sort: RepoSort,
+    pub focused_repo_id: Option<String>,
     pub expanded_repo_ids: HashSet<String>,
     pub is_root_expanded: bool,
     pub is_repos_section_expanded: bool,
@@ -98,6 +103,7 @@ pub struct AppState {
 
     pub app_handle: Option<AppHandle<AppState>>,
     pub scan_generation: u64,
+    pub active_cancel: Option<Arc<AtomicBool>>,
     pub now_override: Option<SystemTime>,
 }
 
@@ -117,17 +123,21 @@ impl Default for AppState {
             is_scanning: false,
             is_cleaning: false,
             has_initial_scan: false,
+            last_cleanup_trashed: false,
             status_message: "Ready to scan".into(),
+            disk_space: None,
             is_search_expanded: false,
             search_edit: TextEdit::new(""),
             active_modal: None,
             repo_sort: RepoSort::default(),
+            focused_repo_id: None,
             expanded_repo_ids: HashSet::new(),
             is_root_expanded: true,
             is_repos_section_expanded: true,
             is_system_section_expanded: true,
             app_handle: None,
             scan_generation: 0,
+            active_cancel: None,
             now_override: None,
         }
     }
@@ -153,17 +163,21 @@ impl AppState {
             is_scanning: false,
             is_cleaning: false,
             has_initial_scan: false,
+            last_cleanup_trashed: false,
             status_message: "Ready to scan".into(),
+            disk_space: None,
             is_search_expanded: false,
             search_edit: TextEdit::new(""),
             active_modal: None,
             repo_sort: RepoSort::default(),
+            focused_repo_id: None,
             expanded_repo_ids: HashSet::new(),
             is_root_expanded: true,
             is_repos_section_expanded: true,
             is_system_section_expanded: true,
             app_handle: None,
             scan_generation: 0,
+            active_cancel: None,
             now_override: None,
         }
     }
@@ -247,6 +261,67 @@ impl AppState {
 
     pub fn cycle_repo_sort(&mut self) {
         self.repo_sort = self.repo_sort.next();
+    }
+
+    pub fn move_focus(&mut self, delta: isize) {
+        let ids: Vec<String> = self
+            .filtered_repos()
+            .into_iter()
+            .map(|r| r.id.clone())
+            .collect();
+        if ids.is_empty() {
+            self.focused_repo_id = None;
+            return;
+        }
+        let next_idx = match self
+            .focused_repo_id
+            .as_deref()
+            .and_then(|cur| ids.iter().position(|id| id == cur))
+        {
+            Some(idx) => {
+                let target = idx as isize + delta;
+                target.clamp(0, ids.len().saturating_sub(1) as isize) as usize
+            }
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    ids.len() - 1
+                }
+            }
+        };
+        self.focused_repo_id = Some(ids[next_idx].clone());
+    }
+
+    pub fn toggle_focused_repo_selection(&mut self) {
+        if let Some(id) = self.focused_repo_id.clone() {
+            self.toggle_repo_selection(&id);
+        }
+    }
+
+    pub fn set_focused_repo_expanded(&mut self, expanded: bool) {
+        if let Some(id) = self.focused_repo_id.clone() {
+            if expanded {
+                self.expanded_repo_ids.insert(id);
+            } else {
+                self.expanded_repo_ids.remove(&id);
+            }
+        }
+    }
+
+    pub fn add_watched_folder_path(&mut self, path: String) {
+        if !self.config.watched_folders.contains(&path) {
+            self.config.watched_folders.push(path);
+            self.save_config();
+            self.scan_now();
+        }
+    }
+
+    pub fn cancel_active_operation(&mut self) {
+        if let Some(flag) = &self.active_cancel {
+            flag.store(true, Ordering::Relaxed);
+            self.status_message = "Cancelling...".into();
+        }
     }
 
     pub fn available_system_items(&self) -> Vec<&SystemCleanupItem> {
@@ -594,6 +669,20 @@ impl AppState {
     }
 
     pub fn adjust_threshold(&mut self, field: ThresholdField, delta: i32) {
+        let current = match field {
+            ThresholdField::Js => self.config.thresholds.js_days,
+            ThresholdField::Rust => self.config.thresholds.rust_days,
+            ThresholdField::Android => self.config.thresholds.android_days,
+            ThresholdField::Swift => self.config.thresholds.swift_days,
+            ThresholdField::Python => self.config.thresholds.python_days,
+            ThresholdField::NixGc => self.config.thresholds.nix_gc_days,
+        };
+        let next = (current as i32 + delta).clamp(1, 365) as u32;
+        self.set_threshold(field, next);
+    }
+
+    pub fn set_threshold(&mut self, field: ThresholdField, days: u32) {
+        let clamped = days.clamp(1, 365);
         let target = match field {
             ThresholdField::Js => &mut self.config.thresholds.js_days,
             ThresholdField::Rust => &mut self.config.thresholds.rust_days,
@@ -602,9 +691,8 @@ impl AppState {
             ThresholdField::Python => &mut self.config.thresholds.python_days,
             ThresholdField::NixGc => &mut self.config.thresholds.nix_gc_days,
         };
-        let next = (*target as i32 + delta).clamp(1, 365) as u32;
-        if next != *target {
-            *target = next;
+        if clamped != *target {
+            *target = clamped;
             self.recompute_staleness();
             self.save_config();
         }
@@ -651,6 +739,8 @@ impl AppState {
         self.status_message = "Scanning repositories and caches...".into();
         self.scan_generation = self.scan_generation.wrapping_add(1);
         let scan_gen = self.scan_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.active_cancel = Some(cancel.clone());
 
         let roots: Vec<PathBuf> = self
             .config
@@ -658,6 +748,7 @@ impl AppState {
             .iter()
             .map(PathBuf::from)
             .collect();
+        let disk_probe = roots.first().cloned().or_else(home_dir);
         let thresholds = self.config.thresholds.clone();
         let pinned = self.config.pinned_repo_paths.clone();
         let now = self.now();
@@ -666,24 +757,54 @@ impl AppState {
             let _ = rune::task::spawn("macclean scan", move || {
                 let scanner = RepoScanner::new();
                 let cleaner = SystemCleaner::new();
-                let (found_repos, found_system) = std::thread::scope(|scope| {
+                let progress_handle = handle.clone();
+                let (found_repos, found_system, disk_space) = std::thread::scope(|scope| {
                     let sys_handle = scope.spawn(|| cleaner.detect_items(thresholds.nix_gc_days));
-                    let repos = scanner.scan(&roots, &thresholds, &pinned, now);
+                    let disk_handle =
+                        scope.spawn(|| disk_probe.as_deref().and_then(disk_space_for_path));
+                    let repos = scanner.scan_with_progress(
+                        &roots,
+                        &thresholds,
+                        &pinned,
+                        now,
+                        Some(&cancel),
+                        |done, total| {
+                            if total > 0 && (done == 0 || done == total || done % 3 == 0) {
+                                progress_handle.update(move |s, _| {
+                                    if s.scan_generation == scan_gen && s.is_scanning {
+                                        s.status_message =
+                                            format!("Scanning repositories ({done}/{total})...");
+                                    }
+                                });
+                            }
+                        },
+                    );
                     let system = sys_handle.join().unwrap_or_default();
-                    (repos, system)
+                    let space = disk_handle.join().ok().flatten();
+                    (repos, system, space)
                 });
 
+                let was_cancelled = cancel.load(Ordering::Relaxed);
                 handle.update(move |s, _| {
                     if s.scan_generation != scan_gen {
                         return;
                     }
-                    s.apply_scan_results(found_repos, found_system);
+                    s.active_cancel = None;
+                    s.disk_space = disk_space;
+                    if was_cancelled {
+                        s.is_scanning = false;
+                        s.status_message = "Scan cancelled".into();
+                    } else {
+                        s.apply_scan_results(found_repos, found_system);
+                    }
                 });
             });
         } else {
             // Headless / test fallback when running without an AppHandle.
             let found_repos = RepoScanner::new().scan(&roots, &thresholds, &pinned, now);
             let found_system = SystemCleaner::new().detect_items(thresholds.nix_gc_days);
+            self.disk_space = disk_probe.as_deref().and_then(disk_space_for_path);
+            self.active_cancel = None;
             self.apply_scan_results(found_repos, found_system);
         }
     }
@@ -708,7 +829,10 @@ impl AppState {
         }
         self.active_modal = None;
         self.is_cleaning = true;
+        self.last_cleanup_trashed = false;
         self.status_message = "Cleaning selected items...".into();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.active_cancel = Some(cancel.clone());
 
         let artifacts_to_delete: Vec<ArtifactItem> = self
             .filtered_repos()
@@ -723,20 +847,43 @@ impl AppState {
             .collect();
         let mode = self.config.clean_mode;
         let nix_days = self.config.thresholds.nix_gc_days;
+        let total_items = artifacts_to_delete.len() + system_to_run.len();
 
         if let Some(handle) = self.app_handle.clone() {
             let _ = rune::task::spawn("macclean clean", move || {
                 let cleaner = SystemCleaner::new();
                 let mut new_entries = Vec::new();
+                let mut completed = 0usize;
+
                 for art in &artifacts_to_delete {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    completed += 1;
+                    let label = art.relative_path.clone();
+                    handle.update(move |s, _| {
+                        s.status_message =
+                            format!("Cleaning ({completed}/{total_items}): {label}...");
+                    });
                     new_entries.push(cleaner.delete_directory(&art.path, mode, art.size_bytes));
                 }
                 for item in &system_to_run {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    completed += 1;
+                    let label = item.title.clone();
+                    handle.update(move |s, _| {
+                        s.status_message =
+                            format!("Running ({completed}/{total_items}): {label}...");
+                    });
                     new_entries.push(cleaner.run_system_cleanup(item, mode, nix_days));
                 }
 
+                let was_cancelled = cancel.load(Ordering::Relaxed);
                 handle.update(move |s, _| {
-                    s.finish_cleanup(new_entries);
+                    s.active_cancel = None;
+                    s.finish_cleanup(new_entries, was_cancelled);
                 });
             });
         } else {
@@ -748,14 +895,17 @@ impl AppState {
             for item in &system_to_run {
                 new_entries.push(cleaner.run_system_cleanup(item, mode, nix_days));
             }
-            self.finish_cleanup(new_entries);
+            self.active_cancel = None;
+            self.finish_cleanup(new_entries, false);
         }
     }
 
-    fn finish_cleanup(&mut self, new_entries: Vec<CleanupLogEntry>) {
+    fn finish_cleanup(&mut self, new_entries: Vec<CleanupLogEntry>, cancelled: bool) {
         let count = new_entries.len();
         let freed: u64 = new_entries.iter().filter_map(|e| e.freed_bytes).sum();
         let failures = new_entries.iter().filter(|e| !e.succeeded).count();
+        let any_trashed = new_entries.iter().any(|e| e.succeeded && e.moved_to_trash);
+        self.last_cleanup_trashed = any_trashed;
 
         let mut updated = new_entries;
         updated.append(&mut self.log_entries);
@@ -766,7 +916,9 @@ impl AppState {
         }
         self.is_cleaning = false;
 
-        if failures == 0 {
+        if cancelled {
+            self.status_message = format!("Cancelled after {count} item(s)");
+        } else if failures == 0 {
             let trashed_bytes: u64 = self
                 .log_entries
                 .iter()
@@ -806,6 +958,10 @@ impl AppState {
         self.has_initial_scan = true;
         self.is_scanning = false;
         self.is_cleaning = false;
+        self.disk_space = Some(DiskSpace {
+            available_bytes: 48_200_000_000,
+            total_bytes: 500_000_000_000,
+        });
         self.config.watched_folders = vec!["~/code".into(), "~/work/clients".into()];
         self.config.show_stale_only = false;
 
