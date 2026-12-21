@@ -7,6 +7,10 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    git-hooks = {
+      url = "github:cachix/git-hooks.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     rune = {
       url = "github:anomalyco/rune/dev";
       flake = false;
@@ -18,6 +22,7 @@
       self,
       nixpkgs,
       rust-overlay,
+      git-hooks,
       rune,
     }:
     let
@@ -43,7 +48,14 @@
               rustc = rustToolchain;
             };
           in
-          f { inherit system pkgs rustToolchain rustPlatform; }
+          f {
+            inherit
+              system
+              pkgs
+              rustToolchain
+              rustPlatform
+              ;
+          }
         );
 
       mkMacClean =
@@ -96,7 +108,8 @@
 
           nativeBuildInputs = [
             pkgs.pkg-config
-          ] ++ pkgs.lib.optionals isLinux [ pkgs.makeWrapper ];
+          ]
+          ++ pkgs.lib.optionals isLinux [ pkgs.makeWrapper ];
 
           buildInputs = linuxRuntimeLibs;
 
@@ -171,7 +184,12 @@
       );
 
       devShells = forAllSystems (
-        { pkgs, rustToolchain, ... }:
+        {
+          pkgs,
+          system,
+          rustToolchain,
+          ...
+        }:
         let
           isLinux = pkgs.stdenv.hostPlatform.isLinux;
           linuxRuntimeLibs = pkgs.lib.optionals isLinux [
@@ -188,6 +206,83 @@
             pkgs.fontconfig
             pkgs.freetype
           ];
+
+          preCommit = git-hooks.lib.${system}.run {
+            src = ./.;
+            hooks = {
+              nixfmt.enable = true;
+
+              cargo-fmt = {
+                enable = true;
+                name = "cargo fmt";
+                entry = "${rustToolchain}/bin/cargo fmt --all -- --check";
+                files = "\\.rs$";
+                pass_filenames = false;
+              };
+
+              cargo-clippy = {
+                enable = true;
+                name = "cargo clippy";
+                entry = "${rustToolchain}/bin/cargo clippy --all-targets --locked -- -D warnings";
+                files = "\\.rs$|Cargo\\.(toml|lock)$";
+                pass_filenames = false;
+              };
+
+              cargo-test = {
+                enable = true;
+                name = "cargo test";
+                entry = "${rustToolchain}/bin/cargo test --locked";
+                files = "\\.rs$|Cargo\\.(toml|lock)$";
+                pass_filenames = false;
+              };
+
+              rune-pin = {
+                enable = true;
+                name = "check rune pin";
+                entry = toString (
+                  pkgs.writeShellScript "check-rune-pin" ''
+                    set -euo pipefail
+                    REV="$(${pkgs.jq}/bin/jq -r '.nodes.rune.locked.rev' flake.lock)"
+                    if ! grep -Fq "rev = \"$REV\"" Cargo.toml; then
+                      echo "ERROR: Cargo.toml Rune rev does not match flake.lock ($REV)" >&2
+                      echo "Run ./scripts/sync-rune-pin.sh to synchronize Cargo.toml and Cargo.lock." >&2
+                      exit 1
+                    fi
+                  ''
+                );
+                files = "^(Cargo\\.toml|flake\\.lock)$";
+                pass_filenames = false;
+              };
+
+              docs-typecheck = {
+                enable = true;
+                name = "docs typecheck";
+                entry = toString (
+                  pkgs.writeShellScript "docs-typecheck" ''
+                    set -euo pipefail
+                    cd docs
+                    ${pkgs.bun}/bin/bun run check
+                  ''
+                );
+                files = "^docs/";
+                pass_filenames = false;
+              };
+
+              docs-test = {
+                enable = true;
+                name = "docs test";
+                entry = toString (
+                  pkgs.writeShellScript "docs-test" ''
+                    set -euo pipefail
+                    cd docs
+                    ${pkgs.bun}/bin/bun test
+                  ''
+                );
+                files = "^docs/";
+                pass_filenames = false;
+              };
+            };
+          };
         in
         {
           default = pkgs.mkShell {
@@ -196,13 +291,18 @@
               pkgs.pkg-config
               pkgs.jq
               pkgs.python3
-            ] ++ linuxRuntimeLibs;
+              pkgs.bun
+            ]
+            ++ preCommit.enabledPackages
+            ++ linuxRuntimeLibs;
+
+            shellHook = ''
+              ${preCommit.shellHook}
+            '';
 
             RUNE_SRC = "${rune}";
             RUNE_REV = rune.rev or "unknown";
-            LD_LIBRARY_PATH = pkgs.lib.optionalString isLinux (
-              pkgs.lib.makeLibraryPath linuxRuntimeLibs
-            );
+            LD_LIBRARY_PATH = pkgs.lib.optionalString isLinux (pkgs.lib.makeLibraryPath linuxRuntimeLibs);
           };
         }
       );
