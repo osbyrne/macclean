@@ -642,15 +642,6 @@ export const styles = stylex.create({
     },
     flexShrink: 0,
   },
-  cardDesc: {
-    margin: "0",
-    fontSize: "14px",
-    lineHeight: 1.5,
-    color: {
-      default: "#53536a",
-      [dark]: "#b8bcd8",
-    },
-  },
   commandBox: {
     display: "flex",
     alignItems: "center",
