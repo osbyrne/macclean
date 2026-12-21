@@ -69,7 +69,6 @@ pub struct PendingExclude {
 pub enum ActiveModal {
     ConfirmClean,
     Settings,
-    ActivityLog,
     ExcludeConfirm(PendingExclude),
     ExcludeError(String),
 }
@@ -946,7 +945,7 @@ impl AppState {
                 (false, _) => format!("Cleaned {count} item(s), freed {}", format_bytes(freed),),
             };
         } else {
-            self.status_message = format!("Finished with {failures} error(s). Check Activity Log.");
+            self.status_message = format!("Finished with {failures} error(s)");
         }
         self.scan_now();
     }

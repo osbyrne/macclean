@@ -1,5 +1,3 @@
-use std::time::{Duration, UNIX_EPOCH};
-
 use rune::tok::{self, motion, space};
 use rune::{
     Color, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text,
@@ -12,7 +10,6 @@ use rune_kit::{
 
 use crate::core::cleaner::open_trash;
 use crate::core::config::{abbreviate_home, suggested_watched_folders};
-use crate::core::history::format_relative_timestamp;
 use crate::core::models::{CleanMode, RepoGroup, SystemCleanupItem, format_bytes};
 use crate::ui::icons;
 use crate::ui::state::{ActiveModal, AppState, ThresholdField, TriState};
@@ -197,7 +194,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     build_confirm_clean_dialog(s, &p, &k, &mut overlays);
     build_settings_dialog(s, &p, &k, &mut overlays);
-    build_activity_log_dialog(s, &p, &k, &mut overlays);
     build_exclude_confirm_dialog(s, &p, &k, &mut overlays);
     build_exclude_error_dialog(s, &p, &k, &mut overlays);
 
@@ -216,8 +212,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 fn toolbar(s: &AppState, p: &Palette, k: &Kit, insets: rune::ChromeInsets) -> El {
-    let leading = insets.leading.max(20.0);
-    let trailing = insets.trailing.max(20.0);
+    let leading = insets.leading + 20.0;
+    let trailing = insets.trailing + 20.0;
 
     let title_block = col()
         .key("title-block")
@@ -284,37 +280,6 @@ fn toolbar(s: &AppState, p: &Palette, k: &Kit, insets: rune::ChromeInsets) -> El
         )
     };
 
-    let select_stale_btn = toolbar_icon_button(
-        p,
-        k,
-        "btn-select-stale",
-        "Select all stale artifacts",
-        &icons::CHECKLIST,
-        s.is_scanning || s.is_cleaning,
-        |s: &mut AppState, _| s.select_all_stale(),
-    );
-
-    let clear_btn = toolbar_icon_button(
-        p,
-        k,
-        "btn-clear-selection",
-        "Deselect everything",
-        &icons::CLEAR_CIRCLE,
-        !s.has_selection() || s.is_cleaning,
-        |s: &mut AppState, _| s.deselect_all(),
-    );
-
-    let log_help = format!("View cleanup log ({})", s.log_entries.len());
-    let log_btn = toolbar_icon_button(
-        p,
-        k,
-        "btn-activity-log",
-        log_help,
-        &icons::LOG_LIST,
-        false,
-        |s: &mut AppState, _| s.active_modal = Some(ActiveModal::ActivityLog),
-    );
-
     let rescan_disabled = s.is_scanning || s.is_cleaning || s.config.watched_folders.is_empty();
     let rescan_btn = if s.is_scanning || s.is_cleaning {
         row()
@@ -366,9 +331,6 @@ fn toolbar(s: &AppState, p: &Palette, k: &Kit, insets: rune::ChromeInsets) -> El
         .center_y()
         .gap(7.0)
         .child(search_widget)
-        .child(select_stale_btn)
-        .child(clear_btn)
-        .child(log_btn)
         .child(rescan_btn)
         .child(settings_btn);
 
@@ -1792,127 +1754,6 @@ fn threshold_row(
         )
 }
 
-fn build_activity_log_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
-    let now_secs = s
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_secs();
-
-    let body = if s.log_entries.is_empty() {
-        col().w_full().py(48.0).center().child(
-            text("No cleanup actions run yet.")
-                .font(sans(13.0, 400.0))
-                .color(p.text_secondary),
-        )
-    } else {
-        let mut list = col().w_full().gap(8.0).child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .pb(4.0)
-                .child(
-                    text(format!("{} recorded action(s)", s.log_entries.len()))
-                        .font(sans(12.0, 500.0))
-                        .color(p.text_secondary),
-                )
-                .child(
-                    text(format!(
-                        "Total logged: {}",
-                        format_bytes(s.lifetime_cleaned_bytes())
-                    ))
-                    .font(tabular(12.0, 600.0))
-                    .color(p.text),
-                ),
-        );
-        for entry in &s.log_entries {
-            let mut item = row()
-                .key(format!("log-{}", entry.id))
-                .w_full()
-                .px(10.0)
-                .py(10.0)
-                .radius(8.0)
-                .fill(p.bg)
-                .border(1.0, p.card_border)
-                .gap(10.0)
-                .child(
-                    icon(
-                        if entry.succeeded {
-                            &icons::CHECK_CIRCLE
-                        } else {
-                            &icons::WARNING
-                        },
-                        15.0,
-                    )
-                    .color(if entry.succeeded { p.green } else { p.red }),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(
-                            text(abbreviate_home(&entry.target))
-                                .font(mono(12.0, 400.0))
-                                .color(p.text),
-                        )
-                        .child(
-                            text(entry.detail.as_str())
-                                .font(sans(11.5, 400.0))
-                                .color(p.text_secondary),
-                        ),
-                );
-            let mut meta_col = col().gap(2.0);
-            if let Some(freed) = entry.freed_bytes {
-                meta_col = meta_col.child(
-                    text(format_bytes(freed))
-                        .font(tabular(12.0, 500.0))
-                        .color(p.text),
-                );
-            }
-            meta_col = meta_col.child(
-                text(format_relative_timestamp(entry.timestamp_secs, now_secs))
-                    .font(tabular(11.0, 400.0))
-                    .color(p.text_muted),
-            );
-            item = item.child(meta_col);
-            list = list.child(item);
-        }
-        list
-    };
-
-    let footer = row()
-        .w_full()
-        .justify_between()
-        .child(
-            Button::new("Clear log")
-                .variant(ButtonVariant::GhostMuted)
-                .disabled(s.log_entries.is_empty())
-                .on_press(|s: &mut AppState| s.clear_log())
-                .build(k)
-                .key("log-clear"),
-        )
-        .child(
-            Button::new("Done")
-                .variant(ButtonVariant::Contrast)
-                .on_press(|s: &mut AppState| s.active_modal = None)
-                .build(k)
-                .key("log-done"),
-        );
-
-    Dialog::new("activity-log-dialog", "Cleanup Activity Log")
-        .open(matches!(s.active_modal, Some(ActiveModal::ActivityLog)))
-        .width(640.0)
-        .height(440.0)
-        .body_padded(true)
-        .body_scrollable(true)
-        .child(body)
-        .footer(footer)
-        .on_close(|s: &mut AppState| s.active_modal = None)
-        .build(k, overlays);
-}
-
 fn tri_checkbox(
     k: &Kit,
     key: impl Into<String>,
@@ -1996,20 +1837,22 @@ mod tests {
         let mut rt = Runtime::new(state, view, (960.0, 640.0), env);
         rt.frame(0.0);
 
-        let (x, y) = rt.find("btn-clear-selection").expect("clear button exists");
+        assert!(rt.find("btn-clear-selection").is_none());
+        assert!(rt.find("btn-select-stale").is_none());
+        assert!(rt.find("btn-activity-log").is_none());
+
+        // Clicking repos-checkbox when indeterminate selects all 6 artifacts, then clicking again clears them.
+        let (x, y) = rt.find("repos-checkbox").expect("repos checkbox exists");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.selected_artifact_count(), 6);
 
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.selected_artifact_count(), 0);
         assert!(!rt.state.has_selection());
-
-        let (sx, sy) = rt.find("btn-select-stale").expect("select stale exists");
-        rt.pointer_down(sx, sy);
-        rt.pointer_up(sx, sy);
-        rt.frame(1.0 / 60.0);
-
-        assert_eq!(rt.state.selected_artifact_count(), 5);
     }
 
     #[test]

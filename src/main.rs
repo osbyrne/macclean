@@ -19,11 +19,6 @@ fn scene_confirm(s: &mut AppState) {
     s.active_modal = Some(ActiveModal::ConfirmClean);
 }
 
-fn scene_log(s: &mut AppState) {
-    s.apply_demo_scene();
-    s.active_modal = Some(ActiveModal::ActivityLog);
-}
-
 fn main() {
     if let Some(code) = macclean::core::cli::try_run_cli() {
         std::process::exit(code);
@@ -37,7 +32,6 @@ fn main() {
             ("demo", scene_demo),
             ("settings", scene_settings),
             ("confirm", scene_confirm),
-            ("log", scene_log),
         ],
         on_key: Some(handle_key),
         ..AppSpec::new("MacClean", (960.0, 640.0), AppState::default, view)

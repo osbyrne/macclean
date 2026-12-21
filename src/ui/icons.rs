@@ -20,24 +20,6 @@ pub static WRENCH: Icon = Icon {
     body: r#"<path d="M10.8 2.4A3.4 3.4 0 0 0 7.1 6.7L3.1 10.7A1.5 1.5 0 1 0 5.2 12.8L9.2 8.8A3.4 3.4 0 0 0 13.5 5.1L11.5 7.1L9.6 6.4L8.9 4.5L10.8 2.4Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>"#,
 };
 
-pub static CHECKLIST: Icon = Icon {
-    name: "mc-checklist",
-    view: 16.0,
-    body: r#"<path d="M2.5 4.5L4 6L6.5 3.5M2.5 10.5L4 12L6.5 9.5M8.5 5H13.5M8.5 11H13.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static CLEAR_CIRCLE: Icon = Icon {
-    name: "mc-clear-circle",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.25"/><path d="M5.75 5.75L10.25 10.25M10.25 5.75L5.75 10.25" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
-};
-
-pub static LOG_LIST: Icon = Icon {
-    name: "mc-log-list",
-    view: 16.0,
-    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.25"/><path d="M5 6H11M5 8.5H11M5 11H8.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
-};
-
 pub static REFRESH: Icon = Icon {
     name: "mc-refresh",
     view: 16.0,
@@ -132,12 +114,6 @@ pub static CHECK_CIRCLE: Icon = Icon {
     name: "mc-check-circle",
     view: 16.0,
     body: r#"<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3"/><path d="M5.4 8.2L7.2 10L10.8 6.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static WARNING: Icon = Icon {
-    name: "mc-warning",
-    view: 16.0,
-    body: r#"<path d="M8 2.3L14 13.2H2L8 2.3Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M8 6.4V9.3M8 11.2V11.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
 };
 
 pub static TRASH: Icon = Icon {
