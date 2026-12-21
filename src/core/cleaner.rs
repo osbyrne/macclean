@@ -758,11 +758,28 @@ fn missing_dir_entry(title: &str) -> CleanupOutcome {
     CleanupOutcome::new(title, None, false, "Cache directory not found")
 }
 
+fn existing_probe_dir(path: &Path) -> Option<&Path> {
+    let mut current = Some(path);
+    while let Some(candidate) = current {
+        if let Ok(meta) = fs::metadata(candidate) {
+            return if meta.is_dir() {
+                Some(candidate)
+            } else {
+                candidate.parent()
+            };
+        }
+        current = candidate.parent();
+    }
+    None
+}
+
 /// Queries available and total bytes on the filesystem hosting `path`.
 pub fn disk_space_for_path(path: &Path) -> Option<DiskSpace> {
+    let probe_dir = existing_probe_dir(path)?;
+
     #[cfg(unix)]
     {
-        let output = Command::new("df").arg("-kP").arg(path).output().ok()?;
+        let output = Command::new("df").arg("-kP").arg(probe_dir).output().ok()?;
         if !output.status.success() {
             return None;
         }
@@ -779,9 +796,48 @@ pub fn disk_space_for_path(path: &Path) -> Option<DiskSpace> {
             total_bytes: total_kb.saturating_mul(1024),
         })
     }
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
     {
-        let _ = path;
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetDiskFreeSpaceExW(
+                lp_directory_name: *const u16,
+                lp_free_bytes_available_to_caller: *mut u64,
+                lp_total_number_of_bytes: *mut u64,
+                lp_total_number_of_free_bytes: *mut u64,
+            ) -> i32;
+        }
+
+        let mut wide: Vec<u16> = probe_dir.as_os_str().encode_wide().collect();
+        if wide.is_empty() {
+            return None;
+        }
+        if !matches!(wide.last().copied(), Some(0x005C | 0x002F)) {
+            wide.push(b'\\' as u16);
+        }
+        wide.push(0);
+
+        let mut avail = 0u64;
+        let mut total = 0u64;
+        let mut total_free = 0u64;
+        // SAFETY: `wide` is a NUL-terminated UTF-16 directory path and all output pointers
+        // reference valid, aligned `u64` stack locals (`ULARGE_INTEGER`).
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut total_free) };
+        if ok != 0 && total > 0 {
+            Some(DiskSpace {
+                available_bytes: avail,
+                total_bytes: total,
+            })
+        } else {
+            None
+        }
+    }
+    #[cfg(all(not(unix), not(target_os = "windows")))]
+    {
+        let _ = probe_dir;
         None
     }
 }
@@ -1381,12 +1437,17 @@ mod tests {
         assert_eq!(parse_freed_bytes_from_output("Nothing to do"), None);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn queries_disk_space_for_temp_dir() {
         let tmp = tempfile::tempdir().unwrap();
-        let space = disk_space_for_path(tmp.path()).expect("df returns disk space on unix");
+        let space = disk_space_for_path(tmp.path()).expect("disk space query succeeds");
         assert!(space.total_bytes > 0);
         assert!(space.available_bytes <= space.total_bytes);
+
+        let nested_missing = tmp.path().join("missing-folder").join("nested");
+        let ancestor_space =
+            disk_space_for_path(&nested_missing).expect("falls back to existing ancestor");
+        assert_eq!(ancestor_space.total_bytes, space.total_bytes);
     }
 }
