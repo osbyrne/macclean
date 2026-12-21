@@ -32,7 +32,7 @@ export const styles = stylex.create({
   sky: {
     position: "absolute",
     inset: "0 0 auto",
-    height: "1040px",
+    height: "1080px",
     zIndex: -1,
     backgroundImage: {
       default: `linear-gradient(transparent 65%, white),
@@ -83,7 +83,7 @@ export const styles = stylex.create({
     alignItems: "center",
     gap: {
       default: "26px",
-      [mobile]: "13px",
+      [mobile]: "14px",
     },
     fontSize: "14px",
     fontWeight: 500,
@@ -179,8 +179,8 @@ export const styles = stylex.create({
   hero: {
     textAlign: "center",
     padding: {
-      default: "54px 15px 48px",
-      [mobile]: "30px 15px 48px",
+      default: "48px 15px 46px",
+      [mobile]: "28px 15px 42px",
     },
   },
   title: {
@@ -205,10 +205,27 @@ export const styles = stylex.create({
     },
     boxSizing: "border-box",
   },
-  download: {
-    display: "inline-flex",
+  heroActions: {
+    display: "flex",
+    flexDirection: "column",
     alignItems: "center",
+  },
+  heroIcon: {
+    display: {
+      default: "block",
+      ":is([hidden])": "none",
+    },
+    flexShrink: 0,
+  },
+  download: {
+    display: {
+      default: "inline-flex",
+      ":is([hidden])": "none",
+    },
+    alignItems: "center",
+    justifyContent: "center",
     gap: "10px",
+    minHeight: "53px",
     backgroundImage: {
       default: "linear-gradient(#30303b,#111118)",
       [dark]: "linear-gradient(white,#e1e4ff)",
@@ -221,16 +238,59 @@ export const styles = stylex.create({
       default: "white",
       [dark]: "#121326",
     },
-    padding: "16px 27px",
+    padding: "14px 27px",
     borderRadius: "40px",
     fontWeight: 550,
     boxShadow: "0 6px 16px #23215530, inset 0 1px 2px #ffffff55",
+    boxSizing: "border-box",
   },
-  downloadIcon: {
+  heroCommand: {
     display: {
-      default: "block",
+      default: "inline-flex",
       ":is([hidden])": "none",
     },
+    alignItems: "center",
+    gap: "12px",
+    minHeight: "53px",
+    maxWidth: "min(92vw, 480px)",
+    backgroundImage: {
+      default: "linear-gradient(#262632,#12121a)",
+      [dark]: "linear-gradient(#1f2136,#161728)",
+    },
+    color: "#f4f6ff",
+    padding: "7px 8px 7px 18px",
+    borderRadius: "40px",
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "#3a3a4a",
+      [dark]: "#393d63",
+    },
+    boxShadow: "0 6px 16px #23215530, inset 0 1px 1px #ffffff24",
+    boxSizing: "border-box",
+  },
+  heroCode: {
+    fontFamily:
+      'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+    fontSize: {
+      default: "14px",
+      [mobile]: "12px",
+    },
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  copyPill: {
+    backgroundColor: {
+      default: "#ffffff20",
+      ':is(:not([data-copied="true"]):hover)': "#ffffff33",
+      ':is([data-copied="true"])': "#1d8a4e",
+    },
+    color: "white",
+    padding: "8px 14px",
+    borderRadius: "30px",
+    fontSize: "13px",
+    fontWeight: 550,
     flexShrink: 0,
   },
   version: {
@@ -242,108 +302,89 @@ export const styles = stylex.create({
     },
     fontSize: "13px",
   },
-  platforms: {
-    marginTop: "12px",
-    textAlign: "center",
+  platformSwitcher: {
+    display: "inline-flex",
+    alignItems: "center",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: "4px",
+    marginTop: "18px",
+    padding: "4px",
+    borderRadius: "999px",
+    backgroundColor: {
+      default: "#ffffffb8",
+      [dark]: "#141628b8",
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "#1a1c3818",
+      [dark]: "#ffffff1f",
+    },
+    boxShadow: {
+      default: "0 4px 14px #1d204a12",
+      [dark]: "0 4px 16px #00000040",
+    },
+    backdropFilter: "blur(10px)",
+    boxSizing: "border-box",
   },
-  platformsToggle: {
+  platformTab: {
     display: "inline-flex",
     alignItems: "center",
     gap: "6px",
-    cursor: "pointer",
-    listStyle: "none",
+    padding: {
+      default: "7px 13px",
+      [mobile]: "7px 10px",
+    },
+    borderRadius: "999px",
+    fontSize: "13px",
+    fontWeight: 550,
+    color: {
+      default: "#4a4b63",
+      [dark]: "#c1c5e3",
+      ':is([aria-pressed="false"]:hover)': {
+        default: "#141420",
+        [dark]: "#ffffff",
+      },
+      ':is([aria-pressed="true"])': {
+        default: "#141420",
+        [dark]: "#121326",
+      },
+    },
+    backgroundColor: {
+      default: "transparent",
+      ':is([aria-pressed="false"]:hover)': {
+        default: "#1414200c",
+        [dark]: "#ffffff14",
+      },
+      ':is([aria-pressed="true"])': {
+        default: "#ffffff",
+        [dark]: "#eef0ff",
+      },
+    },
+    boxShadow: {
+      default: "none",
+      ':is([aria-pressed="true"])': {
+        default: "0 2px 8px #1a1c4220",
+        [dark]: "0 2px 8px #00000044",
+      },
+    },
+  },
+  allDownloadsLink: {
+    marginTop: "11px",
     fontSize: "13px",
     fontWeight: 500,
     color: {
-      default: "#484958",
-      [dark]: "#c6c9e2",
+      default: "#464866",
+      [dark]: "#c4c9eb",
       ":hover": {
         default: "#141420",
         [dark]: "#ffffff",
       },
     },
-    padding: "4px 10px",
-    borderRadius: "999px",
-    userSelect: "none",
-    "::-webkit-details-marker": {
-      display: "none",
-    },
-    "::after": {
-      content: '""',
-      width: "5px",
-      height: "5px",
-      borderStyle: "solid",
-      borderColor: "currentColor",
-      borderWidth: "0 1.5px 1.5px 0",
-      transform: {
-        default: "translateY(-1px) rotate(45deg)",
-        [stylex.when.ancestor(":is([open])")]:
-          "translateY(1px) rotate(-135deg)",
-      },
-      transition: "transform 150ms ease",
-      boxSizing: "border-box",
-    },
-  },
-  platformList: {
-    display: "flex",
-    flexWrap: "wrap",
-    justifyContent: "center",
-    gap: "8px",
-    marginTop: "12px",
-    maxWidth: "560px",
-    marginInline: "auto",
-  },
-  platformOption: {
-    display: {
-      default: "inline-flex",
-      ":is([hidden])": "none",
-    },
-    alignItems: "center",
-    gap: "7px",
-    padding: "8px 14px",
-    borderRadius: "999px",
-    fontSize: "13px",
-    fontWeight: 550,
-    color: {
-      default: "#141420",
-      [dark]: "#f6f7ff",
-    },
-    backgroundColor: {
-      default: "#ffffffc4",
-      [dark]: "#ffffff14",
-      ":hover": {
-        default: "#ffffff",
-        [dark]: "#ffffff24",
-      },
-    },
-    borderWidth: 1,
-    borderStyle: "solid",
-    borderColor: {
-      default: "#1414201a",
-      [dark]: "#ffffff22",
-      ":hover": {
-        default: "#14142030",
-        [dark]: "#ffffff3d",
-      },
-    },
-    boxShadow: {
-      default: "0 2px 8px #23215510",
-      [dark]: "none",
-    },
-    backdropFilter: "blur(8px)",
-    boxSizing: "border-box",
-  },
-  platformIcon: {
-    display: "block",
-    flexShrink: 0,
-    opacity: 0.85,
-  },
-  platformHint: {
-    fontSize: "11px",
-    fontWeight: 500,
-    color: {
-      default: "#5d5e74",
-      [dark]: "#b2b6d4",
+    textDecoration: {
+      default: "none",
+      ":hover": "underline",
     },
   },
   window: {
@@ -511,9 +552,329 @@ export const styles = stylex.create({
     borderRadius: "9px",
     fontSize: "13px",
   },
+  downloads: {
+    width: "min(900px, 92%)",
+    margin: {
+      default: "104px auto 0",
+      [mobile]: "76px auto 0",
+    },
+    boxSizing: "border-box",
+  },
+  downloadsHead: {
+    textAlign: "center",
+    marginBottom: "32px",
+  },
+  downloadsHeading: {
+    margin: "0 0 10px",
+  },
+  downloadsSub: {
+    margin: "0",
+    fontSize: "15px",
+    lineHeight: 1.5,
+    color: {
+      default: "#53536a",
+      [dark]: "#b8bcd8",
+    },
+  },
+  versionBadge: {
+    display: "inline-block",
+    marginLeft: "6px",
+    padding: "2px 9px",
+    borderRadius: "999px",
+    fontSize: "12px",
+    fontWeight: 600,
+    backgroundColor: {
+      default: "#ededf7",
+      [dark]: "#23253c",
+    },
+    color: {
+      default: "#2c2e48",
+      [dark]: "#dfe2ff",
+    },
+  },
+  downloadGrid: {
+    display: "grid",
+    gridTemplateColumns: {
+      default: "repeat(2, minmax(0, 1fr))",
+      [mobile]: "1fr",
+    },
+    gap: "16px",
+  },
+  card: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "16px",
+    padding: "22px",
+    borderRadius: "18px",
+    backgroundColor: {
+      default: "#ffffff",
+      [dark]: "#161828",
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "#e4e5f0",
+      [dark]: "#282b44",
+      ':is([data-detected="true"])': {
+        default: "#3568ff",
+        [dark]: "#5c88ff",
+      },
+    },
+    boxShadow: {
+      default: "0 12px 30px -20px #16184426",
+      [dark]: "0 14px 32px -18px #00000080",
+      ':is([data-detected="true"])': {
+        default: "0 14px 34px -18px #3568ff44, 0 0 0 1px #3568ff24",
+        [dark]: "0 14px 36px -18px #4a7bff55, 0 0 0 1px #5c88ff33",
+      },
+    },
+    boxSizing: "border-box",
+  },
+  cardHeader: {
+    display: "flex",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: "12px",
+  },
+  cardTitleGroup: {
+    display: "flex",
+    alignItems: "center",
+    gap: "12px",
+  },
+  cardIcon: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    width: "40px",
+    height: "40px",
+    borderRadius: "12px",
+    backgroundColor: {
+      default: "#f2f3fa",
+      [dark]: "#22253c",
+    },
+    color: {
+      default: "#181929",
+      [dark]: "#eef0ff",
+    },
+    flexShrink: 0,
+  },
+  cardTitle: {
+    margin: "0",
+    fontSize: "17px",
+    fontWeight: 650,
+    letterSpacing: "-0.02em",
+  },
+  cardMeta: {
+    margin: "2px 0 0",
+    fontSize: "13px",
+    color: {
+      default: "#5b5c74",
+      [dark]: "#a6abcb",
+    },
+  },
+  detectedBadge: {
+    display: {
+      default: "inline-flex",
+      ":is([hidden])": "none",
+    },
+    alignItems: "center",
+    padding: "4px 9px",
+    borderRadius: "999px",
+    fontSize: "11px",
+    fontWeight: 650,
+    letterSpacing: "0.01em",
+    backgroundColor: {
+      default: "#e8f0ff",
+      [dark]: "#233669",
+    },
+    color: {
+      default: "#1b54e8",
+      [dark]: "#9cc0ff",
+    },
+    flexShrink: 0,
+  },
+  flakeBadge: {
+    display: "inline-flex",
+    alignItems: "center",
+    padding: "4px 9px",
+    borderRadius: "999px",
+    fontSize: "11px",
+    fontWeight: 600,
+    backgroundColor: {
+      default: "#f1f2f9",
+      [dark]: "#23253c",
+    },
+    color: {
+      default: "#53556f",
+      [dark]: "#b6bbe0",
+    },
+    flexShrink: 0,
+  },
+  cardDesc: {
+    margin: "0",
+    fontSize: "14px",
+    lineHeight: 1.5,
+    color: {
+      default: "#53536a",
+      [dark]: "#b8bcd8",
+    },
+  },
+  commandBox: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    padding: "8px 8px 8px 12px",
+    borderRadius: "11px",
+    backgroundColor: {
+      default: "#f4f5fb",
+      [dark]: "#0e101c",
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "#e2e4f0",
+      [dark]: "#262942",
+    },
+    boxSizing: "border-box",
+  },
+  commandCode: {
+    flexGrow: 1,
+    minWidth: 0,
+    fontFamily:
+      'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+    fontSize: "12px",
+    color: {
+      default: "#1c1e30",
+      [dark]: "#e4e7ff",
+    },
+    overflowX: "auto",
+    whiteSpace: "nowrap",
+  },
+  copyButton: {
+    padding: "5px 10px",
+    borderRadius: "7px",
+    fontSize: "12px",
+    fontWeight: 600,
+    backgroundColor: {
+      default: "#ffffff",
+      [dark]: "#22253c",
+      ':is(:not([data-copied="true"]):hover)': {
+        default: "#e8eaf6",
+        [dark]: "#2e3252",
+      },
+      ':is([data-copied="true"])': {
+        default: "#1a844a",
+        [dark]: "#1f9454",
+      },
+    },
+    color: {
+      default: "#25273e",
+      [dark]: "#e5e8ff",
+      ':is([data-copied="true"])': "#ffffff",
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "#dadce9",
+      [dark]: "#34385a",
+      ':is([data-copied="true"])': "transparent",
+    },
+    flexShrink: 0,
+  },
+  cardActions: {
+    display: "flex",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: "12px",
+    marginTop: "auto",
+  },
+  cardButton: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: "10px 16px",
+    borderRadius: "11px",
+    fontSize: "14px",
+    fontWeight: 550,
+    backgroundImage: {
+      default: "linear-gradient(#2d2d39,#14141c)",
+      [dark]: "linear-gradient(#ffffff,#e1e4ff)",
+      ":hover": {
+        default: "linear-gradient(#000000,#000000)",
+        [dark]: "linear-gradient(#ffffff,#ffffff)",
+      },
+    },
+    color: {
+      default: "#ffffff",
+      [dark]: "#121326",
+    },
+    boxShadow: "0 4px 12px #1c1d4520",
+  },
+  cardButtonSecondary: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: "10px 16px",
+    borderRadius: "11px",
+    fontSize: "14px",
+    fontWeight: 550,
+    backgroundColor: {
+      default: "#f1f2f9",
+      [dark]: "#242740",
+      ":hover": {
+        default: "#e5e7f4",
+        [dark]: "#303456",
+      },
+    },
+    color: {
+      default: "#181929",
+      [dark]: "#eef0ff",
+    },
+  },
+  checksumLink: {
+    display: {
+      default: "inline-flex",
+      ":is([hidden])": "none",
+    },
+    alignItems: "center",
+    fontSize: "13px",
+    fontWeight: 500,
+    color: {
+      default: "#5b5c74",
+      [dark]: "#a6abcb",
+      ":hover": {
+        default: "#141420",
+        [dark]: "#ffffff",
+      },
+    },
+    textDecoration: {
+      default: "none",
+      ":hover": "underline",
+    },
+  },
+  downloadsFoot: {
+    margin: "22px 0 0",
+    textAlign: "center",
+    fontSize: "13px",
+    color: {
+      default: "#5c5d75",
+      [dark]: "#9fa4c4",
+    },
+  },
+  inlineLink: {
+    fontWeight: 550,
+    color: {
+      default: "#252742",
+      [dark]: "#dfe3ff",
+    },
+    textDecoration: {
+      default: "none",
+      ":hover": "underline",
+    },
+  },
   faq: {
     maxWidth: "680px",
-    margin: "110px auto",
+    margin: "104px auto",
     padding: "0 22px",
     lineHeight: 1.6,
     color: {

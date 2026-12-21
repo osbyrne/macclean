@@ -1,116 +1,75 @@
 import { expect, test } from "bun:test";
-import {
-  detectEnvironment,
-  formatPlatformMeta,
-  primaryActionLabel,
-} from "./platform";
+import { detectOs, parsePlatformParam } from "./platform";
 
-test("detects Apple Silicon macOS via Client Hints", () => {
-  const env = detectEnvironment({
-    userAgent:
-      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-    platform: "MacIntel",
-    maxTouchPoints: 0,
-    uaDataPlatform: "macOS",
-    uaDataMobile: false,
-    uaDataArch: "arm",
-    uaDataBitness: "64",
-  });
-  expect(env).toEqual({ platform: "macos", arch: "arm64" });
-  expect(primaryActionLabel(env.platform)).toBe("Download for macOS");
-  expect(formatPlatformMeta(env)).toBe("macOS (Apple Silicon)");
+test("prefers structured User-Agent Client Hints when present", () => {
+  expect(detectOs({ userAgentDataPlatform: "macOS" })).toBe("macos");
+  expect(detectOs({ userAgentDataPlatform: "Windows" })).toBe("windows");
+  expect(detectOs({ userAgentDataPlatform: "Linux" })).toBe("flatpak");
+  expect(detectOs({ userAgentDataPlatform: "Chrome OS" })).toBe("flatpak");
+  expect(detectOs({ userAgentDataPlatform: "Android" })).toBeNull();
+  expect(detectOs({ userAgentDataPlatform: "iOS" })).toBeNull();
 });
 
-test("does not misclassify macOS Safari on Apple Silicon as Intel", () => {
-  const env = detectEnvironment({
-    userAgent:
-      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
-    platform: "MacIntel",
-    maxTouchPoints: 0,
-  });
-  expect(env).toEqual({ platform: "macos", arch: "unknown" });
-  expect(formatPlatformMeta(env)).toBe("macOS");
-});
-
-test("distinguishes iPadOS desktop mode from macOS", () => {
-  const env = detectEnvironment({
-    userAgent:
-      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
-    platform: "MacIntel",
-    maxTouchPoints: 5,
-  });
-  expect(env).toEqual({ platform: null, arch: "unknown" });
-  expect(primaryActionLabel(env.platform)).toBe("Download MacClean");
-});
-
-test("detects Windows x64 and ARM64", () => {
+test("falls back cleanly to platform and userAgent strings", () => {
   expect(
-    detectEnvironment({
+    detectOs({
+      platform: "MacIntel",
       userAgent:
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0",
-      platform: "Win32",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
+      maxTouchPoints: 0,
     }),
-  ).toEqual({ platform: "windows", arch: "x64" });
+  ).toBe("macos");
 
   expect(
-    detectEnvironment({
-      userAgent:
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+    detectOs({
       platform: "Win32",
-      uaDataPlatform: "Windows",
-      uaDataMobile: false,
-      uaDataArch: "arm",
-      uaDataBitness: "64",
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
     }),
-  ).toEqual({ platform: "windows", arch: "arm64" });
-});
+  ).toBe("windows");
 
-test("detects Linux desktop as Flatpak and NixOS as Nix", () => {
   expect(
-    detectEnvironment({
-      userAgent:
-        "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0",
+    detectOs({
       platform: "Linux x86_64",
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/135.0",
     }),
-  ).toEqual({ platform: "flatpak", arch: "x64" });
-
-  expect(
-    detectEnvironment({
-      userAgent:
-        "Mozilla/5.0 (X11; NixOS; Linux aarch64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-      platform: "Linux aarch64",
-      uaDataPlatform: "Linux",
-      uaDataMobile: false,
-    }),
-  ).toEqual({ platform: "nix", arch: "arm64" });
+  ).toBe("flatpak");
 });
 
-test("does not misclassify Android, iPhone, or ChromeOS as desktop OSes", () => {
+test("does not treat mobile devices or iPadOS as desktop platforms", () => {
   expect(
-    detectEnvironment({
+    detectOs({
+      platform: "MacIntel",
       userAgent:
-        "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
-      platform: "Linux armv81",
-      uaDataPlatform: "Android",
-      uaDataMobile: true,
-    }).platform,
-  ).toBeNull();
-
-  expect(
-    detectEnvironment({
-      userAgent:
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
-      platform: "iPhone",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
       maxTouchPoints: 5,
-    }).platform,
+    }),
   ).toBeNull();
 
   expect(
-    detectEnvironment({
+    detectOs({
+      platform: "Linux armv8l",
       userAgent:
-        "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-      platform: "Linux x86_64",
-      uaDataPlatform: "Chrome OS",
-    }).platform,
+        "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Mobile",
+    }),
   ).toBeNull();
+
+  expect(
+    detectOs({
+      platform: "iPhone",
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+    }),
+  ).toBeNull();
+});
+
+test("parses optional os query parameter aliases", () => {
+  expect(parsePlatformParam("?os=macos")).toBe("macos");
+  expect(parsePlatformParam("?os=mac")).toBe("macos");
+  expect(parsePlatformParam("?os=win")).toBe("windows");
+  expect(parsePlatformParam("?os=windows")).toBe("windows");
+  expect(parsePlatformParam("?os=linux")).toBe("flatpak");
+  expect(parsePlatformParam("?os=flatpak")).toBe("flatpak");
+  expect(parsePlatformParam("?os=nix")).toBe("nix");
+  expect(parsePlatformParam("?os=nixos")).toBe("nix");
+  expect(parsePlatformParam("?os=unknown")).toBeNull();
+  expect(parsePlatformParam("")).toBeNull();
 });

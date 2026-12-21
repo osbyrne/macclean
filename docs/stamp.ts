@@ -1,36 +1,71 @@
-import { isPlatformId, PLATFORM_IDS, type PlatformId } from "./platform";
-import { fetchRelease } from "./release";
+import {
+  fetchRelease,
+  flatpakInstallCommand,
+  type DownloadTarget,
+} from "./release";
 
 const release = await fetchRelease(process.env.GH_TOKEN);
 const file = Bun.file("dist/index.html");
 const html = await file.text();
 
-let versionStamped = false;
-const stampedPlatforms = new Set<PlatformId>();
+let stampedReleaseData = false;
+let stampedDownloads = 0;
+let stampedVersions = 0;
+
+const serialized = JSON.stringify(release).replace(/</g, "\\u003c");
+const flatpakCmd = flatpakInstallCommand(release.downloads.flatpak.filename);
 
 const stamped = new HTMLRewriter()
-  .on("#version", {
+  .on("#release-data", {
     element(el) {
-      el.setInnerContent(release.version);
-      versionStamped = true;
+      stampedReleaseData = true;
+      el.setInnerContent(serialized, { html: true });
     },
   })
-  .on("[data-platform]", {
+  .on("[data-download]", {
     element(el) {
-      const id = el.getAttribute("data-platform");
-      if (!id || !isPlatformId(id)) return;
-      const urls = release.downloads[id];
-      el.setAttribute("href", urls.default);
-      el.setAttribute("data-url-arm64", urls.arm64);
-      el.setAttribute("data-url-x64", urls.x64);
-      stampedPlatforms.add(id);
+      const target = el.getAttribute("data-download") as DownloadTarget | null;
+      if (!target || !(target in release.downloads)) return;
+      stampedDownloads += 1;
+      el.setAttribute("href", release.downloads[target].url);
+    },
+  })
+  .on("[data-checksum]", {
+    element(el) {
+      const target = el.getAttribute("data-checksum") as DownloadTarget | null;
+      if (!target || !(target in release.downloads)) return;
+      const sha256 = release.downloads[target].sha256;
+      if (sha256) {
+        el.setAttribute("href", sha256);
+        el.removeAttribute("hidden");
+      } else {
+        el.setAttribute("hidden", "");
+      }
+    },
+  })
+  .on("[data-version]", {
+    element(el) {
+      stampedVersions += 1;
+      el.setInnerContent(release.version, { html: false });
+    },
+  })
+  .on("[data-flatpak-cmd]", {
+    element(el) {
+      el.setInnerContent(flatpakCmd, { html: false });
     },
   })
   .transform(html);
 
-if (!versionStamped || stampedPlatforms.size !== PLATFORM_IDS.length) {
-  throw new Error("Missing release placeholders in built HTML");
+if (!stampedReleaseData || stampedDownloads < 4 || stampedVersions < 2) {
+  throw new Error(
+    `Missing release placeholders in built HTML (data=${stampedReleaseData}, downloads=${stampedDownloads}, versions=${stampedVersions})`,
+  );
 }
 
 await Bun.write(file, stamped);
-console.log(release.version, release.downloads);
+console.log(
+  release.version,
+  release.downloads.macos.url,
+  release.downloads.windows.url,
+  release.downloads.flatpak.url,
+);

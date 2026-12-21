@@ -120,7 +120,9 @@ and then `bun verify.ts`.
 
 The site also rebuilds after a successful Release workflow or a manual
 GitHub release change. The build reads GitHub's latest published release and
-embeds its tag and DMG URL together. The browser checks again on page load
-and when the tab becomes visible. If that check fails, the built values
-remain in place. If no suitable DMG exists, the button opens the latest
-release page.
+embeds its tag, platform installer URLs (macOS `.dmg`, Windows `.msi`, and
+Linux `.flatpak`), and SHA-256 checksum links together. The browser auto-detects
+the visitor's OS, checks again on page load and when the tab becomes visible,
+and lets visitors switch between macOS, Windows, Linux (Flatpak), and Nix. If
+that check fails, the built values remain in place. If a platform installer is
+missing, its button opens the latest release page.

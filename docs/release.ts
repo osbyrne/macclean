@@ -1,123 +1,74 @@
-import type { Arch, PlatformId } from "./platform";
-
-const repository = "https://github.com/osbyrne/macclean";
+export const repository = "https://github.com/osbyrne/macclean";
 export const latest = repository + "/releases/latest";
+export const nixRunCommand = "nix run github:osbyrne/macclean";
+
+export type DownloadTarget = "macos" | "windows" | "flatpak";
 
 export type ReleaseAsset = {
   readonly name: string;
   readonly browser_download_url: string;
 };
 
-export type PlatformDownloads = {
-  readonly default: string;
-  readonly arm64: string;
-  readonly x64: string;
+export type ResolvedAsset = {
+  readonly url: string;
+  readonly filename: string | null;
+  readonly sha256: string | null;
 };
 
 export type ResolvedRelease = {
   readonly version: string;
-  readonly downloads: Record<PlatformId, PlatformDownloads>;
+  readonly download: string;
+  readonly downloads: Record<DownloadTarget, ResolvedAsset>;
 };
 
-const IGNORED_SUFFIX_RE =
-  /\.(sha256|sha512|sha1|md5|sig|asc|pem|sbom|blockmap|txt|json)$/i;
-const ARM64_RE =
-  /(?:^|[^a-z0-9])(arm64|aarch64|apple[-_]?silicon)(?:[^a-z0-9]|$)/i;
-const X64_RE =
-  /(?:^|[^a-z0-9])(x86_64|x86-64|amd64|x64|win64|intel)(?:[^a-z0-9]|$)/i;
-const UNIVERSAL_RE = /(?:^|[^a-z0-9])universal(?:[^a-z0-9]|$)/i;
+export const fallbackRelease: ResolvedRelease = {
+  version: "Latest release",
+  download: latest,
+  downloads: {
+    macos: { url: latest, filename: null, sha256: null },
+    windows: { url: latest, filename: null, sha256: null },
+    flatpak: { url: latest, filename: null, sha256: null },
+  },
+};
 
-const MAC_ARCHIVE_RE =
-  /(?:mac|macos|darwin|apple).*\.(?:tar\.gz|tgz|zip)$/i;
-const WIN_ARCHIVE_RE = /(?:win|windows|msvc).*\.zip$/i;
+function resolveAsset(
+  assets: readonly ReleaseAsset[],
+  prefix: string,
+  extension: ".dmg" | ".msi" | ".flatpak",
+  preferredNames: readonly string[],
+): ResolvedAsset {
+  const candidates = assets.filter((asset) => asset.name.endsWith(extension));
+  const file =
+    preferredNames
+      .map((name) => candidates.find((asset) => asset.name === name))
+      .find((asset): asset is ReleaseAsset => asset !== undefined) ??
+    (candidates.length === 1 ? candidates[0] : undefined);
 
-function assetArch(name: string): Arch | "universal" {
-  if (UNIVERSAL_RE.test(name)) return "universal";
-  const isArm = ARM64_RE.test(name);
-  const isX64 = X64_RE.test(name);
-  if (isArm && isX64) return "universal";
-  if (isArm) return "arm64";
-  if (isX64) return "x64";
-  return "unknown";
-}
+  const url = file?.browser_download_url;
+  const escapedExt = extension.replace(".", "\\.");
+  const validName = new RegExp(`^[\\w.%+-]+${escapedExt}$`);
 
-function pickFromTier(
-  items: readonly ReleaseAsset[],
-  bareVersion: string,
-  targetArch: Arch,
-): ReleaseAsset | undefined {
-  if (items.length === 0) return undefined;
-
-  const byArch = {
-    arm64: items.filter((a) => assetArch(a.name) === "arm64"),
-    x64: items.filter((a) => assetArch(a.name) === "x64"),
-    universal: items.filter((a) => assetArch(a.name) === "universal"),
-    neutral: items.filter((a) => assetArch(a.name) === "unknown"),
-  };
-
-  const preferNamed = (list: readonly ReleaseAsset[]) => {
-    const versionLower = bareVersion.toLowerCase();
-    return (
-      list.find((a) => {
-        const lower = a.name.toLowerCase();
-        return (
-          lower.startsWith(`macclean-${versionLower}.`) ||
-          lower.startsWith(`macclean_${versionLower}.`)
-        );
-      }) ??
-      list.find((a) => {
-        const lower = a.name.toLowerCase();
-        return (
-          lower.includes("macclean") && lower.includes(versionLower)
-        );
-      }) ??
-      (list.length === 1 ? list[0] : undefined)
-    );
-  };
-
-  if (targetArch === "arm64" || targetArch === "x64") {
-    return (
-      preferNamed(byArch[targetArch]) ??
-      preferNamed(byArch.universal) ??
-      preferNamed(byArch.neutral)
-    );
+  if (!file || !url?.startsWith(prefix) || !validName.test(url.slice(prefix.length))) {
+    return { url: latest, filename: null, sha256: null };
   }
 
-  // Default (architecture unknown): prefer universal or version-matched neutral,
-  // or a lone installer if only one exists in this tier.
-  return (
-    preferNamed(byArch.universal) ??
-    preferNamed(byArch.neutral) ??
-    (items.length === 1 ? items[0] : undefined)
-  );
-}
-
-function resolveTiers(
-  assets: readonly ReleaseAsset[],
-  tiers: readonly ((name: string) => boolean)[],
-  bareVersion: string,
-): PlatformDownloads {
-  const resolveFor = (arch: Arch): string => {
-    for (const match of tiers) {
-      const tierAssets = assets.filter((asset) => match(asset.name));
-      const picked = pickFromTier(tierAssets, bareVersion, arch);
-      if (picked) return picked.browser_download_url;
-    }
-    return latest;
-  };
+  const checksumAsset = assets.find((asset) => asset.name === `${file.name}.sha256`);
+  const checksumUrl = checksumAsset?.browser_download_url;
+  const sha256 =
+    checksumUrl?.startsWith(prefix) &&
+    /^[\w.%+-]+\.sha256$/.test(checksumUrl.slice(prefix.length))
+      ? checksumUrl
+      : null;
 
   return {
-    default: resolveFor("unknown"),
-    arm64: resolveFor("arm64"),
-    x64: resolveFor("x64"),
+    url,
+    filename: file.name,
+    sha256,
   };
 }
 
-export function pickDownload(
-  downloads: PlatformDownloads,
-  arch: Arch,
-): string {
-  return arch === "unknown" ? downloads.default : downloads[arch];
+export function flatpakInstallCommand(filename: string | null): string {
+  return `flatpak install --user ${filename ?? "MacClean-x86_64.flatpak"}`;
 }
 
 export function resolveRelease(release: {
@@ -128,58 +79,26 @@ export function resolveRelease(release: {
   if (!/^v?[0-9][\w.+-]*$/.test(version)) {
     throw new Error("Invalid release tag");
   }
-
-  const bareVersion = version.replace(/^v/, "");
+  const clean = version.replace(/^v/, "");
   const prefix =
     repository + "/releases/download/" + encodeURIComponent(version) + "/";
 
-  const validAssets = release.assets.filter((asset) => {
-    const url = asset.browser_download_url;
-    return (
-      url.startsWith(prefix) &&
-      /^[\w.%+-]+$/.test(url.slice(prefix.length)) &&
-      !IGNORED_SUFFIX_RE.test(asset.name)
-    );
-  });
-
-  const macos = resolveTiers(
-    validAssets,
-    [
-      (name) => /\.dmg$/i.test(name),
-      (name) => /\.pkg$/i.test(name),
-      (name) => MAC_ARCHIVE_RE.test(name),
-    ],
-    bareVersion,
-  );
-
-  const windows = resolveTiers(
-    validAssets,
-    [
-      (name) => /\.msi$/i.test(name),
-      (name) => /\.exe$/i.test(name),
-      (name) => WIN_ARCHIVE_RE.test(name),
-    ],
-    bareVersion,
-  );
-
-  const flatpak = resolveTiers(
-    validAssets,
-    [
-      (name) => /\.flatpak$/i.test(name),
-      (name) => /\.flatpakref$/i.test(name),
-    ],
-    bareVersion,
-  );
-
-  const nix: PlatformDownloads = {
-    default: latest,
-    arm64: latest,
-    x64: latest,
-  };
+  const macos = resolveAsset(release.assets, prefix, ".dmg", [
+    `MacClean-${clean}.dmg`,
+  ]);
+  const windows = resolveAsset(release.assets, prefix, ".msi", [
+    `MacClean-${clean}-x86_64.msi`,
+    `MacClean-${clean}.msi`,
+  ]);
+  const flatpak = resolveAsset(release.assets, prefix, ".flatpak", [
+    `MacClean-${clean}-x86_64.flatpak`,
+    `MacClean-${clean}.flatpak`,
+  ]);
 
   return {
     version,
-    downloads: { macos, windows, flatpak, nix },
+    download: macos.url,
+    downloads: { macos, windows, flatpak },
   };
 }
 

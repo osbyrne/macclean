@@ -1,18 +1,16 @@
 import {
-  detectEnvironment,
-  formatPlatformMeta,
-  isPlatformId,
-  primaryActionLabel,
-  readBrowserSignals,
-  resolveBrowserEnvironment,
-  type DetectedEnvironment,
+  detectBrowserOs,
+  parsePlatformParam,
+  type DetectedOs,
   type PlatformId,
 } from "./platform";
 import {
+  fallbackRelease,
   fetchRelease,
-  latest,
-  pickDownload,
-  type PlatformDownloads,
+  flatpakInstallCommand,
+  nixRunCommand,
+  type DownloadTarget,
+  type ResolvedRelease,
 } from "./release";
 import * as Effect from "effect/Effect";
 import { createSelection } from "./selection";
@@ -102,97 +100,188 @@ for (const { box, files } of controls) {
 action.onclick = () => render(selection.toggleCleanup);
 render(selection.read);
 
-const downloadLink = document.querySelector<HTMLAnchorElement>("#download")!;
-const downloadLabel = document.querySelector<HTMLElement>("#downloadLabel")!;
-const versionEl = document.querySelector<HTMLElement>("#version")!;
-const platformMetaEl = document.querySelector<HTMLElement>("#platformMeta")!;
-const platformsSummaryEl =
-  document.querySelector<HTMLElement>("#platformsSummary")!;
+// Platform auto-detection and multi-platform download UI.
+const heroCopy: Record<
+  PlatformId,
+  { readonly label: string; readonly detail: string }
+> = {
+  macos: { label: "Download for macOS", detail: "macOS 14+ (.dmg)" },
+  windows: { label: "Download for Windows", detail: "Windows x64 (.msi)" },
+  flatpak: { label: "Download for Linux", detail: "Linux x64 (.flatpak)" },
+  nix: { label: "Run with Nix", detail: "Nix Flake (Linux & macOS)" },
+};
 
-const downloadIcons = new Map<string, SVGElement>();
-for (const svg of downloadLink.querySelectorAll<SVGElement>("[data-icon]")) {
-  downloadIcons.set(svg.dataset.icon!, svg);
+function readStampedRelease(): ResolvedRelease {
+  const raw = document.querySelector("#release-data")?.textContent;
+  if (!raw) return fallbackRelease;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ResolvedRelease>;
+    if (
+      typeof parsed.version === "string" &&
+      parsed.downloads?.macos &&
+      parsed.downloads?.windows &&
+      parsed.downloads?.flatpak
+    ) {
+      return parsed as ResolvedRelease;
+    }
+  } catch {
+    // Fall back to default placeholders if embedded JSON is malformed.
+  }
+  return fallbackRelease;
 }
 
-const platformLinks = new Map<PlatformId, HTMLAnchorElement>();
-for (const link of document.querySelectorAll<HTMLAnchorElement>(
-  "[data-platform]",
+let currentRelease: ResolvedRelease = readStampedRelease();
+const detectedOs: DetectedOs | null = detectBrowserOs();
+let activePlatform: PlatformId =
+  parsePlatformParam(window.location.search) ?? detectedOs ?? "macos";
+
+const heroDownload = document.querySelector<HTMLAnchorElement>("#hero-download")!;
+const heroLabel = document.querySelector<HTMLElement>("#hero-label")!;
+const heroDetail = document.querySelector<HTMLElement>("#hero-detail")!;
+const heroNix = document.querySelector<HTMLElement>("#hero-nix")!;
+const heroIcons = document.querySelectorAll<SVGSVGElement>("[data-hero-icon]");
+const platformTabs =
+  document.querySelectorAll<HTMLButtonElement>("[data-platform]");
+
+function applyDetectedOs() {
+  for (const card of document.querySelectorAll<HTMLElement>("[data-card]")) {
+    const isDetected = detectedOs !== null && card.dataset.card === detectedOs;
+    if (isDetected) {
+      card.dataset.detected = "true";
+    } else {
+      delete card.dataset.detected;
+    }
+    const badge = card.querySelector<HTMLElement>("[data-detected-badge]");
+    if (badge) badge.hidden = !isDetected;
+  }
+}
+
+function renderPlatform(platform: PlatformId) {
+  activePlatform = platform;
+  const copy = heroCopy[platform];
+  const isNix = platform === "nix";
+
+  heroDownload.hidden = isNix;
+  heroNix.hidden = !isNix;
+  heroDetail.textContent = copy.detail;
+
+  if (!isNix) {
+    const target: DownloadTarget = platform;
+    heroDownload.dataset.download = target;
+    heroDownload.href = currentRelease.downloads[target].url;
+    heroLabel.textContent = copy.label;
+    for (const icon of heroIcons) {
+      icon.toggleAttribute("hidden", icon.dataset.heroIcon !== target);
+    }
+  }
+
+  for (const tab of platformTabs) {
+    tab.setAttribute("aria-pressed", String(tab.dataset.platform === platform));
+  }
+}
+
+function applyRelease(release: ResolvedRelease) {
+  currentRelease = release;
+
+  for (const el of document.querySelectorAll<HTMLElement>("[data-version]")) {
+    el.textContent = release.version;
+  }
+
+  for (const link of document.querySelectorAll<HTMLAnchorElement>(
+    "[data-download]",
+  )) {
+    const target = link.dataset.download as DownloadTarget | undefined;
+    if (target && target in release.downloads) {
+      link.href = release.downloads[target].url;
+    }
+  }
+
+  for (const link of document.querySelectorAll<HTMLAnchorElement>(
+    "[data-checksum]",
+  )) {
+    const target = link.dataset.checksum as DownloadTarget | undefined;
+    const sha256 = target ? release.downloads[target]?.sha256 : null;
+    if (sha256) {
+      link.href = sha256;
+      link.hidden = false;
+    } else {
+      link.hidden = true;
+    }
+  }
+
+  const flatpakCmd = flatpakInstallCommand(release.downloads.flatpak.filename);
+  for (const el of document.querySelectorAll<HTMLElement>("[data-flatpak-cmd]")) {
+    el.textContent = flatpakCmd;
+  }
+  for (const el of document.querySelectorAll<HTMLElement>("[data-nix-cmd]")) {
+    el.textContent = nixRunCommand;
+  }
+
+  renderPlatform(activePlatform);
+}
+
+for (const tab of platformTabs) {
+  tab.onclick = () => {
+    const platform = tab.dataset.platform as PlatformId | undefined;
+    if (platform) renderPlatform(platform);
+  };
+}
+
+const copyTimers = new WeakMap<HTMLButtonElement, number>();
+
+async function copyText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy selection copy below.
+    }
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.select();
+  const ok = document.execCommand("copy");
+  area.remove();
+  return ok;
+}
+
+for (const button of document.querySelectorAll<HTMLButtonElement>(
+  "[data-copy-target]",
 )) {
-  const id = link.dataset.platform;
-  if (id && isPlatformId(id)) platformLinks.set(id, link);
-}
+  button.onclick = async () => {
+    const kind = button.dataset.copyTarget;
+    const text =
+      kind === "flatpak"
+        ? flatpakInstallCommand(currentRelease.downloads.flatpak.filename)
+        : nixRunCommand;
+    if (!(await copyText(text))) return;
 
-function readStampedDownloads(): Record<PlatformId, PlatformDownloads> {
-  const fallback: PlatformDownloads = {
-    default: latest,
-    arm64: latest,
-    x64: latest,
+    const existing = copyTimers.get(button);
+    if (existing !== undefined) window.clearTimeout(existing);
+    button.textContent = "Copied";
+    button.dataset.copied = "true";
+    copyTimers.set(
+      button,
+      window.setTimeout(() => {
+        button.textContent = "Copy";
+        delete button.dataset.copied;
+      }, 1800),
+    );
   };
-  const result: Record<PlatformId, PlatformDownloads> = {
-    macos: fallback,
-    windows: fallback,
-    flatpak: fallback,
-    nix: fallback,
-  };
-  for (const [id, link] of platformLinks) {
-    const def = link.getAttribute("href") || latest;
-    result[id] = {
-      default: def,
-      arm64: link.dataset.urlArm64 || def,
-      x64: link.dataset.urlX64 || def,
-    };
-  }
-  return result;
 }
 
-let activeEnv: DetectedEnvironment = detectEnvironment(readBrowserSignals());
-let activeDownloads: Record<PlatformId, PlatformDownloads> =
-  readStampedDownloads();
-
-function renderDownloads() {
-  const { platform, arch } = activeEnv;
-  const activeIcon = platform ?? "default";
-  for (const [name, svg] of downloadIcons) {
-    svg.toggleAttribute("hidden", name !== activeIcon);
-  }
-
-  downloadLabel.textContent = primaryActionLabel(platform);
-  downloadLink.href = platform
-    ? pickDownload(activeDownloads[platform], arch)
-    : latest;
-  platformMetaEl.textContent = formatPlatformMeta(activeEnv);
-  platformsSummaryEl.textContent = platform
-    ? "Other platforms"
-    : "All platforms";
-
-  for (const [id, link] of platformLinks) {
-    link.hidden = id === platform;
-    const sameOs =
-      id === platform ||
-      ((id === "flatpak" || id === "nix") &&
-        (platform === "flatpak" || platform === "nix"));
-    link.href = pickDownload(activeDownloads[id], sameOs ? arch : "unknown");
-  }
-}
-
-renderDownloads();
-
-void resolveBrowserEnvironment().then((refined) => {
-  if (
-    refined.platform !== activeEnv.platform ||
-    refined.arch !== activeEnv.arch
-  ) {
-    activeEnv = refined;
-    renderDownloads();
-  }
-});
+applyDetectedOs();
+applyRelease(currentRelease);
 
 async function refreshRelease() {
   const release = await fetchRelease().catch(() => undefined);
   if (!release) return;
-  activeDownloads = release.downloads;
-  versionEl.textContent = release.version;
-  renderDownloads();
+  applyRelease(release);
 }
 
 void refreshRelease();

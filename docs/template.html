@@ -5,10 +5,10 @@
     <meta name="darkreader-lock" />
     <meta name="color-scheme" content="light dark" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>MacClean · Free up space for your next build</title>
+    <title>MacClean · Free up space on macOS, Windows &amp; Linux</title>
     <meta
       name="description"
-      content="Review and remove old build folders and package caches with MacClean, a fast Rust app for macOS, Windows, Flatpak, and Nix."
+      content="Review and remove old build folders and package caches with MacClean, a native Rust app for macOS, Windows, and Linux."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://macclean.osbyrne.workers.dev/" />
@@ -17,11 +17,9 @@
       property="og:description"
       content="Free up space on macOS, Windows, and Linux by clearing old build folders and package caches."
     />
-    <meta
-      property="og:image"
-      content="https://macclean.osbyrne.workers.dev/share.png"
-    />
-    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image" content="https://macclean.osbyrne.workers.dev/share.jpg" />
+    <meta property="og:image:secure_url" content="https://macclean.osbyrne.workers.dev/share.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta
@@ -29,12 +27,10 @@
       content="MacClean showing build folders and dependencies selected for cleanup."
     />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta
-      name="twitter:image"
-      content="https://macclean.osbyrne.workers.dev/share.png"
-    />
+    <meta name="twitter:image" content="https://macclean.osbyrne.workers.dev/share.jpg" />
     <link rel="icon" href="icon.png" />
     <link rel="stylesheet" href="./.site/style.css" />
+    <script id="release-data" type="application/json">{"version":"Latest release","download":"https://github.com/osbyrne/macclean/releases/latest","downloads":{"macos":{"url":"https://github.com/osbyrne/macclean/releases/latest","filename":null,"sha256":null},"windows":{"url":"https://github.com/osbyrne/macclean/releases/latest","filename":null,"sha256":null},"flatpak":{"url":"https://github.com/osbyrne/macclean/releases/latest","filename":null,"sha256":null}}}</script>
     <script type="module" src="./demo.ts"></script>
   </head>
   <body class="body">
@@ -44,7 +40,8 @@
         ><img class="icon" src="icon.png" alt="" />MacClean</a
       >
       <nav class="nav">
-        <a class="link navLink" href="#faq">FAQ</a
+        <a class="link navLink" href="#downloads">Downloads</a
+        ><a class="link navLink" href="#faq">FAQ</a
         ><a class="link navLink" href="https://github.com/osbyrne/macclean"
           >GitHub ↗</a
         >
@@ -54,128 +51,106 @@
       <section class="hero">
         <h1 class="title">Space for your<br />next build.</h1>
         <p class="intro">
-          Find old build folders and package caches in a fast Rust app.
-          <br class="lineBreak" />Choose exactly what goes in the Trash.
+          Find old build folders and package caches across your projects.
+          <br class="lineBreak" />Built in Rust. Choose exactly what goes to the Trash.
         </p>
-        <a
-          class="link download"
-          id="download"
-          href="https://github.com/osbyrne/macclean/releases/latest"
-        >
-          <svg
-            class="downloadIcon"
-            data-icon="default"
-            width="19"
-            height="19"
-            viewBox="0 0 20 20"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
+        <div class="heroActions">
+          <a
+            class="link download"
+            id="hero-download"
+            data-download="macos"
+            href="https://github.com/osbyrne/macclean/releases/latest"
           >
-            <path d="M10 3v10m0 0-4-4m4 4 4-4M4 16.5h12" />
-          </svg>
-          <svg
-            class="downloadIcon"
-            data-icon="macos"
-            hidden
-            width="19"
-            height="21"
-            viewBox="0 0 20 22"
-            fill="currentColor"
-            aria-hidden="true"
+            <svg
+              class="heroIcon"
+              data-hero-icon="macos"
+              width="19"
+              height="21"
+              viewBox="0 0 20 22"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <path
+                d="M10 5C10 2.5 12 0.6 14.5 0c0 2.7-2 5-4.5 5M18.5 7.5C14.7 10 16 15 19 15.8 15 25.6 13 20 10 20.5 7 20 5 25 1.6 16 .1 12 .5 7.8 4 6c2.6-1.4 4.5.5 6 .5 2 0 5-3 8.5 1"
+              />
+            </svg>
+            <svg
+              class="heroIcon"
+              data-hero-icon="windows"
+              width="18"
+              height="18"
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              aria-hidden="true"
+              hidden
+            >
+              <path
+                d="M2 2h7.2v7.2H2zm8.8 0H18v7.2h-7.2zM2 10.8h7.2V18H2zm8.8 0H18V18h-7.2z"
+              />
+            </svg>
+            <svg
+              class="heroIcon"
+              data-hero-icon="flatpak"
+              width="19"
+              height="19"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.65"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              hidden
+            >
+              <path d="M10 2 17 6v8l-7 4-7-4V6z" />
+              <path d="M10 10v8M10 10l7-4M10 10 3 6" />
+              <path d="M10 10l7-4v8l-7 4z" fill="currentColor" stroke="none" opacity="0.35" />
+            </svg>
+            <span id="hero-label">Download for macOS</span>
+          </a>
+          <div class="heroCommand" id="hero-nix" hidden>
+            <svg
+              class="heroIcon"
+              width="19"
+              height="19"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.65"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M10 2v16M3.07 6l13.86 8M16.93 6 3.07 14" />
+              <path d="M7.8 3.6 10 5.8l2.2-2.2M7.8 16.4 10 14.2l2.2 2.2M16.64 8.71l-3-.81.8-3.01M3.36 11.29l3 .81-.8 3.01M16.64 11.29l-3 .81.8 3.01M3.36 8.71l3-.81-.8-3.01" />
+            </svg>
+            <code class="heroCode" data-nix-cmd>nix run github:osbyrne/macclean</code>
+            <button
+              class="button copyPill"
+              type="button"
+              data-copy-target="nix"
+              aria-label="Copy Nix run command"
+            >
+              Copy
+            </button>
+          </div>
+          <small class="version"
+            >Free · <span id="version" data-version>Latest release</span> ·
+            <span id="hero-detail">macOS 14+ (.dmg)</span></small
           >
-            <path
-              d="M10 5C10 2.5 12 0.6 14.5 0c0 2.7-2 5-4.5 5M18.5 7.5C14.7 10 16 15 19 15.8 15 25.6 13 20 10 20.5 7 20 5 25 1.6 16 .1 12 .5 7.8 4 6c2.6-1.4 4.5.5 6 .5 2 0 5-3 8.5 1"
-            />
-          </svg>
-          <svg
-            class="downloadIcon"
-            data-icon="windows"
-            hidden
-            width="18"
-            height="18"
-            viewBox="0 0 20 20"
-            fill="currentColor"
-            aria-hidden="true"
+          <div
+            class="platformSwitcher"
+            role="group"
+            aria-label="Choose platform"
           >
-            <path
-              d="M2 2h7.3v7.3H2zm8.7 0H18v7.3h-7.3zM2 10.7h7.3V18H2zm8.7 0H18V18h-7.3z"
-            />
-          </svg>
-          <svg
-            class="downloadIcon"
-            data-icon="flatpak"
-            hidden
-            width="19"
-            height="19"
-            viewBox="0 0 20 20"
-            fill="currentColor"
-            fill-rule="evenodd"
-            aria-hidden="true"
-          >
-            <path
-              d="M10 1.8 17.2 6v8L10 18.2 2.8 14V6L10 1.8Zm0 1.9L4.5 6.9v6.2L10 16.3V10l5.5-3.1L10 3.7Z"
-            />
-          </svg>
-          <svg
-            class="downloadIcon"
-            data-icon="nix"
-            hidden
-            width="19"
-            height="19"
-            viewBox="0 0 20 20"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.65"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1" />
-            <path
-              d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1"
-              transform="rotate(60 10 10)"
-            />
-            <path
-              d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1"
-              transform="rotate(120 10 10)"
-            />
-            <path
-              d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1"
-              transform="rotate(180 10 10)"
-            />
-            <path
-              d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1"
-              transform="rotate(240 10 10)"
-            />
-            <path
-              d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1"
-              transform="rotate(300 10 10)"
-            />
-          </svg>
-          <span id="downloadLabel">Download MacClean</span></a
-        >
-        <small class="version"
-          >Free · <span id="version">Latest release</span> ·
-          <span id="platformMeta">macOS, Windows &amp; Linux</span></small
-        >
-        <details class="platforms" id="platforms">
-          <summary class="platformsToggle">
-            <span id="platformsSummary">All platforms</span>
-          </summary>
-          <div class="platformList">
-            <a
-              class="link platformOption"
+            <button
+              class="button platformTab"
+              type="button"
               data-platform="macos"
-              href="https://github.com/osbyrne/macclean/releases/latest"
+              aria-pressed="true"
             >
               <svg
-                class="platformIcon"
-                width="14"
-                height="16"
+                width="13"
+                height="14"
                 viewBox="0 0 20 22"
                 fill="currentColor"
                 aria-hidden="true"
@@ -184,94 +159,75 @@
                   d="M10 5C10 2.5 12 0.6 14.5 0c0 2.7-2 5-4.5 5M18.5 7.5C14.7 10 16 15 19 15.8 15 25.6 13 20 10 20.5 7 20 5 25 1.6 16 .1 12 .5 7.8 4 6c2.6-1.4 4.5.5 6 .5 2 0 5-3 8.5 1"
                 />
               </svg>
-              <span>macOS</span>
-              <span class="platformHint">DMG</span>
-            </a>
-            <a
-              class="link platformOption"
+              macOS
+            </button>
+            <button
+              class="button platformTab"
+              type="button"
               data-platform="windows"
-              href="https://github.com/osbyrne/macclean/releases/latest"
+              aria-pressed="false"
             >
               <svg
-                class="platformIcon"
+                width="13"
+                height="13"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path
+                  d="M2 2h7.2v7.2H2zm8.8 0H18v7.2h-7.2zM2 10.8h7.2V18H2zm8.8 0H18V18h-7.2z"
+                />
+              </svg>
+              Windows
+            </button>
+            <button
+              class="button platformTab"
+              type="button"
+              data-platform="flatpak"
+              aria-pressed="false"
+            >
+              <svg
                 width="14"
                 height="14"
                 viewBox="0 0 20 20"
-                fill="currentColor"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linejoin="round"
                 aria-hidden="true"
               >
-                <path
-                  d="M2 2h7.3v7.3H2zm8.7 0H18v7.3h-7.3zM2 10.7h7.3V18H2zm8.7 0H18V18h-7.3z"
-                />
+                <path d="M10 2 17 6v8l-7 4-7-4V6z" />
+                <path d="M10 10v8M10 10l7-4M10 10 3 6" />
               </svg>
-              <span>Windows</span>
-              <span class="platformHint">Installer</span>
-            </a>
-            <a
-              class="link platformOption"
-              data-platform="flatpak"
-              href="https://github.com/osbyrne/macclean/releases/latest"
-            >
-              <svg
-                class="platformIcon"
-                width="15"
-                height="15"
-                viewBox="0 0 20 20"
-                fill="currentColor"
-                fill-rule="evenodd"
-                aria-hidden="true"
-              >
-                <path
-                  d="M10 1.8 17.2 6v8L10 18.2 2.8 14V6L10 1.8Zm0 1.9L4.5 6.9v6.2L10 16.3V10l5.5-3.1L10 3.7Z"
-                />
-              </svg>
-              <span>Flatpak</span>
-              <span class="platformHint">Linux</span>
-            </a>
-            <a
-              class="link platformOption"
+              Linux
+            </button>
+            <button
+              class="button platformTab"
+              type="button"
               data-platform="nix"
-              href="https://github.com/osbyrne/macclean/releases/latest"
+              aria-pressed="false"
             >
               <svg
-                class="platformIcon"
-                width="15"
-                height="15"
+                width="14"
+                height="14"
                 viewBox="0 0 20 20"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.65"
+                stroke-width="1.8"
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 aria-hidden="true"
               >
-                <path d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1" />
-                <path
-                  d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1"
-                  transform="rotate(60 10 10)"
-                />
-                <path
-                  d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1"
-                  transform="rotate(120 10 10)"
-                />
-                <path
-                  d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1"
-                  transform="rotate(180 10 10)"
-                />
-                <path
-                  d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1"
-                  transform="rotate(240 10 10)"
-                />
-                <path
-                  d="M8.3 7.1h9.1M13.6 7.1l1.8-3.1"
-                  transform="rotate(300 10 10)"
-                />
+                <path d="M10 2v16M3.07 6l13.86 8M16.93 6 3.07 14" />
+                <path d="M7.8 3.6 10 5.8l2.2-2.2M7.8 16.4 10 14.2l2.2 2.2M16.64 8.71l-3-.81.8-3.01M3.36 11.29l3 .81-.8 3.01M16.64 11.29l-3 .81.8 3.01M3.36 8.71l3-.81-.8-3.01" />
               </svg>
-              <span>Nix</span>
-              <span class="platformHint">Flake</span>
-            </a>
+              Nix
+            </button>
           </div>
-        </details>
+          <a class="link allDownloadsLink" href="#downloads"
+            >All downloads, Flatpak &amp; Nix ↓</a
+          >
+        </div>
       </section>
       <section class="window" aria-label="Interactive MacClean demo">
         <div class="bar"><i class="lights"></i>MacClean</div>
@@ -334,20 +290,216 @@
           </div>
         </div>
       </section>
+      <section class="downloads" id="downloads">
+        <div class="downloadsHead">
+          <h2 class="heading downloadsHeading">Download MacClean</h2>
+          <p class="downloadsSub">
+            Native Rust binaries for every desktop, plus Nix Flake support.
+            <span class="versionBadge" data-version>Latest release</span>
+          </p>
+        </div>
+        <div class="downloadGrid">
+          <article class="card" data-card="macos">
+            <div class="cardHeader">
+              <div class="cardTitleGroup">
+                <span class="cardIcon" aria-hidden="true">
+                  <svg width="20" height="22" viewBox="0 0 20 22" fill="currentColor">
+                    <path
+                      d="M10 5C10 2.5 12 0.6 14.5 0c0 2.7-2 5-4.5 5M18.5 7.5C14.7 10 16 15 19 15.8 15 25.6 13 20 10 20.5 7 20 5 25 1.6 16 .1 12 .5 7.8 4 6c2.6-1.4 4.5.5 6 .5 2 0 5-3 8.5 1"
+                    />
+                  </svg>
+                </span>
+                <div>
+                  <h3 class="cardTitle">macOS</h3>
+                  <p class="cardMeta">macOS 14+ · Disk image (.dmg)</p>
+                </div>
+              </div>
+              <span class="detectedBadge" data-detected-badge hidden>Your OS</span>
+            </div>
+            <p class="cardDesc">
+              Open the disk image and drag MacClean into your Applications folder.
+            </p>
+            <div class="cardActions">
+              <a
+                class="link cardButton"
+                data-download="macos"
+                href="https://github.com/osbyrne/macclean/releases/latest"
+                >Download .dmg</a
+              >
+              <a
+                class="link checksumLink"
+                data-checksum="macos"
+                href="https://github.com/osbyrne/macclean/releases/latest"
+                hidden
+                >SHA-256 ↗</a
+              >
+            </div>
+          </article>
+          <article class="card" data-card="windows">
+            <div class="cardHeader">
+              <div class="cardTitleGroup">
+                <span class="cardIcon" aria-hidden="true">
+                  <svg width="19" height="19" viewBox="0 0 20 20" fill="currentColor">
+                    <path
+                      d="M2 2h7.2v7.2H2zm8.8 0H18v7.2h-7.2zM2 10.8h7.2V18H2zm8.8 0H18V18h-7.2z"
+                    />
+                  </svg>
+                </span>
+                <div>
+                  <h3 class="cardTitle">Windows</h3>
+                  <p class="cardMeta">Windows 10 / 11 (x64) · MSI installer</p>
+                </div>
+              </div>
+              <span class="detectedBadge" data-detected-badge hidden>Your OS</span>
+            </div>
+            <p class="cardDesc">
+              Run the installer to set up MacClean with a Start menu shortcut and clean uninstall.
+            </p>
+            <div class="cardActions">
+              <a
+                class="link cardButton"
+                data-download="windows"
+                href="https://github.com/osbyrne/macclean/releases/latest"
+                >Download .msi</a
+              >
+              <a
+                class="link checksumLink"
+                data-checksum="windows"
+                href="https://github.com/osbyrne/macclean/releases/latest"
+                hidden
+                >SHA-256 ↗</a
+              >
+            </div>
+          </article>
+          <article class="card" data-card="flatpak">
+            <div class="cardHeader">
+              <div class="cardTitleGroup">
+                <span class="cardIcon" aria-hidden="true">
+                  <svg
+                    width="20"
+                    height="20"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.65"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M10 2 17 6v8l-7 4-7-4V6z" />
+                    <path d="M10 10v8M10 10l7-4M10 10 3 6" />
+                    <path d="M10 10l7-4v8l-7 4z" fill="currentColor" stroke="none" opacity="0.35" />
+                  </svg>
+                </span>
+                <div>
+                  <h3 class="cardTitle">Linux (Flatpak)</h3>
+                  <p class="cardMeta">x86_64 · Flatpak bundle</p>
+                </div>
+              </div>
+              <span class="detectedBadge" data-detected-badge hidden>Your OS</span>
+            </div>
+            <div class="commandBox">
+              <code class="commandCode" data-flatpak-cmd
+                >flatpak install --user MacClean-x86_64.flatpak</code
+              >
+              <button
+                class="button copyButton"
+                type="button"
+                data-copy-target="flatpak"
+                aria-label="Copy Flatpak install command"
+              >
+                Copy
+              </button>
+            </div>
+            <div class="cardActions">
+              <a
+                class="link cardButton"
+                data-download="flatpak"
+                href="https://github.com/osbyrne/macclean/releases/latest"
+                >Download .flatpak</a
+              >
+              <a
+                class="link checksumLink"
+                data-checksum="flatpak"
+                href="https://github.com/osbyrne/macclean/releases/latest"
+                hidden
+                >SHA-256 ↗</a
+              >
+            </div>
+          </article>
+          <article class="card" data-card="nix">
+            <div class="cardHeader">
+              <div class="cardTitleGroup">
+                <span class="cardIcon" aria-hidden="true">
+                  <svg
+                    width="20"
+                    height="20"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.65"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M10 2v16M3.07 6l13.86 8M16.93 6 3.07 14" />
+                    <path d="M7.8 3.6 10 5.8l2.2-2.2M7.8 16.4 10 14.2l2.2 2.2M16.64 8.71l-3-.81.8-3.01M3.36 11.29l3 .81-.8 3.01M16.64 11.29l-3 .81.8 3.01M3.36 8.71l3-.81-.8-3.01" />
+                  </svg>
+                </span>
+                <div>
+                  <h3 class="cardTitle">Nix / NixOS</h3>
+                  <p class="cardMeta">Linux &amp; macOS · Nix Flake</p>
+                </div>
+              </div>
+              <span class="flakeBadge">Flake</span>
+            </div>
+            <div class="commandBox">
+              <code class="commandCode" data-nix-cmd
+                >nix run github:osbyrne/macclean</code
+              >
+              <button
+                class="button copyButton"
+                type="button"
+                data-copy-target="nix"
+                aria-label="Copy Nix run command"
+              >
+                Copy
+              </button>
+            </div>
+            <div class="cardActions">
+              <a
+                class="link cardButtonSecondary"
+                href="https://github.com/osbyrne/macclean#install"
+                >NixOS flake setup ↗</a
+              >
+              <a
+                class="link checksumLink"
+                href="https://github.com/osbyrne/macclean/blob/trunk/flake.nix"
+                >flake.nix ↗</a
+              >
+            </div>
+          </article>
+        </div>
+        <p class="downloadsFoot">
+          Looking for older releases or source builds?
+          <a
+            class="link inlineLink"
+            href="https://github.com/osbyrne/macclean/releases"
+            >All GitHub releases ↗</a
+          >
+          ·
+          <a
+            class="link inlineLink"
+            href="https://github.com/osbyrne/macclean#development"
+            >Build from source ↗</a
+          >
+        </p>
+      </section>
       <section class="faq" id="faq">
         <h2 class="heading">Common questions</h2>
-        <details class="details">
-          <summary class="summary">Which platforms are supported?</summary>
-          MacClean is rewritten in Rust and available for macOS, Windows,
-          Flatpak, and Nix. Every download option links to the latest GitHub
-          release.
-        </details>
         <details class="details">
           <summary class="summary">What can MacClean remove?</summary>
           MacClean finds dependency folders and build artifacts in JavaScript,
           Rust, Android, Swift and Python projects. It also offers separate
-          cleanup tools for Bun, Cargo, npm, Xcode, Homebrew, Nix, Flatpak and
-          Scoop.
+          cleanup tools for Bun, Cargo, npm, Xcode, Homebrew, Scoop, Flatpak and
+          Nix.
         </details>
         <details class="details">
           <summary class="summary">How do I protect active projects?</summary>
@@ -357,9 +509,9 @@
         </details>
         <details class="details">
           <summary class="summary">Can I undo a cleanup?</summary>
-          By default, project folders go to the Trash (or Recycle Bin on
-          Windows). You can restore them until you empty it. Permanent deletion
-          and package manager commands can’t be undone this way.
+          By default, project folders go to your system Trash or Recycle Bin.
+          You can restore them until you empty it. Permanent deletion and
+          package manager commands can’t be undone this way.
         </details>
       </section>
     </main>
