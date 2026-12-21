@@ -257,6 +257,7 @@ struct JsonArtifact<'a> {
     relative_path: &'a str,
     kind: &'a str,
     size_bytes: u64,
+    shared_clone_bytes: u64,
     is_stale: bool,
 }
 
@@ -268,6 +269,7 @@ struct JsonRepo<'a> {
     days_since_activity: u32,
     is_pinned: bool,
     total_size_bytes: u64,
+    total_shared_clone_bytes: u64,
     artifacts: Vec<JsonArtifact<'a>>,
 }
 
@@ -278,6 +280,7 @@ struct JsonSystemItem<'a> {
     title: &'a str,
     command: &'a str,
     estimated_size_bytes: Option<u64>,
+    shared_clone_bytes: u64,
     is_available: bool,
 }
 
@@ -357,6 +360,7 @@ fn run_scan(
                     days_since_activity: r.days_since_activity(now),
                     is_pinned: r.is_pinned,
                     total_size_bytes: r.total_size_bytes(),
+                    total_shared_clone_bytes: r.total_shared_clone_bytes(),
                     artifacts: r
                         .artifacts
                         .iter()
@@ -365,6 +369,7 @@ fn run_scan(
                             relative_path: &a.relative_path,
                             kind: a.kind.display_name(),
                             size_bytes: a.size_bytes,
+                            shared_clone_bytes: a.shared_clone_bytes,
                             is_stale: a.is_stale,
                         })
                         .collect(),
@@ -377,6 +382,7 @@ fn run_scan(
                     title: &i.title,
                     command: &i.command_description,
                     estimated_size_bytes: i.estimated_size_bytes,
+                    shared_clone_bytes: i.shared_clone_bytes,
                     is_available: i.is_available,
                 })
                 .collect(),
@@ -411,12 +417,18 @@ fn run_scan(
                 );
                 for art in &repo.artifacts {
                     let state = if art.is_stale { "stale" } else { "recent" };
+                    let clone_note = if art.shared_clone_bytes > 0 {
+                        format!(" (+{} APFS cloned)", format_bytes(art.shared_clone_bytes))
+                    } else {
+                        String::new()
+                    };
                     println!(
-                        "              {:>10}  {} [{} / {}]",
+                        "              {:>10}  {} [{} / {}]{}",
                         format_bytes(art.size_bytes),
                         art.relative_path,
                         art.kind.display_name(),
-                        state
+                        state,
+                        clone_note
                     );
                 }
             }
@@ -429,9 +441,14 @@ fn run_scan(
                     .estimated_size_bytes
                     .map(format_bytes)
                     .unwrap_or_else(|| "CLI task".into());
+                let clone_note = if item.shared_clone_bytes > 0 {
+                    format!(" (+{} APFS cloned)", format_bytes(item.shared_clone_bytes))
+                } else {
+                    String::new()
+                };
                 println!(
-                    "  {:>10}  {} ({})",
-                    size, item.title, item.command_description
+                    "  {:>10}  {} ({}){}",
+                    size, item.title, item.command_description, clone_note
                 );
             }
         }

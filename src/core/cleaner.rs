@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::config::{abbreviate_home, home_dir};
 use super::models::{CleanMode, CleanupLogEntry, DiskSpace, SystemCleanupItem, SystemCleanupKind};
-use super::scanner::directory_size;
+use super::scanner::directory_size_info;
 
 static NEXT_LOG_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -212,13 +212,19 @@ impl SystemCleaner {
                     scope.spawn(move || {
                         let existing: Vec<PathBuf> =
                             spec.paths.into_iter().filter(|p| p.exists()).collect();
-                        let total_size = if existing.is_empty() {
-                            None
+                        let (total_size, shared_clone_bytes) = if existing.is_empty() {
+                            (None, 0)
                         } else {
-                            let bytes: u64 = existing.iter().map(|p| directory_size(p)).sum();
-                            Some(bytes)
+                            let mut reclaimable = 0u64;
+                            let mut shared = 0u64;
+                            for p in &existing {
+                                let info = directory_size_info(p);
+                                reclaimable = reclaimable.saturating_add(info.reclaimable_bytes);
+                                shared = shared.saturating_add(info.shared_clone_bytes());
+                            }
+                            (Some(reclaimable), shared)
                         };
-                        let is_available = total_size.unwrap_or(0) > 0;
+                        let is_available = total_size.unwrap_or(0) > 0 || shared_clone_bytes > 0;
                         let subtitle = if let Some(hint) = spec.subtitle_hint
                             && is_available
                         {
@@ -238,6 +244,7 @@ impl SystemCleaner {
                             subtitle,
                             command_description: spec.command_description,
                             estimated_size_bytes: total_size,
+                            shared_clone_bytes,
                             is_available,
                             is_selected: false,
                         }
@@ -253,10 +260,12 @@ impl SystemCleaner {
         {
             let sim_cache = xcode_simulator_cache_dir();
             let sim_cache_exists = sim_cache.as_ref().is_some_and(|p| p.exists());
-            let sim_size = sim_cache
+            let sim_info = sim_cache
                 .as_ref()
                 .filter(|_| sim_cache_exists)
-                .map(|p| directory_size(p));
+                .map(|p| directory_size_info(p));
+            let sim_size = sim_info.map(|i| i.reclaimable_bytes);
+            let sim_shared = sim_info.map(|i| i.shared_clone_bytes()).unwrap_or(0);
             let has_xcrun = find_host_executable("xcrun", &["/usr/bin/xcrun"]).is_some();
             items.push(SystemCleanupItem {
                 id: SystemCleanupKind::XcodeSimulators,
@@ -269,7 +278,8 @@ impl SystemCleaner {
                 command_description:
                     "xcrun simctl delete unavailable && rm -rf CoreSimulator/Caches".into(),
                 estimated_size_bytes: sim_size.filter(|&b| b > 0),
-                is_available: has_xcrun || sim_size.unwrap_or(0) > 0,
+                shared_clone_bytes: sim_shared,
+                is_available: has_xcrun || sim_size.unwrap_or(0) > 0 || sim_shared > 0,
                 is_selected: false,
             });
         }
@@ -295,6 +305,7 @@ impl SystemCleaner {
                 },
                 command_description: "brew cleanup --prune=all".into(),
                 estimated_size_bytes: None,
+                shared_clone_bytes: 0,
                 is_available: brew.is_some(),
                 is_selected: false,
             });
@@ -322,6 +333,7 @@ impl SystemCleaner {
                     "nix-collect-garbage --delete-older-than {nix_gc_days}d"
                 ),
                 estimated_size_bytes: None,
+                shared_clone_bytes: 0,
                 is_available: nix_gc.is_some(),
                 is_selected: false,
             });
@@ -343,6 +355,7 @@ impl SystemCleaner {
                 },
                 command_description: "nix store optimise".into(),
                 estimated_size_bytes: None,
+                shared_clone_bytes: 0,
                 is_available: nix.is_some(),
                 is_selected: false,
             });
@@ -362,6 +375,7 @@ impl SystemCleaner {
                 },
                 command_description: "flatpak uninstall --unused -y".into(),
                 estimated_size_bytes: None,
+                shared_clone_bytes: 0,
                 is_available: flatpak.is_some(),
                 is_selected: false,
             });
@@ -381,6 +395,7 @@ impl SystemCleaner {
                 },
                 command_description: "scoop cache rm *".into(),
                 estimated_size_bytes: None,
+                shared_clone_bytes: 0,
                 is_available: scoop.is_some(),
                 is_selected: false,
             });
@@ -397,6 +412,7 @@ impl SystemCleaner {
                         .unwrap_or(0)
                         .cmp(&lhs.estimated_size_bytes.unwrap_or(0))
                 })
+                .then_with(|| rhs.shared_clone_bytes.cmp(&lhs.shared_clone_bytes))
                 .then_with(|| lhs.title.cmp(&rhs.title))
         });
 

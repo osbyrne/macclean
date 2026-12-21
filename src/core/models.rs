@@ -50,6 +50,7 @@ pub struct ArtifactItem {
     pub relative_path: String,
     pub kind: ArtifactKind,
     pub size_bytes: u64,
+    pub shared_clone_bytes: u64,
     pub is_stale: bool,
     pub is_selected: bool,
 }
@@ -70,9 +71,15 @@ impl ArtifactItem {
             relative_path,
             kind,
             size_bytes,
+            shared_clone_bytes: 0,
             is_stale,
             is_selected,
         }
+    }
+
+    pub fn with_shared_clone_bytes(mut self, shared_clone_bytes: u64) -> Self {
+        self.shared_clone_bytes = shared_clone_bytes;
+        self
     }
 }
 
@@ -117,6 +124,18 @@ impl RepoGroup {
             .iter()
             .filter(|a| a.is_selected)
             .map(|a| a.size_bytes)
+            .sum()
+    }
+
+    pub fn total_shared_clone_bytes(&self) -> u64 {
+        self.artifacts.iter().map(|a| a.shared_clone_bytes).sum()
+    }
+
+    pub fn selected_shared_clone_bytes(&self) -> u64 {
+        self.artifacts
+            .iter()
+            .filter(|a| a.is_selected)
+            .map(|a| a.shared_clone_bytes)
             .sum()
     }
 
@@ -211,6 +230,7 @@ pub struct SystemCleanupItem {
     pub subtitle: String,
     pub command_description: String,
     pub estimated_size_bytes: Option<u64>,
+    pub shared_clone_bytes: u64,
     pub is_available: bool,
     pub is_selected: bool,
 }

@@ -744,6 +744,7 @@ fn repo_row(
     let repo_id_exclude = repo.id.clone();
     let days = repo.days_since_activity(now);
     let total_bytes = repo.total_size_bytes();
+    let total_shared = repo.total_shared_clone_bytes();
     let selected_bytes = repo.selected_size_bytes();
     let has_stale = repo.has_stale_artifacts();
 
@@ -756,6 +757,13 @@ fn repo_row(
         name_row = name_row.child(
             Badge::new("Pinned")
                 .colors(p.amber.alpha(0.16), p.amber, None)
+                .build(k),
+        );
+    }
+    if total_shared > 0 && !is_expanded {
+        name_row = name_row.child(
+            Badge::new(format!("+{} cloned", format_bytes(total_shared)))
+                .variant(BadgeVariant::Neutral)
                 .build(k),
         );
     }
@@ -949,6 +957,16 @@ fn repo_row(
                         .build(k),
                 );
             }
+            if art.shared_clone_bytes > 0 {
+                leaf = leaf.child(
+                    Badge::new(format!(
+                        "+{} APFS cloned",
+                        format_bytes(art.shared_clone_bytes)
+                    ))
+                    .variant(BadgeVariant::Neutral)
+                    .build(k),
+                );
+            }
 
             let reveal_label = if cfg!(target_os = "macos") {
                 "Reveal in Finder"
@@ -1087,6 +1105,16 @@ fn system_item_row(p: &Palette, k: &Kit, item: &SystemCleanupItem, max_sys_bytes
             Badge::new("CLI")
                 .colors(p.amber.alpha(0.14), p.amber, None)
                 .build(k),
+        );
+    }
+    if item.shared_clone_bytes > 0 {
+        title_row = title_row.child(
+            Badge::new(format!(
+                "+{} APFS cloned",
+                format_bytes(item.shared_clone_bytes)
+            ))
+            .variant(BadgeVariant::Neutral)
+            .build(k),
         );
     }
 
@@ -1553,28 +1581,40 @@ fn build_confirm_clean_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut
                 .key("confirm-clean-proceed"),
         );
 
+    let shared_clone_bytes = s.selected_shared_clone_bytes();
+    let mut confirm_body = col()
+        .w_full()
+        .gap(10.0)
+        .child(preview_box)
+        .child(
+            text(if s.config.clean_mode == CleanMode::DeletePermanently {
+                "Permanent deletion cannot be undone."
+            } else {
+                "Folders and directory caches move to Trash (empty Trash to reclaim disk space). CLI tasks run immediately."
+            })
+            .font(sans(12.0, 400.0))
+            .color(p.text_secondary)
+            .wrap(),
+        );
+    if shared_clone_bytes > 0 {
+        confirm_body = confirm_body.child(
+            text(format!(
+                "Note: {} of selected data is shared via APFS copy-on-write clones and will only be freed once all clones (such as ~/.bun/install/cache or other repos) are also removed.",
+                format_bytes(shared_clone_bytes)
+            ))
+            .font(sans(11.5, 400.0))
+            .color(p.text_muted)
+            .wrap(),
+        );
+    }
+
     Dialog::alert("confirm-clean-dialog", title)
         .open(matches!(s.active_modal, Some(ActiveModal::ConfirmClean)))
         .width(520.0)
         .fit()
         .body_padded(true)
         .description(desc)
-        .child(
-            col()
-                .w_full()
-                .gap(10.0)
-                .child(preview_box)
-                .child(
-                    text(if s.config.clean_mode == CleanMode::DeletePermanently {
-                        "Permanent deletion cannot be undone."
-                    } else {
-                        "Folders and directory caches move to Trash (empty Trash to reclaim disk space). CLI tasks run immediately."
-                    })
-                    .font(sans(12.0, 400.0))
-                    .color(p.text_secondary)
-                    .wrap(),
-                ),
-        )
+        .child(confirm_body)
         .footer(footer)
         .on_close(|s: &mut AppState| s.active_modal = None)
         .build(k, overlays);

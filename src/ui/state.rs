@@ -296,6 +296,10 @@ impl AppState {
                 b.total_size_bytes()
                     .cmp(&a.total_size_bytes())
                     .then_with(|| {
+                        b.total_shared_clone_bytes()
+                            .cmp(&a.total_shared_clone_bytes())
+                    })
+                    .then_with(|| {
                         a.display_name
                             .to_lowercase()
                             .cmp(&b.display_name.to_lowercase())
@@ -458,6 +462,21 @@ impl AppState {
             .filter_map(|i| i.estimated_size_bytes)
             .sum();
         repo_bytes + sys_bytes
+    }
+
+    pub fn selected_shared_clone_bytes(&self) -> u64 {
+        let repo_shared: u64 = self
+            .filtered_repos()
+            .into_iter()
+            .map(RepoGroup::selected_shared_clone_bytes)
+            .sum();
+        let sys_shared: u64 = self
+            .system_items
+            .iter()
+            .filter(|i| i.is_available && i.is_selected)
+            .map(|i| i.shared_clone_bytes)
+            .sum();
+        repo_shared + sys_shared
     }
 
     pub fn has_selection(&self) -> bool {
@@ -1502,6 +1521,7 @@ impl AppState {
                 subtitle: "~/.bun/install/cache".into(),
                 command_description: "rm -rf ~/.bun/install/cache".into(),
                 estimated_size_bytes: Some(418_000_000),
+                shared_clone_bytes: 0,
                 is_available: true,
                 is_selected: false,
             },
@@ -1511,6 +1531,7 @@ impl AppState {
                 subtitle: "~/.cargo/registry/cache".into(),
                 command_description: "rm -rf ~/.cargo/registry/cache".into(),
                 estimated_size_bytes: Some(1_120_000_000),
+                shared_clone_bytes: 0,
                 is_available: true,
                 is_selected: false,
             },
@@ -1520,6 +1541,7 @@ impl AppState {
                 subtitle: "Remove old formula versions and downloads".into(),
                 command_description: "brew cleanup --prune=all".into(),
                 estimated_size_bytes: None,
+                shared_clone_bytes: 0,
                 is_available: true,
                 is_selected: false,
             },
@@ -1529,6 +1551,7 @@ impl AppState {
                 subtitle: "Delete generations older than 14 days".into(),
                 command_description: "nix-collect-garbage --delete-older-than 14d".into(),
                 estimated_size_bytes: None,
+                shared_clone_bytes: 0,
                 is_available: true,
                 is_selected: false,
             },

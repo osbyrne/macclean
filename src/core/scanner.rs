@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use std::collections::HashMap;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -6,6 +8,24 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::models::{ArtifactItem, ArtifactKind, RepoGroup, ScanThresholds, days_between};
+
+/// Disk usage breakdown for a directory, distinguishing immediately reclaimable bytes
+/// from bytes shared with external files via APFS copy-on-write clones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DirectorySize {
+    /// Bytes immediately freed if this directory alone is deleted.
+    pub reclaimable_bytes: u64,
+    /// Total allocated bytes on disk (deduplicated for hardlinks and intra-directory clones),
+    /// including blocks shared with files outside this directory via APFS clones.
+    pub logical_allocated_bytes: u64,
+}
+
+impl DirectorySize {
+    pub fn shared_clone_bytes(self) -> u64 {
+        self.logical_allocated_bytes
+            .saturating_sub(self.reclaimable_bytes)
+    }
+}
 
 const SKIPPED_TRAVERSAL_NAMES: &[&str] = &[
     ".git",
@@ -168,6 +188,10 @@ impl RepoScanner {
             rhs.total_size_bytes()
                 .cmp(&lhs.total_size_bytes())
                 .then_with(|| {
+                    rhs.total_shared_clone_bytes()
+                        .cmp(&lhs.total_shared_clone_bytes())
+                })
+                .then_with(|| {
                     lhs.display_name
                         .to_lowercase()
                         .cmp(&rhs.display_name.to_lowercase())
@@ -191,6 +215,10 @@ impl RepoScanner {
 
     pub fn directory_size(&self, root: &Path) -> u64 {
         directory_size(root)
+    }
+
+    pub fn directory_size_info(&self, root: &Path) -> DirectorySize {
+        directory_size_info(root)
     }
 }
 
@@ -261,8 +289,8 @@ fn inspect_repo(
     let mut items = Vec::new();
 
     for (path, kind) in artifact_paths {
-        let size = directory_size(&path);
-        if size == 0 {
+        let size_info = directory_size_info(&path);
+        if size_info.logical_allocated_bytes == 0 {
             continue;
         }
         let threshold = thresholds.max_age_days(kind);
@@ -271,21 +299,24 @@ fn inspect_repo(
             .strip_prefix(repo_path)
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-        items.push(ArtifactItem::new(
-            path,
-            relative,
-            kind,
-            size,
-            is_stale,
-            is_stale && !is_pinned,
-        ));
+        items.push(
+            ArtifactItem::new(
+                path,
+                relative,
+                kind,
+                size_info.reclaimable_bytes,
+                is_stale,
+                is_stale && !is_pinned,
+            )
+            .with_shared_clone_bytes(size_info.shared_clone_bytes()),
+        );
     }
 
     if items.is_empty() {
         return None;
     }
 
-    items.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+    items.sort_by_key(|a| std::cmp::Reverse((a.size_bytes, a.shared_clone_bytes)));
 
     let display_name = repo_path
         .file_name()
@@ -502,10 +533,17 @@ fn compute_last_activity(repo_path: &Path, now: SystemTime) -> SystemTime {
 }
 
 pub fn directory_size(root: &Path) -> u64 {
-    let mut total = 0u64;
+    directory_size_info(root).reclaimable_bytes
+}
+
+pub fn directory_size_info(root: &Path) -> DirectorySize {
+    let mut reclaimable = 0u64;
+    let mut logical_allocated = 0u64;
     let mut stack = vec![root.to_path_buf()];
     #[cfg(unix)]
     let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
+    #[cfg(target_os = "macos")]
+    let mut clone_groups: HashMap<(u64, u64), ApfsCloneGroup> = HashMap::new();
 
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -524,18 +562,207 @@ pub fn directory_size(root: &Path) -> u64 {
                 && let Ok(meta) = entry.metadata()
             {
                 #[cfg(unix)]
-                {
+                let dev = {
                     use std::os::unix::fs::MetadataExt;
                     if meta.nlink() > 1 && !seen_inodes.insert((meta.dev(), meta.ino())) {
                         continue;
                     }
+                    meta.dev()
+                };
+
+                let fallback_alloc = allocated_size(&meta);
+
+                #[cfg(target_os = "macos")]
+                {
+                    let path = entry.path();
+                    if let Some(apfs) = query_apfs_file_size(&path)
+                        && apfs.alloc_size > 0
+                    {
+                        let alloc = apfs.alloc_size;
+                        let private = apfs.private_size.min(alloc);
+
+                        if private == alloc {
+                            reclaimable = reclaimable.saturating_add(alloc);
+                            logical_allocated = logical_allocated.saturating_add(alloc);
+                        } else if apfs.clone_refcnt > 1 && apfs.clone_id != 0 {
+                            let group =
+                                clone_groups.entry((dev, apfs.clone_id)).or_insert_with(|| {
+                                    logical_allocated = logical_allocated.saturating_add(alloc);
+                                    ApfsCloneGroup {
+                                        seen_count: 0,
+                                        refcnt: apfs.clone_refcnt,
+                                        alloc_size: alloc,
+                                    }
+                                });
+                            group.seen_count = group.seen_count.saturating_add(1);
+                            group.refcnt = group.refcnt.max(apfs.clone_refcnt);
+                        } else {
+                            // Partially modified clone or snapshot-pinned blocks: only `private`
+                            // bytes are immediately freed if this file is deleted.
+                            reclaimable = reclaimable.saturating_add(private);
+                            logical_allocated = logical_allocated.saturating_add(alloc);
+                        }
+                        continue;
+                    }
                 }
-                total = total.saturating_add(allocated_size(&meta));
+
+                reclaimable = reclaimable.saturating_add(fallback_alloc);
+                logical_allocated = logical_allocated.saturating_add(fallback_alloc);
             }
         }
     }
 
-    total
+    #[cfg(target_os = "macos")]
+    {
+        // If every clone of a data stream lives inside `root`, deleting `root` removes all
+        // references and reclaims that clone's allocated blocks once.
+        for group in clone_groups.into_values() {
+            if group.seen_count >= group.refcnt {
+                reclaimable = reclaimable.saturating_add(group.alloc_size);
+            }
+        }
+    }
+
+    DirectorySize {
+        reclaimable_bytes: reclaimable,
+        logical_allocated_bytes: logical_allocated.max(reclaimable),
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct ApfsCloneGroup {
+    seen_count: u32,
+    refcnt: u32,
+    alloc_size: u64,
+}
+
+#[cfg(target_os = "macos")]
+struct ApfsFileSize {
+    alloc_size: u64,
+    private_size: u64,
+    clone_id: u64,
+    clone_refcnt: u32,
+}
+
+#[cfg(target_os = "macos")]
+fn query_apfs_file_size(path: &Path) -> Option<ApfsFileSize> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct AttrList {
+        bitmapcount: u16,
+        reserved: u16,
+        commonattr: u32,
+        volattr: u32,
+        dirattr: u32,
+        fileattr: u32,
+        forkattr: u32,
+    }
+
+    unsafe extern "C" {
+        fn getattrlist(
+            path: *const std::ffi::c_char,
+            attr_list: *mut AttrList,
+            attr_buf: *mut std::ffi::c_void,
+            attr_buf_size: usize,
+            options: u32,
+        ) -> i32;
+    }
+
+    const ATTR_BIT_MAP_COUNT: u16 = 5;
+    const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
+    const ATTR_FILE_ALLOCSIZE: u32 = 0x0000_0004;
+    const ATTR_CMNEXT_PRIVATESIZE: u32 = 0x0000_0008;
+    const ATTR_CMNEXT_CLONEID: u32 = 0x0000_0100;
+    const ATTR_CMNEXT_CLONE_REFCNT: u32 = 0x0000_1000;
+    const FSOPT_NOFOLLOW: u32 = 0x0000_0001;
+    const FSOPT_ATTR_CMN_EXTENDED: u32 = 0x0000_0020;
+
+    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut attr_list = AttrList {
+        bitmapcount: ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: ATTR_CMN_RETURNED_ATTRS,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: ATTR_FILE_ALLOCSIZE,
+        forkattr: ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_CLONE_REFCNT,
+    };
+
+    // Max packed size: u32 length (4) + attribute_set_t (20) + off_t (8) + off_t (8) + u64 (8) + u32 (4) = 52 bytes.
+    let mut buf = [0u8; 64];
+    // SAFETY: `c_path` is NUL-terminated, `attr_list` matches macOS `struct attrlist`,
+    // and `buf` is large enough for all requested fixed-size attributes.
+    let rc = unsafe {
+        getattrlist(
+            c_path.as_ptr(),
+            &mut attr_list,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+
+    let total_len = u32::from_ne_bytes(buf[0..4].try_into().ok()?) as usize;
+    if total_len < 24 || total_len > buf.len() {
+        return None;
+    }
+
+    // `attribute_set_t` sits at bytes 4..24: [common, vol, dir, file, fork].
+    let ret_file = u32::from_ne_bytes(buf[16..20].try_into().ok()?);
+    let ret_fork = u32::from_ne_bytes(buf[20..24].try_into().ok()?);
+    if ret_fork & ATTR_CMNEXT_PRIVATESIZE == 0 {
+        return None;
+    }
+
+    let mut off = 24usize;
+    let alloc_size = if ret_file & ATTR_FILE_ALLOCSIZE != 0 {
+        if off + 8 > total_len {
+            return None;
+        }
+        let v = i64::from_ne_bytes(buf[off..off + 8].try_into().ok()?);
+        off += 8;
+        v.max(0) as u64
+    } else {
+        0
+    };
+
+    if off + 8 > total_len {
+        return None;
+    }
+    let private_size = i64::from_ne_bytes(buf[off..off + 8].try_into().ok()?).max(0) as u64;
+    off += 8;
+
+    let clone_id = if ret_fork & ATTR_CMNEXT_CLONEID != 0 {
+        if off + 8 > total_len {
+            return None;
+        }
+        let v = u64::from_ne_bytes(buf[off..off + 8].try_into().ok()?);
+        off += 8;
+        v
+    } else {
+        0
+    };
+
+    let clone_refcnt = if ret_fork & ATTR_CMNEXT_CLONE_REFCNT != 0 {
+        if off + 4 > total_len {
+            return None;
+        }
+        u32::from_ne_bytes(buf[off..off + 4].try_into().ok()?)
+    } else {
+        1
+    };
+
+    Some(ApfsFileSize {
+        alloc_size,
+        private_size,
+        clone_id,
+        clone_refcnt,
+    })
 }
 
 #[cfg(unix)]
@@ -833,5 +1060,101 @@ mod tests {
             linked_size, single_size,
             "hardlinked duplicate should not double-count allocated blocks"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn directory_size_handles_apfs_cow_clones() {
+        use std::io::Write;
+        use std::process::Command;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join("bun-cache");
+        let repo_dir = tmp.path().join("web-app");
+        let nm_dir = repo_dir.join("node_modules");
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::create_dir_all(&nm_dir).unwrap();
+        fs::write(repo_dir.join("package.json"), "{}").unwrap();
+
+        let write_synced = |p: &Path, byte: u8| {
+            let mut f = fs::File::create(p).unwrap();
+            f.write_all(&vec![byte; 65_536]).unwrap();
+            f.sync_all().unwrap();
+        };
+
+        let source = cache_dir.join("pkg.js");
+        write_synced(&source, 7);
+        let single = directory_size_info(&cache_dir);
+        assert!(single.reclaimable_bytes >= 65_536);
+        assert_eq!(single.shared_clone_bytes(), 0);
+
+        // 1. Clone from external cache into node_modules (like `bun install` on APFS).
+        let cloned = nm_dir.join("pkg.js");
+        let status = Command::new("/bin/cp")
+            .arg("-c")
+            .arg(&source)
+            .arg(&cloned)
+            .status()
+            .unwrap();
+        if !status.success() {
+            // Skip cleanly if temp dir is not on an APFS volume.
+            return;
+        }
+
+        let nm_info = directory_size_info(&nm_dir);
+        assert_eq!(
+            nm_info.reclaimable_bytes, 0,
+            "deleting a clone while external copy exists frees 0 bytes"
+        );
+        assert_eq!(nm_info.shared_clone_bytes(), single.logical_allocated_bytes);
+
+        // RepoScanner must still surface 100%-cloned node_modules with honest size + shared bytes.
+        let scanner = RepoScanner::new();
+        let groups = scanner.scan(
+            std::slice::from_ref(&repo_dir),
+            &ScanThresholds::default(),
+            &BTreeSet::new(),
+            SystemTime::now(),
+        );
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].artifacts.len(), 1);
+        assert_eq!(groups[0].artifacts[0].size_bytes, 0);
+        assert_eq!(
+            groups[0].artifacts[0].shared_clone_bytes,
+            single.logical_allocated_bytes
+        );
+
+        // 2. Two pure clones living inside the same directory (no external copy) should count once.
+        let intra_dir = tmp.path().join("intra");
+        fs::create_dir_all(&intra_dir).unwrap();
+        let intra_a = intra_dir.join("a.bin");
+        let intra_b = intra_dir.join("b.bin");
+        write_synced(&intra_a, 9);
+        assert!(
+            Command::new("/bin/cp")
+                .arg("-c")
+                .arg(&intra_a)
+                .arg(&intra_b)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let intra_info = directory_size_info(&intra_dir);
+        assert_eq!(
+            intra_info.reclaimable_bytes, single.logical_allocated_bytes,
+            "deleting a directory containing all clones of a file frees its blocks once"
+        );
+        assert_eq!(intra_info.shared_clone_bytes(), 0);
+
+        // 3. Partially mutating an external clone makes only the mutated block(s) reclaimable.
+        {
+            let mut f = fs::OpenOptions::new().write(true).open(&cloned).unwrap();
+            f.write_all(&[1u8; 4096]).unwrap();
+            f.sync_all().unwrap();
+        }
+        let partial = directory_size_info(&nm_dir);
+        assert!(partial.reclaimable_bytes > 0);
+        assert!(partial.reclaimable_bytes < partial.logical_allocated_bytes);
+        assert!(partial.shared_clone_bytes() > 0);
     }
 }
