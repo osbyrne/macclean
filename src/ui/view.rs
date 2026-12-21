@@ -11,7 +11,7 @@ use rune_kit::{
 use crate::core::config::abbreviate_home;
 use crate::core::models::{CleanMode, RepoGroup, SystemCleanupItem, format_bytes};
 use crate::ui::icons;
-use crate::ui::state::{AppState, ThresholdField, TriState};
+use crate::ui::state::{ActiveModal, AppState, ThresholdField, TriState};
 
 struct Palette {
     dark: bool,
@@ -100,24 +100,8 @@ fn tabular(size: f32, weight: f32) -> TextStyle {
 
 pub fn handle_key(s: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
-        if s.pending_exclude.is_some() {
-            s.pending_exclude = None;
-            return true;
-        }
-        if s.exclude_error.is_some() {
-            s.exclude_error = None;
-            return true;
-        }
-        if s.show_confirm_clean {
-            s.show_confirm_clean = false;
-            return true;
-        }
-        if s.show_log_sheet {
-            s.show_log_sheet = false;
-            return true;
-        }
-        if s.show_settings {
-            s.show_settings = false;
+        if s.active_modal.is_some() {
+            s.active_modal = None;
             return true;
         }
         if s.is_search_expanded {
@@ -128,25 +112,28 @@ pub fn handle_key(s: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
 
-    if event.mods.cmd {
-        match &event.key {
-            Key::Text(ch) if ch.eq_ignore_ascii_case("f") => {
-                s.is_search_expanded = true;
-                tx.focus("repo-search-input", true);
-                return true;
-            }
-            Key::Text(ch) if ch == "," => {
-                s.show_settings = !s.show_settings;
-                return true;
-            }
-            Key::Text(ch) if ch.eq_ignore_ascii_case("r") => {
-                if !s.is_scanning && !s.is_cleaning && !s.config.watched_folders.is_empty() {
-                    s.scan_now();
-                }
-                return true;
-            }
-            _ => {}
+    if event.is_command('f') {
+        if s.active_modal.is_none() {
+            s.is_search_expanded = true;
+            tx.focus("repo-search-input", true);
+            return true;
         }
+    } else if event.is_command(',') {
+        match s.active_modal {
+            Some(ActiveModal::Settings) => s.active_modal = None,
+            None => s.active_modal = Some(ActiveModal::Settings),
+            Some(_) => {}
+        }
+        return true;
+    } else if event.is_command('r') {
+        if s.active_modal.is_none()
+            && !s.is_scanning
+            && !s.is_cleaning
+            && !s.config.watched_folders.is_empty()
+        {
+            s.scan_now();
+        }
+        return true;
     }
     false
 }
@@ -277,7 +264,7 @@ fn toolbar(s: &AppState, p: &Palette, k: &Kit, insets: rune::ChromeInsets) -> El
         log_help,
         &icons::LOG_LIST,
         false,
-        |s: &mut AppState, _| s.show_log_sheet = true,
+        |s: &mut AppState, _| s.active_modal = Some(ActiveModal::ActivityLog),
     );
 
     let rescan_disabled = s.is_scanning || s.is_cleaning || s.config.watched_folders.is_empty();
@@ -312,7 +299,7 @@ fn toolbar(s: &AppState, p: &Palette, k: &Kit, insets: rune::ChromeInsets) -> El
         },
         &icons::SETTINGS,
         false,
-        |s: &mut AppState, _| s.show_settings = true,
+        |s: &mut AppState, _| s.active_modal = Some(ActiveModal::Settings),
     );
 
     let actions = row()
@@ -934,7 +921,7 @@ fn cleanup_footer(s: &AppState, p: &Palette, k: &Kit) -> El {
                 .leading_with(|ink| icon(&icons::TRASH, 14.0).color(ink))
                 .help(s.config.clean_mode.display_name())
                 .disabled(clean_disabled)
-                .on_press(|s: &mut AppState| s.show_confirm_clean = true)
+                .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::ConfirmClean))
                 .build(k)
                 .key("btn-clean-selected"),
         )
@@ -959,7 +946,7 @@ fn build_confirm_clean_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut
         .child(
             Button::new("Cancel")
                 .variant(ButtonVariant::Outline)
-                .on_press(|s: &mut AppState| s.show_confirm_clean = false)
+                .on_press(|s: &mut AppState| s.active_modal = None)
                 .build(k)
                 .key("confirm-clean-cancel"),
         )
@@ -972,7 +959,7 @@ fn build_confirm_clean_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut
         );
 
     Dialog::alert("confirm-clean-dialog", title)
-        .open(s.show_confirm_clean)
+        .open(matches!(s.active_modal, Some(ActiveModal::ConfirmClean)))
         .width(460.0)
         .fit()
         .body_padded(true)
@@ -988,16 +975,15 @@ fn build_confirm_clean_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut
             .wrap(),
         )
         .footer(footer)
-        .on_close(|s: &mut AppState| s.show_confirm_clean = false)
+        .on_close(|s: &mut AppState| s.active_modal = None)
         .build(k, overlays);
 }
 
 fn build_exclude_confirm_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
-    let path_str = s
-        .pending_exclude
-        .as_ref()
-        .map(|e| e.root_path.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let path_str = match &s.active_modal {
+        Some(ActiveModal::ExcludeConfirm(e)) => e.root_path.to_string_lossy().into_owned(),
+        _ => String::new(),
+    };
 
     let footer = row()
         .w_full()
@@ -1006,7 +992,7 @@ fn build_exclude_confirm_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &m
         .child(
             Button::new("Cancel")
                 .variant(ButtonVariant::Outline)
-                .on_press(|s: &mut AppState| s.pending_exclude = None)
+                .on_press(|s: &mut AppState| s.active_modal = None)
                 .build(k)
                 .key("exclude-cancel"),
         )
@@ -1019,7 +1005,10 @@ fn build_exclude_confirm_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &m
         );
 
     Dialog::alert("exclude-confirm-dialog", "Never clean this repo?")
-        .open(s.pending_exclude.is_some())
+        .open(matches!(
+            s.active_modal,
+            Some(ActiveModal::ExcludeConfirm(_))
+        ))
         .width(460.0)
         .fit()
         .body_padded(true)
@@ -1032,28 +1021,31 @@ fn build_exclude_confirm_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &m
             .wrap(),
         )
         .footer(footer)
-        .on_close(|s: &mut AppState| s.pending_exclude = None)
+        .on_close(|s: &mut AppState| s.active_modal = None)
         .build(k, overlays);
 }
 
 fn build_exclude_error_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
-    let msg = s.exclude_error.clone().unwrap_or_default();
+    let msg = match &s.active_modal {
+        Some(ActiveModal::ExcludeError(msg)) => msg.clone(),
+        _ => String::new(),
+    };
     let footer = row().w_full().justify_end().child(
         Button::new("OK")
             .variant(ButtonVariant::Contrast)
-            .on_press(|s: &mut AppState| s.exclude_error = None)
+            .on_press(|s: &mut AppState| s.active_modal = None)
             .build(k)
             .key("exclude-error-ok"),
     );
 
     Dialog::alert("exclude-error-dialog", "Couldn't add .noclean")
-        .open(s.exclude_error.is_some())
+        .open(matches!(s.active_modal, Some(ActiveModal::ExcludeError(_))))
         .width(400.0)
         .fit()
         .body_padded(true)
         .child(text(msg).font(sans(13.0, 400.0)).color(p.red).wrap())
         .footer(footer)
-        .on_close(|s: &mut AppState| s.exclude_error = None)
+        .on_close(|s: &mut AppState| s.active_modal = None)
         .build(k, overlays);
 }
 
@@ -1238,13 +1230,13 @@ fn build_settings_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<
     let footer = row().w_full().justify_end().child(
         Button::new("Done")
             .variant(ButtonVariant::Contrast)
-            .on_press(|s: &mut AppState| s.show_settings = false)
+            .on_press(|s: &mut AppState| s.active_modal = None)
             .build(k)
             .key("settings-done"),
     );
 
     Dialog::new("settings-dialog", "Settings")
-        .open(s.show_settings)
+        .open(matches!(s.active_modal, Some(ActiveModal::Settings)))
         .width(540.0)
         .height(560.0)
         .body_padded(true)
@@ -1258,7 +1250,7 @@ fn build_settings_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<
                 .child(cleanup_section),
         )
         .footer(footer)
-        .on_close(|s: &mut AppState| s.show_settings = false)
+        .on_close(|s: &mut AppState| s.active_modal = None)
         .build(k, overlays);
 }
 
@@ -1386,20 +1378,20 @@ fn build_activity_log_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut 
     let footer = row().w_full().justify_end().child(
         Button::new("Done")
             .variant(ButtonVariant::Contrast)
-            .on_press(|s: &mut AppState| s.show_log_sheet = false)
+            .on_press(|s: &mut AppState| s.active_modal = None)
             .build(k)
             .key("log-done"),
     );
 
     Dialog::new("activity-log-dialog", "Cleanup Activity Log")
-        .open(s.show_log_sheet)
+        .open(matches!(s.active_modal, Some(ActiveModal::ActivityLog)))
         .width(620.0)
         .height(420.0)
         .body_padded(true)
         .body_scrollable(true)
         .child(body)
         .footer(footer)
-        .on_close(|s: &mut AppState| s.show_log_sheet = false)
+        .on_close(|s: &mut AppState| s.active_modal = None)
         .build(k, overlays);
 }
 
@@ -1517,13 +1509,13 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.show_settings);
+        assert_eq!(rt.state.active_modal, Some(ActiveModal::Settings));
 
         let (dx, dy) = rt.find("settings-done").expect("settings done button");
         rt.pointer_down(dx, dy);
         rt.pointer_up(dx, dy);
         rt.frame(1.0 / 60.0);
-        assert!(!rt.state.show_settings);
+        assert_eq!(rt.state.active_modal, None);
 
         let (cx, cy) = rt
             .find("btn-clean-selected")
@@ -1531,6 +1523,6 @@ mod tests {
         rt.pointer_down(cx, cy);
         rt.pointer_up(cx, cy);
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.show_confirm_clean);
+        assert_eq!(rt.state.active_modal, Some(ActiveModal::ConfirmClean));
     }
 }

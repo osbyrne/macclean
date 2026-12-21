@@ -36,6 +36,15 @@ pub struct PendingExclude {
     pub root_path: PathBuf,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActiveModal {
+    ConfirmClean,
+    Settings,
+    ActivityLog,
+    ExcludeConfirm(PendingExclude),
+    ExcludeError(String),
+}
+
 pub struct AppState {
     pub config_store: ConfigStore,
     pub config: crate::core::config::AppConfig,
@@ -51,11 +60,7 @@ pub struct AppState {
     pub is_search_expanded: bool,
     pub search_edit: TextEdit,
 
-    pub show_confirm_clean: bool,
-    pub show_settings: bool,
-    pub show_log_sheet: bool,
-    pub pending_exclude: Option<PendingExclude>,
-    pub exclude_error: Option<String>,
+    pub active_modal: Option<ActiveModal>,
 
     pub collapsed_repo_ids: HashSet<String>,
     pub is_root_expanded: bool,
@@ -83,11 +88,7 @@ impl Default for AppState {
             status_message: "Ready to scan".into(),
             is_search_expanded: false,
             search_edit: TextEdit::new(""),
-            show_confirm_clean: false,
-            show_settings: false,
-            show_log_sheet: false,
-            pending_exclude: None,
-            exclude_error: None,
+            active_modal: None,
             collapsed_repo_ids: HashSet::new(),
             is_root_expanded: true,
             is_repos_section_expanded: true,
@@ -160,8 +161,8 @@ impl AppState {
     }
 
     pub fn selected_artifact_count(&self) -> usize {
-        self.repos
-            .iter()
+        self.filtered_repos()
+            .into_iter()
             .map(|r| r.artifacts.iter().filter(|a| a.is_selected).count())
             .sum()
     }
@@ -174,7 +175,11 @@ impl AppState {
     }
 
     pub fn selected_bytes(&self) -> u64 {
-        let repo_bytes: u64 = self.repos.iter().map(RepoGroup::selected_size_bytes).sum();
+        let repo_bytes: u64 = self
+            .filtered_repos()
+            .into_iter()
+            .map(RepoGroup::selected_size_bytes)
+            .sum();
         let sys_bytes: u64 = self
             .system_items
             .iter()
@@ -362,7 +367,15 @@ impl AppState {
     }
 
     pub fn select_all_stale(&mut self) {
+        let visible_ids: HashSet<String> = self
+            .filtered_repos()
+            .into_iter()
+            .map(|r| r.id.clone())
+            .collect();
         for repo in &mut self.repos {
+            if !visible_ids.contains(&repo.id) {
+                continue;
+            }
             let pinned = repo.is_pinned;
             for art in &mut repo.artifacts {
                 art.is_selected = !pinned && art.is_stale;
@@ -386,17 +399,16 @@ impl AppState {
             return;
         }
         if let Some(repo) = self.repos.iter().find(|r| r.id == repo_id) {
-            self.pending_exclude = Some(PendingExclude {
+            self.active_modal = Some(ActiveModal::ExcludeConfirm(PendingExclude {
                 repo_id: repo.id.clone(),
                 display_name: repo.display_name.clone(),
                 root_path: repo.root_path.clone(),
-            });
-            self.exclude_error = None;
+            }));
         }
     }
 
     pub fn confirm_exclude_repo(&mut self) {
-        let Some(pending) = self.pending_exclude.take() else {
+        let Some(ActiveModal::ExcludeConfirm(pending)) = self.active_modal.take() else {
             return;
         };
         match RepoScanner::new().exclude_repo(&pending.root_path) {
@@ -406,7 +418,7 @@ impl AppState {
                 self.status_message = format!("Excluded {} from cleanup", pending.display_name);
             }
             Err(err) => {
-                self.exclude_error = Some(err.to_string());
+                self.active_modal = Some(ActiveModal::ExcludeError(err.to_string()));
             }
         }
     }
@@ -454,7 +466,28 @@ impl AppState {
         let next = (*target as i32 + delta).clamp(1, 365) as u32;
         if next != *target {
             *target = next;
+            self.recompute_staleness();
             self.save_config();
+        }
+    }
+
+    pub fn recompute_staleness(&mut self) {
+        let now = self.now();
+        for repo in &mut self.repos {
+            let age_days = repo.days_since_activity(now);
+            for art in &mut repo.artifacts {
+                art.is_stale = age_days >= self.config.thresholds.max_age_days(art.kind);
+            }
+        }
+        let nix_days = self.config.thresholds.nix_gc_days;
+        for item in &mut self.system_items {
+            if item.id == SystemCleanupKind::NixGc {
+                if item.is_available {
+                    item.subtitle = format!("Delete generations older than {nix_days} days");
+                }
+                item.command_description =
+                    format!("nix-collect-garbage --delete-older-than {nix_days}d");
+            }
         }
     }
 
@@ -530,13 +563,13 @@ impl AppState {
         if self.is_cleaning || !self.has_selection() {
             return;
         }
-        self.show_confirm_clean = false;
+        self.active_modal = None;
         self.is_cleaning = true;
         self.status_message = "Cleaning selected items...".into();
 
         let artifacts_to_delete: Vec<ArtifactItem> = self
-            .repos
-            .iter()
+            .filtered_repos()
+            .into_iter()
             .flat_map(|r| r.artifacts.iter().filter(|a| a.is_selected).cloned())
             .collect();
         let system_to_run: Vec<SystemCleanupItem> = self
@@ -746,5 +779,107 @@ impl AppState {
         ];
 
         self.status_message = "Found 6 artifact folders across 4 repos".into();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn filtered_selection_is_wysiwyg_and_never_deletes_hidden_repos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_path(tmp.path().join("config.json"));
+        let mut state = AppState::with_config_store(store);
+        state.config.clean_mode = CleanMode::DeletePermanently;
+        state.config.show_stale_only = false;
+
+        let visible_art = tmp.path().join("acme/node_modules");
+        let hidden_art = tmp.path().join("other/node_modules");
+        fs::create_dir_all(&visible_art).unwrap();
+        fs::create_dir_all(&hidden_art).unwrap();
+        fs::write(visible_art.join("a.js"), b"hello").unwrap();
+        fs::write(hidden_art.join("b.js"), b"world").unwrap();
+
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(20 * 86_400);
+        state.now_override = Some(now);
+        state.repos = vec![
+            RepoGroup::new(
+                tmp.path().join("acme"),
+                "acme".into(),
+                tmp.path().to_string_lossy().into_owned(),
+                old,
+                vec![ArtifactItem::new(
+                    visible_art.clone(),
+                    "node_modules".into(),
+                    ArtifactKind::Javascript,
+                    1_000,
+                    true,
+                    true,
+                )],
+                false,
+            ),
+            RepoGroup::new(
+                tmp.path().join("other"),
+                "other".into(),
+                tmp.path().to_string_lossy().into_owned(),
+                old,
+                vec![ArtifactItem::new(
+                    hidden_art.clone(),
+                    "node_modules".into(),
+                    ArtifactKind::Javascript,
+                    5_000,
+                    true,
+                    true,
+                )],
+                false,
+            ),
+        ];
+
+        assert_eq!(state.selected_artifact_count(), 2);
+        assert_eq!(state.selected_bytes(), 6_000);
+
+        state.search_edit = TextEdit::new("acme");
+        assert_eq!(state.selected_artifact_count(), 1);
+        assert_eq!(state.selected_bytes(), 1_000);
+
+        state.clean_selected();
+        assert!(!visible_art.exists(), "visible artifact should be cleaned");
+        assert!(
+            hidden_art.exists(),
+            "hidden artifact must NOT be deleted when filtered out"
+        );
+    }
+
+    #[test]
+    fn adjust_threshold_recomputes_staleness_and_nix_command_immediately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_path(tmp.path().join("config.json"));
+        let mut state = AppState::with_config_store(store);
+        state.apply_demo_scene();
+
+        // acme-dashboard is 24d old (JS threshold default 7d -> stale).
+        assert!(state.repos[0].artifacts[0].is_stale);
+
+        // Increase JS threshold by +20d -> 27d, so 24d repo is no longer stale.
+        state.adjust_threshold(ThresholdField::Js, 20);
+        assert_eq!(state.config.thresholds.js_days, 27);
+        assert!(!state.repos[0].artifacts[0].is_stale);
+
+        // Adjust Nix GC threshold from 14d -> 21d.
+        state.adjust_threshold(ThresholdField::NixGc, 7);
+        let nix = state
+            .system_items
+            .iter()
+            .find(|i| i.id == SystemCleanupKind::NixGc)
+            .unwrap();
+        assert_eq!(
+            nix.command_description,
+            "nix-collect-garbage --delete-older-than 21d"
+        );
+        assert!(nix.subtitle.contains("21 days"));
     }
 }

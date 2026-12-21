@@ -122,6 +122,13 @@ impl ConfigStore {
 
 #[cfg(target_os = "macos")]
 fn load_legacy_macos_defaults() -> Option<AppConfig> {
+    let plist = home_dir()?
+        .join("Library")
+        .join("Preferences")
+        .join("com.osbyrne.macclean.plist");
+    if !plist.exists() {
+        return None;
+    }
     let output = std::process::Command::new("defaults")
         .args([
             "read",

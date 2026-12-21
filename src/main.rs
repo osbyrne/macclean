@@ -2,7 +2,7 @@
 
 use rune::{App, AppSpec, ColorScheme, MacWindowOptions};
 
-use macclean::ui::state::AppState;
+use macclean::ui::state::{ActiveModal, AppState};
 use macclean::ui::view::{handle_key, view};
 
 fn scene_demo(s: &mut AppState) {
@@ -11,17 +11,17 @@ fn scene_demo(s: &mut AppState) {
 
 fn scene_settings(s: &mut AppState) {
     s.apply_demo_scene();
-    s.show_settings = true;
+    s.active_modal = Some(ActiveModal::Settings);
 }
 
 fn scene_confirm(s: &mut AppState) {
     s.apply_demo_scene();
-    s.show_confirm_clean = true;
+    s.active_modal = Some(ActiveModal::ConfirmClean);
 }
 
 fn scene_log(s: &mut AppState) {
     s.apply_demo_scene();
-    s.show_log_sheet = true;
+    s.active_modal = Some(ActiveModal::ActivityLog);
 }
 
 fn main() {
