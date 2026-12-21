@@ -25,6 +25,10 @@ fn scene_log(s: &mut AppState) {
 }
 
 fn main() {
+    if let Some(code) = macclean::core::cli::try_run_cli() {
+        std::process::exit(code);
+    }
+
     rune::set_app_id("com.osbyrne.MacClean");
 
     let spec = AppSpec::<AppState> {

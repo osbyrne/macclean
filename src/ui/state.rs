@@ -6,6 +6,7 @@ use rune::{AppHandle, FileDialogOptions, FileDialogRequest, TextEdit, Tx};
 
 use crate::core::cleaner::SystemCleaner;
 use crate::core::config::ConfigStore;
+use crate::core::history::HistoryStore;
 use crate::core::models::{
     ArtifactItem, ArtifactKind, CleanMode, CleanupLogEntry, RepoGroup, SystemCleanupItem,
     SystemCleanupKind, format_bytes,
@@ -47,6 +48,7 @@ pub enum ActiveModal {
 
 pub struct AppState {
     pub config_store: ConfigStore,
+    pub history_store: HistoryStore,
     pub config: crate::core::config::AppConfig,
     pub repos: Vec<RepoGroup>,
     pub system_items: Vec<SystemCleanupItem>,
@@ -75,13 +77,16 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         let config_store = ConfigStore::new();
+        let history_store = HistoryStore::new();
         let config = config_store.load();
+        let log_entries = history_store.load();
         Self {
             config_store,
+            history_store,
             config,
             repos: Vec::new(),
             system_items: Vec::new(),
-            log_entries: Vec::new(),
+            log_entries,
             is_scanning: false,
             is_cleaning: false,
             has_initial_scan: false,
@@ -102,12 +107,51 @@ impl Default for AppState {
 
 impl AppState {
     pub fn with_config_store(config_store: ConfigStore) -> Self {
+        let history_path = config_store
+            .path()
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("history.json");
+        let history_store = HistoryStore::with_path(history_path);
         let config = config_store.load();
+        let log_entries = history_store.load();
         Self {
             config_store,
+            history_store,
             config,
-            ..Self::default()
+            repos: Vec::new(),
+            system_items: Vec::new(),
+            log_entries,
+            is_scanning: false,
+            is_cleaning: false,
+            has_initial_scan: false,
+            status_message: "Ready to scan".into(),
+            is_search_expanded: false,
+            search_edit: TextEdit::new(""),
+            active_modal: None,
+            collapsed_repo_ids: HashSet::new(),
+            is_root_expanded: true,
+            is_repos_section_expanded: true,
+            is_system_section_expanded: true,
+            app_handle: None,
+            scan_generation: 0,
+            now_override: None,
         }
+    }
+
+    pub fn clear_log(&mut self) {
+        self.log_entries.clear();
+        if self.now_override.is_none() {
+            let _ = self.history_store.clear();
+        }
+    }
+
+    pub fn lifetime_cleaned_bytes(&self) -> u64 {
+        self.log_entries
+            .iter()
+            .filter(|e| e.succeeded)
+            .filter_map(|e| e.freed_bytes)
+            .sum()
     }
 
     pub fn now(&self) -> SystemTime {
@@ -620,7 +664,11 @@ impl AppState {
 
         let mut updated = new_entries;
         updated.append(&mut self.log_entries);
+        updated.truncate(crate::core::history::MAX_HISTORY_ENTRIES);
         self.log_entries = updated;
+        if self.now_override.is_none() {
+            let _ = self.history_store.save(&self.log_entries);
+        }
         self.is_cleaning = false;
 
         if failures == 0 {
