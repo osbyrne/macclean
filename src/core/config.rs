@@ -29,16 +29,39 @@ impl Default for AppConfig {
     }
 }
 
+const COMMON_CODE_DIRS: &[&str] = &[
+    "code",
+    "Developer",
+    "Projects",
+    "dev",
+    "src",
+    "workspace",
+    "repos",
+];
+
 impl AppConfig {
     pub fn default_watched_folders() -> Vec<String> {
-        if let Some(home) = home_dir() {
-            let default_code = home.join("code");
-            if default_code.is_dir() {
-                return vec![default_code.to_string_lossy().into_owned()];
+        suggested_watched_folders()
+    }
+}
+
+pub fn suggested_watched_folders() -> Vec<String> {
+    let Some(home) = home_dir() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    for name in COMMON_CODE_DIRS {
+        let candidate = home.join(name);
+        if candidate.is_dir() {
+            let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
+            let path_str = canonical.to_string_lossy().into_owned();
+            if seen.insert(path_str.clone()) {
+                found.push(path_str);
             }
         }
-        Vec::new()
     }
+    found
 }
 
 pub fn home_dir() -> Option<PathBuf> {

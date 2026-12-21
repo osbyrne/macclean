@@ -1,7 +1,8 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::models::{ArtifactItem, ArtifactKind, RepoGroup, ScanThresholds, days_between};
@@ -16,6 +17,9 @@ const SKIPPED_TRAVERSAL_NAMES: &[&str] = &[
     ".next",
     ".turbo",
     ".nuxt",
+    ".svelte-kit",
+    ".vite",
+    ".parcel-cache",
     ".venv",
     "venv",
     "__pycache__",
@@ -27,7 +31,15 @@ const SKIPPED_TRAVERSAL_NAMES: &[&str] = &[
     "out",
 ];
 
-const JS_ARTIFACT_NAMES: &[&str] = &["node_modules", ".next", ".turbo"];
+const JS_ARTIFACT_NAMES: &[&str] = &[
+    "node_modules",
+    ".next",
+    ".turbo",
+    ".nuxt",
+    ".svelte-kit",
+    ".vite",
+    ".parcel-cache",
+];
 const ANDROID_ARTIFACT_NAMES: &[&str] = &[".gradle", "build", ".cxx"];
 const PYTHON_ARTIFACT_NAMES: &[&str] = &[".venv", "venv", "__pycache__"];
 
@@ -38,6 +50,7 @@ const REPO_MARKERS: &[&str] = &[
     "Package.swift",
     "pyproject.toml",
     "requirements.txt",
+    "setup.py",
     "settings.gradle",
     "settings.gradle.kts",
     "build.gradle",
@@ -59,10 +72,28 @@ impl RepoScanner {
         pinned_repo_paths: &BTreeSet<String>,
         now: SystemTime,
     ) -> Vec<RepoGroup> {
+        self.scan_with_progress(roots, thresholds, pinned_repo_paths, now, None, |_, _| {})
+    }
+
+    pub fn scan_with_progress<F>(
+        &self,
+        roots: &[PathBuf],
+        thresholds: &ScanThresholds,
+        pinned_repo_paths: &BTreeSet<String>,
+        now: SystemTime,
+        cancelled: Option<&AtomicBool>,
+        on_progress: F,
+    ) -> Vec<RepoGroup>
+    where
+        F: Fn(usize, usize) + Sync,
+    {
         let mut discovered_repos = Vec::new();
         let mut seen_paths = HashSet::new();
 
         for root in roots {
+            if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Vec::new();
+            }
             let normalized = normalize_path(root);
             find_repos(&normalized, 4, 0, &mut discovered_repos, &mut seen_paths);
         }
@@ -71,34 +102,54 @@ impl RepoScanner {
             .into_iter()
             .filter(|repo| !has_no_clean_marker(repo))
             .collect();
+        let total_repos = candidate_repos.len();
+        on_progress(0, total_repos);
 
-        // Inspect repositories in parallel across available cores for fast disk traversal.
-        let mut groups: Vec<RepoGroup> = if candidate_repos.len() <= 2 {
-            candidate_repos
-                .iter()
-                .filter_map(|repo| {
-                    let is_pinned = pinned_repo_paths.contains(repo.to_string_lossy().as_ref());
-                    inspect_repo(repo, thresholds, is_pinned, now)
-                })
-                .collect()
+        // Work-stealing across available cores so one giant monorepo does not stall other workers.
+        let mut groups: Vec<RepoGroup> = if total_repos <= 2 {
+            let mut local = Vec::new();
+            for (idx, repo) in candidate_repos.iter().enumerate() {
+                if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    break;
+                }
+                let is_pinned = pinned_repo_paths.contains(repo.to_string_lossy().as_ref());
+                if let Some(group) = inspect_repo(repo, thresholds, is_pinned, now) {
+                    local.push(group);
+                }
+                on_progress(idx + 1, total_repos);
+            }
+            local
         } else {
             let workers = std::thread::available_parallelism()
                 .map(|n| n.get().min(8))
                 .unwrap_or(4)
-                .min(candidate_repos.len());
-            let chunk_size = candidate_repos.len().div_ceil(workers);
+                .min(total_repos);
+            let next_idx = AtomicUsize::new(0);
+            let completed = AtomicUsize::new(0);
+            let candidate_slice = candidate_repos.as_slice();
+            let on_progress_ref = &on_progress;
 
             std::thread::scope(|scope| {
-                let mut handles = Vec::new();
-                for chunk in candidate_repos.chunks(chunk_size) {
-                    handles.push(scope.spawn(move || {
+                let mut handles = Vec::with_capacity(workers);
+                for _ in 0..workers {
+                    handles.push(scope.spawn(|| {
                         let mut local = Vec::new();
-                        for repo in chunk {
+                        loop {
+                            if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                                break;
+                            }
+                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                            if idx >= candidate_slice.len() {
+                                break;
+                            }
+                            let repo = &candidate_slice[idx];
                             let is_pinned =
                                 pinned_repo_paths.contains(repo.to_string_lossy().as_ref());
                             if let Some(group) = inspect_repo(repo, thresholds, is_pinned, now) {
                                 local.push(group);
                             }
+                            let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                            on_progress_ref(done, total_repos);
                         }
                         local
                     }));
@@ -258,7 +309,7 @@ fn inspect_repo(
 fn find_artifacts(repo_path: &Path) -> Vec<(PathBuf, ArtifactKind)> {
     let mut results = Vec::new();
     let mut seen = HashSet::new();
-    scan_artifacts_recursively(repo_path, 0, 4, &mut results, &mut seen);
+    scan_artifacts_recursively(repo_path, 0, 6, false, &mut results, &mut seen);
     results
 }
 
@@ -266,6 +317,7 @@ fn scan_artifacts_recursively(
     dir: &Path,
     depth: usize,
     max_depth: usize,
+    parent_is_python: bool,
     results: &mut Vec<(PathBuf, ArtifactKind)>,
     seen: &mut HashSet<PathBuf>,
 ) {
@@ -276,9 +328,12 @@ fn scan_artifacts_recursively(
     let has_package_json = dir.join("package.json").exists();
     let has_cargo_toml = dir.join("Cargo.toml").exists();
     let has_package_swift = dir.join("Package.swift").exists();
-    let has_python = dir.join("pyproject.toml").exists()
+    let is_python_project = parent_is_python
+        || dir.join("pyproject.toml").exists()
         || dir.join("requirements.txt").exists()
-        || dir.join("setup.py").exists();
+        || dir.join("setup.py").exists()
+        || dir.join("setup.cfg").exists()
+        || dir.join("Pipfile").exists();
     let has_gradle = dir.join("build.gradle").exists()
         || dir.join("build.gradle.kts").exists()
         || dir.join("settings.gradle").exists()
@@ -332,7 +387,7 @@ fn scan_artifacts_recursively(
             continue;
         }
 
-        if has_python && PYTHON_ARTIFACT_NAMES.contains(&name.as_ref()) {
+        if is_python_project && PYTHON_ARTIFACT_NAMES.contains(&name.as_ref()) {
             if seen.insert(child.clone()) {
                 results.push((child, ArtifactKind::Python));
             }
@@ -343,9 +398,35 @@ fn scan_artifacts_recursively(
             continue;
         }
 
-        // Recurse into monorepo packages / Android submodules (e.g. app/, packages/web/)
-        scan_artifacts_recursively(&child, depth + 1, max_depth, results, seen);
+        // Recurse into monorepo packages / Android submodules / Python packages.
+        scan_artifacts_recursively(
+            &child,
+            depth + 1,
+            max_depth,
+            is_python_project,
+            results,
+            seen,
+        );
     }
+}
+
+fn resolve_git_dir(repo_path: &Path) -> Option<PathBuf> {
+    let dot_git = repo_path.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    if dot_git.is_file()
+        && let Ok(content) = fs::read_to_string(&dot_git)
+        && let Some(rest) = content.trim().strip_prefix("gitdir:")
+    {
+        let raw = PathBuf::from(rest.trim());
+        return Some(if raw.is_absolute() {
+            raw
+        } else {
+            repo_path.join(raw)
+        });
+    }
+    None
 }
 
 fn compute_last_activity(repo_path: &Path, now: SystemTime) -> SystemTime {
@@ -353,19 +434,34 @@ fn compute_last_activity(repo_path: &Path, now: SystemTime) -> SystemTime {
         .and_then(|m| m.modified())
         .unwrap_or(UNIX_EPOCH);
 
-    for git_file in [".git/index", ".git/HEAD"] {
-        if let Ok(modified) = fs::metadata(repo_path.join(git_file)).and_then(|m| m.modified())
-            && modified > newest
+    if let Some(git_dir) = resolve_git_dir(repo_path) {
+        for git_file in ["index", "logs/HEAD", "HEAD", "FETCH_HEAD"] {
+            if let Ok(modified) = fs::metadata(git_dir.join(git_file)).and_then(|m| m.modified())
+                && modified > newest
+            {
+                newest = modified;
+            }
+        }
+        // Check the active branch ref pointed to by HEAD (updated on every commit).
+        if let Ok(head) = fs::read_to_string(git_dir.join("HEAD"))
+            && let Some(ref_path) = head.trim().strip_prefix("ref:")
         {
-            newest = modified;
+            let target = git_dir.join(ref_path.trim());
+            if let Ok(modified) = fs::metadata(target).and_then(|m| m.modified())
+                && modified > newest
+            {
+                newest = modified;
+            }
         }
     }
 
+    // Breadth-first walk ensures top-level and shallow source trees (e.g. src/) are always
+    // inspected before deep fixture/asset directories can exhaust the entry budget.
     let mut inspected = 0usize;
-    let max_inspected = 4_000usize;
-    let mut stack = vec![repo_path.to_path_buf()];
+    let max_inspected = 8_000usize;
+    let mut queue = VecDeque::from([repo_path.to_path_buf()]);
 
-    while let Some(dir) = stack.pop() {
+    while let Some(dir) = queue.pop_front() {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
@@ -397,7 +493,7 @@ fn compute_last_activity(repo_path: &Path, now: SystemTime) -> SystemTime {
             }
 
             if ft.is_dir() {
-                stack.push(entry.path());
+                queue.push_back(entry.path());
             }
         }
     }
@@ -408,6 +504,8 @@ fn compute_last_activity(repo_path: &Path, now: SystemTime) -> SystemTime {
 pub fn directory_size(root: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![root.to_path_buf()];
+    #[cfg(unix)]
+    let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
 
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -425,6 +523,13 @@ pub fn directory_size(root: &Path) -> u64 {
             } else if ft.is_file()
                 && let Ok(meta) = entry.metadata()
             {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if meta.nlink() > 1 && !seen_inodes.insert((meta.dev(), meta.ino())) {
+                        continue;
+                    }
+                }
                 total = total.saturating_add(allocated_size(&meta));
             }
         }
@@ -620,5 +725,113 @@ mod tests {
         assert_eq!(android.artifacts[0].relative_path, "app/build");
         assert!(android.artifacts[0].is_stale);
         assert!(android.artifacts[0].is_selected);
+    }
+
+    #[test]
+    fn detects_nested_pycache_and_modern_js_caches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(20 * 86_400);
+
+        let py_repo = root.join("py-service");
+        fs::create_dir_all(py_repo.join("src/pkg/sub/__pycache__")).unwrap();
+        fs::write(py_repo.join("pyproject.toml"), "[project]\nname = \"svc\"").unwrap();
+        fs::write(
+            py_repo.join("src/pkg/sub/__pycache__/mod.cpython-312.pyc"),
+            vec![1u8; 4096],
+        )
+        .unwrap();
+        set_tree_mtime(&py_repo, old);
+
+        let js_repo = root.join("svelte-site");
+        fs::create_dir_all(js_repo.join(".svelte-kit")).unwrap();
+        fs::create_dir_all(js_repo.join(".vite")).unwrap();
+        fs::write(js_repo.join("package.json"), "{}").unwrap();
+        fs::write(js_repo.join(".svelte-kit/output.js"), vec![1u8; 2048]).unwrap();
+        fs::write(js_repo.join(".vite/deps.js"), vec![1u8; 2048]).unwrap();
+        set_tree_mtime(&js_repo, old);
+
+        let scanner = RepoScanner::new();
+        let results = scanner.scan(
+            &[root.to_path_buf()],
+            &ScanThresholds::default(),
+            &BTreeSet::new(),
+            now,
+        );
+
+        let py = results
+            .iter()
+            .find(|r| r.display_name == "py-service")
+            .expect("python repo found");
+        assert_eq!(py.artifacts.len(), 1);
+        assert_eq!(py.artifacts[0].kind, ArtifactKind::Python);
+        assert_eq!(py.artifacts[0].relative_path, "src/pkg/sub/__pycache__");
+
+        let js = results
+            .iter()
+            .find(|r| r.display_name == "svelte-site")
+            .expect("svelte repo found");
+        let rels: HashSet<&str> = js
+            .artifacts
+            .iter()
+            .map(|a| a.relative_path.as_str())
+            .collect();
+        assert!(rels.contains(".svelte-kit"));
+        assert!(rels.contains(".vite"));
+    }
+
+    #[test]
+    fn git_branch_ref_updates_last_activity_even_when_head_is_old() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("active-git");
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(30 * 86_400);
+        let fresh = now - Duration::from_secs(3600);
+
+        fs::create_dir_all(repo.join(".git/refs/heads")).unwrap();
+        fs::create_dir_all(repo.join("node_modules")).unwrap();
+        fs::write(repo.join("package.json"), "{}").unwrap();
+        fs::write(repo.join("node_modules/a.js"), vec![1u8; 4096]).unwrap();
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(repo.join(".git/refs/heads/main"), "deadbeef\n").unwrap();
+        set_tree_mtime(&repo, old);
+
+        // Simulate a recent commit updating refs/heads/main while HEAD itself stays untouched.
+        fs::File::options()
+            .write(true)
+            .open(repo.join(".git/refs/heads/main"))
+            .unwrap()
+            .set_modified(fresh)
+            .unwrap();
+
+        let scanner = RepoScanner::new();
+        let results = scanner.scan(
+            &[tmp.path().to_path_buf()],
+            &ScanThresholds::default(),
+            &BTreeSet::new(),
+            now,
+        );
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].days_since_activity(now), 0);
+        assert!(!results[0].artifacts[0].is_stale);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_size_deduplicates_hardlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a.bin");
+        let b = tmp.path().join("b.bin");
+        let payload = vec![42u8; 65_536];
+        fs::write(&a, &payload).unwrap();
+        let single_size = directory_size(tmp.path());
+
+        fs::hard_link(&a, &b).unwrap();
+        let linked_size = directory_size(tmp.path());
+        assert_eq!(
+            linked_size, single_size,
+            "hardlinked duplicate should not double-count allocated blocks"
+        );
     }
 }

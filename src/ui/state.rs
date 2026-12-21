@@ -527,8 +527,12 @@ impl AppState {
             let _ = rune::task::spawn("macclean scan", move || {
                 let scanner = RepoScanner::new();
                 let cleaner = SystemCleaner::new();
-                let found_repos = scanner.scan(&roots, &thresholds, &pinned, now);
-                let found_system = cleaner.detect_items(thresholds.nix_gc_days);
+                let (found_repos, found_system) = std::thread::scope(|scope| {
+                    let sys_handle = scope.spawn(|| cleaner.detect_items(thresholds.nix_gc_days));
+                    let repos = scanner.scan(&roots, &thresholds, &pinned, now);
+                    let system = sys_handle.join().unwrap_or_default();
+                    (repos, system)
+                });
 
                 handle.update(move |s, _| {
                     if s.scan_generation != scan_gen {
