@@ -10,10 +10,11 @@ use crate::core::cleaner::{SystemCleaner, disk_space_for_path};
 use crate::core::config::{ConfigStore, home_dir};
 use crate::core::history::HistoryStore;
 use crate::core::models::{
-    ArtifactItem, ArtifactKind, CleanMode, CleanupLogEntry, DiskSpace, RepoGroup,
-    SystemCleanupItem, SystemCleanupKind, format_bytes,
+    ArtifactItem, ArtifactKind, CleanMode, CleanupLogEntry, DiskSpace, NotificationSchedule,
+    RepoGroup, SystemCleanupItem, SystemCleanupKind, format_bytes,
 };
 use crate::core::scanner::RepoScanner;
+use crate::core::scheduler::{send_notification, sync_scheduler, validate_cron};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriState {
@@ -91,6 +92,10 @@ pub struct AppState {
     pub is_search_expanded: bool,
     pub search_edit: TextEdit,
 
+    pub cron_edit: TextEdit,
+    pub low_disk_banner_dismissed: bool,
+    pub notification_feedback: Option<(String, bool)>,
+
     pub active_modal: Option<ActiveModal>,
 
     pub repo_sort: RepoSort,
@@ -112,6 +117,7 @@ impl Default for AppState {
         let history_store = HistoryStore::new();
         let config = config_store.load();
         let log_entries = history_store.load();
+        let cron_edit = TextEdit::new(&config.notifications.custom_cron);
         Self {
             config_store,
             history_store,
@@ -127,6 +133,9 @@ impl Default for AppState {
             disk_space: None,
             is_search_expanded: false,
             search_edit: TextEdit::new(""),
+            cron_edit,
+            low_disk_banner_dismissed: false,
+            notification_feedback: None,
             active_modal: None,
             repo_sort: RepoSort::default(),
             focused_repo_id: None,
@@ -152,6 +161,7 @@ impl AppState {
         let history_store = HistoryStore::with_path(history_path);
         let config = config_store.load();
         let log_entries = history_store.load();
+        let cron_edit = TextEdit::new(&config.notifications.custom_cron);
         Self {
             config_store,
             history_store,
@@ -167,6 +177,9 @@ impl AppState {
             disk_space: None,
             is_search_expanded: false,
             search_edit: TextEdit::new(""),
+            cron_edit,
+            low_disk_banner_dismissed: false,
+            notification_feedback: None,
             active_modal: None,
             repo_sort: RepoSort::default(),
             focused_repo_id: None,
@@ -727,6 +740,148 @@ impl AppState {
     pub fn toggle_show_stale_only(&mut self) {
         self.config.show_stale_only = !self.config.show_stale_only;
         self.save_config();
+    }
+
+    pub fn is_disk_space_low(&self) -> bool {
+        let notif = &self.config.notifications;
+        if !notif.enabled || notif.low_disk_threshold_gb == 0 {
+            return false;
+        }
+        self.disk_space
+            .map(|ds| ds.available_bytes < notif.low_disk_threshold_bytes())
+            .unwrap_or(false)
+    }
+
+    pub fn total_reclaimable_stale_bytes(&self) -> u64 {
+        let repo_bytes: u64 = self
+            .repos
+            .iter()
+            .filter(|r| !r.is_pinned)
+            .flat_map(|r| r.artifacts.iter())
+            .filter(|a| a.is_stale)
+            .map(|a| a.size_bytes)
+            .sum();
+        let sys_bytes: u64 = self
+            .system_items
+            .iter()
+            .filter(|i| i.is_available && !i.id.is_cli_task())
+            .filter_map(|i| i.estimated_size_bytes)
+            .sum();
+        repo_bytes + sys_bytes
+    }
+
+    pub fn toggle_notifications_enabled(&mut self) {
+        self.sync_custom_cron();
+        let next = !self.config.notifications.enabled;
+        self.config.notifications.enabled = next;
+        self.low_disk_banner_dismissed = false;
+        self.notification_feedback = None;
+        self.save_config();
+
+        if self.now_override.is_none() {
+            if let Err(err) = sync_scheduler(next) {
+                self.notification_feedback = Some((format!("Scheduler error: {err}"), true));
+            } else {
+                self.notification_feedback = Some((
+                    if next {
+                        "Background checks enabled".into()
+                    } else {
+                        "Background checks paused".into()
+                    },
+                    false,
+                ));
+            }
+        }
+    }
+
+    pub fn set_low_disk_threshold_gb(&mut self, gb: u32) {
+        let clamped = gb.clamp(5, 500);
+        if self.config.notifications.low_disk_threshold_gb != clamped {
+            self.config.notifications.low_disk_threshold_gb = clamped;
+            self.low_disk_banner_dismissed = false;
+            self.save_config();
+        }
+    }
+
+    pub fn adjust_low_disk_threshold_gb(&mut self, delta: i32) {
+        let current = self.config.notifications.low_disk_threshold_gb as i32;
+        let next = (current + delta).clamp(5, 500) as u32;
+        self.set_low_disk_threshold_gb(next);
+    }
+
+    pub fn set_notification_schedule(&mut self, schedule: NotificationSchedule) {
+        if self.config.notifications.schedule != schedule {
+            self.config.notifications.schedule = schedule;
+            self.save_config();
+        }
+    }
+
+    pub fn set_min_reclaimable_gb(&mut self, gb: u32) {
+        if self.config.notifications.min_reclaimable_gb != gb {
+            self.config.notifications.min_reclaimable_gb = gb;
+            self.save_config();
+        }
+    }
+
+    pub fn sync_custom_cron(&mut self) {
+        let trimmed = self.cron_edit.text.trim().to_string();
+        if !trimmed.is_empty() && trimmed != self.config.notifications.custom_cron {
+            self.config.notifications.custom_cron = trimmed;
+            self.save_config();
+        }
+    }
+
+    pub fn close_settings(&mut self) {
+        self.sync_custom_cron();
+        self.notification_feedback = None;
+        self.active_modal = None;
+    }
+
+    pub fn is_custom_cron_valid(&self) -> bool {
+        validate_cron(&self.cron_edit.text).is_ok()
+    }
+
+    pub fn send_test_notification(&mut self) {
+        self.sync_custom_cron();
+        let reclaimable = self.total_reclaimable_stale_bytes();
+        let free = self
+            .disk_space
+            .map(|ds| format!("{} free", format_bytes(ds.available_bytes)))
+            .unwrap_or_else(|| "disk space monitored".into());
+        let body = format!(
+            "Proactive alerts are working ({free}, {} reclaimable).",
+            format_bytes(reclaimable)
+        );
+
+        if self.now_override.is_some() {
+            self.notification_feedback = Some(("Test notification sent".into(), false));
+            return;
+        }
+
+        if let Some(handle) = self.app_handle.clone() {
+            let _ = rune::task::spawn("macclean test notify", move || {
+                let res = send_notification("MacClean", &body);
+                handle.update(move |s, _| match res {
+                    Ok(()) => {
+                        s.notification_feedback = Some(("Test notification sent".into(), false));
+                    }
+                    Err(err) => {
+                        s.notification_feedback =
+                            Some((format!("Notification failed: {err}"), true));
+                    }
+                });
+            });
+        } else {
+            match send_notification("MacClean", &body) {
+                Ok(()) => {
+                    self.notification_feedback = Some(("Test notification sent".into(), false));
+                }
+                Err(err) => {
+                    self.notification_feedback =
+                        Some((format!("Notification failed: {err}"), true));
+                }
+            }
+        }
     }
 
     pub fn scan_now(&mut self) {

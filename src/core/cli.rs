@@ -8,6 +8,7 @@ use super::config::{ConfigStore, abbreviate_home, home_dir};
 use super::history::HistoryStore;
 use super::models::{CleanMode, DiskSpace, RepoGroup, SystemCleanupItem, format_bytes};
 use super::scanner::RepoScanner;
+use super::scheduler::{CheckOutcome, NotifyStateStore, run_background_check};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CliCommand {
@@ -25,6 +26,10 @@ pub enum CliCommand {
         dry_run: bool,
         yes: bool,
         roots: Vec<PathBuf>,
+    },
+    Check {
+        force: bool,
+        dry_run: bool,
     },
 }
 
@@ -106,6 +111,21 @@ where
                 roots,
             }))
         }
+        "check" => {
+            let mut force = false;
+            let mut dry_run = false;
+            let mut i = 2;
+            while i < items.len() {
+                match items[i].as_str() {
+                    "--force" | "-f" => force = true,
+                    "--dry-run" | "-n" => dry_run = true,
+                    "-h" | "--help" => return Ok(Some(CliCommand::Help)),
+                    other => return Err(format!("Unknown flag for check: {other}")),
+                }
+                i += 1;
+            }
+            Ok(Some(CliCommand::Check { force, dry_run }))
+        }
         _ => Ok(None),
     }
 }
@@ -154,6 +174,45 @@ fn execute_cli(cmd: CliCommand, config_store: &ConfigStore, history_store: &Hist
             yes,
             roots,
         ),
+        CliCommand::Check { force, dry_run } => run_check(config_store, force, dry_run),
+    }
+}
+
+fn run_check(config_store: &ConfigStore, force: bool, dry_run: bool) -> i32 {
+    let state_store = NotifyStateStore::for_config_store(config_store);
+    match run_background_check(config_store, &state_store, force, dry_run) {
+        CheckOutcome::Disabled => {
+            println!("Proactive background checks are disabled (pass --force to run anyway).");
+            0
+        }
+        CheckOutcome::NoNotification {
+            available_bytes,
+            reclaimable_bytes,
+        } => {
+            let free = available_bytes
+                .map(format_bytes)
+                .unwrap_or_else(|| "unknown".into());
+            println!(
+                "Check complete: no notification needed ({free} free, {} reclaimable).",
+                format_bytes(reclaimable_bytes)
+            );
+            0
+        }
+        CheckOutcome::Notified(payload) => {
+            if dry_run {
+                println!(
+                    "[dry-run] Would notify: {} - {}",
+                    payload.title, payload.body
+                );
+            } else {
+                println!("Notification sent: {} - {}", payload.title, payload.body);
+            }
+            0
+        }
+        CheckOutcome::Error(err) => {
+            eprintln!("error sending notification: {err}");
+            1
+        }
     }
 }
 
@@ -165,6 +224,7 @@ USAGE:
     MacClean                          Launch the native GUI
     MacClean scan [OPTIONS]           Scan repositories and package caches
     MacClean clean [OPTIONS]          Clean stale artifacts (dry-run unless --yes)
+    MacClean check [OPTIONS]          Evaluate proactive alert rules & notify
 
 SCAN OPTIONS:
     -a, --all                         Include fresh/non-stale repositories
@@ -178,6 +238,10 @@ CLEAN OPTIONS:
         --system                      Also clean detected system package caches
         --permanent                   Delete permanently instead of moving to Trash
     -r, --root <DIR>                  Scan specific root folder(s) (repeatable)
+
+CHECK OPTIONS:
+    -f, --force                       Run check even if disabled or within cooldown
+    -n, --dry-run                     Evaluate rules without sending a notification
 
 OTHER:
     -h, --help                        Show this help message
@@ -526,6 +590,14 @@ mod tests {
                 dry_run: true,
                 yes: false,
                 roots: Vec::new(),
+            })
+        );
+
+        assert_eq!(
+            parse_cli_args(["MacClean", "check", "--force", "--dry-run"]).unwrap(),
+            Some(CliCommand::Check {
+                force: true,
+                dry_run: true,
             })
         );
     }

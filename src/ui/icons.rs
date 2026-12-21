@@ -122,6 +122,12 @@ pub static TRASH: Icon = Icon {
     body: r#"<path d="M3 4.5H13M6 4.5V3.1C6 2.77 6.27 2.5 6.6 2.5H9.4C9.73 2.5 10 2.77 10 3.1V4.5M4.5 4.5L5.1 12.6C5.15 13.11 5.58 13.5 6.1 13.5H9.9C10.42 13.5 10.85 13.11 10.9 12.6L11.5 4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+pub static WARNING: Icon = Icon {
+    name: "mc-warning",
+    view: 16.0,
+    body: r#"<path d="M7.13 2.65L1.85 12.15C1.46 12.82 1.94 13.65 2.72 13.65H13.28C14.06 13.65 14.54 12.82 14.15 12.15L8.87 2.65C8.48 1.98 7.52 1.98 7.13 2.65Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M8 6.2V9.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="11.35" r="0.7" fill="currentColor"/>"#,
+};
+
 pub fn artifact_icon(kind: ArtifactKind) -> &'static Icon {
     match kind {
         ArtifactKind::Javascript => &PACKAGE,

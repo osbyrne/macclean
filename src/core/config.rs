@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use directories::{ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
-use super::models::{CleanMode, ScanThresholds};
+use super::models::{CleanMode, NotificationConfig, ScanThresholds};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +15,8 @@ pub struct AppConfig {
     pub pinned_repo_paths: BTreeSet<String>,
     pub clean_mode: CleanMode,
     pub show_stale_only: bool,
+    #[serde(default)]
+    pub notifications: NotificationConfig,
 }
 
 impl Default for AppConfig {
@@ -25,6 +27,7 @@ impl Default for AppConfig {
             pinned_repo_paths: BTreeSet::new(),
             clean_mode: CleanMode::MoveToTrash,
             show_stale_only: true,
+            notifications: NotificationConfig::default(),
         }
     }
 }
@@ -200,6 +203,7 @@ mod tests {
             pinned_repo_paths: BTreeSet::from(["/tmp/code/pinned".into()]),
             clean_mode: CleanMode::DeletePermanently,
             show_stale_only: false,
+            notifications: NotificationConfig::default(),
         };
         store.save(&cfg).unwrap();
         let loaded = store.load();
@@ -208,5 +212,27 @@ mod tests {
         cfg.show_stale_only = true;
         store.save(&cfg).unwrap();
         assert!(store.load().show_stale_only);
+    }
+
+    #[test]
+    fn deserializes_legacy_config_without_notifications_field() {
+        let legacy_json = r#"{
+            "watchedFolders": ["/tmp/code"],
+            "thresholds": {
+                "jsDays": 7,
+                "rustDays": 30,
+                "androidDays": 14,
+                "swiftDays": 14,
+                "pythonDays": 14,
+                "nixGCDays": 14
+            },
+            "pinnedRepoPaths": [],
+            "cleanMode": "moveToTrash",
+            "showStaleOnly": true
+        }"#;
+        let cfg: AppConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(!cfg.notifications.enabled);
+        assert_eq!(cfg.notifications.low_disk_threshold_gb, 20);
+        assert_eq!(cfg.notifications.min_reclaimable_gb, 1);
     }
 }

@@ -10,7 +10,10 @@ use rune_kit::{
 
 use crate::core::cleaner::open_trash;
 use crate::core::config::{abbreviate_home, suggested_watched_folders};
-use crate::core::models::{CleanMode, RepoGroup, SystemCleanupItem, format_bytes};
+use crate::core::models::{
+    CleanMode, NotificationSchedule, RepoGroup, SystemCleanupItem, format_bytes,
+};
+use crate::core::scheduler::scheduler_backend_name;
 use crate::ui::icons;
 use crate::ui::state::{ActiveModal, AppState, ThresholdField, TriState};
 
@@ -101,6 +104,10 @@ fn tabular(size: f32, weight: f32) -> TextStyle {
 
 pub fn handle_key(s: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
+        if matches!(s.active_modal, Some(ActiveModal::Settings)) {
+            s.close_settings();
+            return true;
+        }
         if s.active_modal.is_some() {
             s.active_modal = None;
             return true;
@@ -121,7 +128,7 @@ pub fn handle_key(s: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
     } else if event.is_command(',') {
         match s.active_modal {
-            Some(ActiveModal::Settings) => s.active_modal = None,
+            Some(ActiveModal::Settings) => s.close_settings(),
             None => s.active_modal = Some(ActiveModal::Settings),
             Some(_) => {}
         }
@@ -437,7 +444,7 @@ fn cleanup_targets(s: &AppState, p: &Palette, k: &Kit) -> El {
             .child(system_section(s, p, k, sys_total, has_available_sys));
     }
 
-    let viewport = col()
+    let mut viewport = col()
         .key("targets-scroll-viewport")
         .grow(1.0)
         .min_h(0.0)
@@ -446,12 +453,71 @@ fn cleanup_targets(s: &AppState, p: &Palette, k: &Kit) -> El {
         .px(20.0)
         .pt(4.0)
         .pb(16.0)
-        .child(card);
+        .gap(10.0);
+
+    if s.is_disk_space_low() && !s.low_disk_banner_dismissed {
+        viewport = viewport.child(low_disk_banner(s, p, k));
+    }
+
+    viewport = viewport.child(card);
 
     rune_kit::scroll_bar(k, "targets-scroll-area", "targets-scrollbar", viewport)
         .grow(1.0)
         .min_h(0.0)
         .w_full()
+}
+
+fn low_disk_banner(s: &AppState, p: &Palette, k: &Kit) -> El {
+    let free = s
+        .disk_space
+        .map(|ds| format_bytes(ds.available_bytes))
+        .unwrap_or_default();
+    let thresh = s.config.notifications.low_disk_threshold_gb;
+    let reclaimable = s.total_reclaimable_stale_bytes();
+    let msg = if reclaimable > 0 {
+        format!(
+            "Low disk space: {free} free (below {thresh} GB threshold). {} stale ready to clean.",
+            format_bytes(reclaimable)
+        )
+    } else {
+        format!("Low disk space: {free} free (below {thresh} GB threshold).")
+    };
+
+    row()
+        .key("low-disk-banner")
+        .w_full()
+        .px(12.0)
+        .py(9.0)
+        .center_y()
+        .gap(10.0)
+        .radius(10.0)
+        .fill(p.amber.alpha(0.12))
+        .border(1.0, p.amber.alpha(0.32))
+        .child(icon(&icons::WARNING, 15.0).color(p.amber))
+        .child(
+            text(msg)
+                .font(sans(12.0, 500.0))
+                .color(p.text)
+                .wrap()
+                .grow(1.0),
+        )
+        .child(
+            Button::new("Configure")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::Settings))
+                .build(k)
+                .key("low-disk-configure"),
+        )
+        .child(
+            IconButton::new(&glyphs::CIRCLE_X)
+                .label("Dismiss low disk warning")
+                .variant(IconButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.low_disk_banner_dismissed = true)
+                .build(k)
+                .key("low-disk-dismiss"),
+        )
 }
 
 fn repositories_section(
@@ -1178,10 +1244,33 @@ fn cleanup_footer(s: &AppState, p: &Palette, k: &Kit) -> El {
         } else {
             format!("{} free", format_bytes(ds.available_bytes))
         };
+        let disk_color = if s.is_disk_space_low() {
+            p.amber
+        } else {
+            p.text_muted
+        };
         left_group = left_group.child(
             text(disk_text)
                 .key("footer-disk-free")
-                .font(tabular(12.0, 400.0))
+                .font(tabular(
+                    12.0,
+                    if s.is_disk_space_low() { 500.0 } else { 400.0 },
+                ))
+                .color(disk_color),
+        );
+    }
+
+    if s.config.notifications.enabled {
+        let hint = match s.config.notifications.schedule {
+            NotificationSchedule::Off => "· Low-disk alerts active",
+            NotificationSchedule::Daily => "· Daily check active",
+            NotificationSchedule::Weekly => "· Weekly check active",
+            NotificationSchedule::Custom => "· Custom cron active",
+        };
+        left_group = left_group.child(
+            text(hint)
+                .key("footer-cron-hint")
+                .font(sans(11.5, 400.0))
                 .color(p.text_muted),
         );
     }
@@ -1645,30 +1734,368 @@ fn build_settings_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<
             .child(stale_row),
     );
 
-    let footer = row().w_full().justify_end().child(
-        Button::new("Done")
-            .variant(ButtonVariant::Contrast)
-            .on_press(|s: &mut AppState| s.active_modal = None)
+    // 4. Proactive Alerts (below General in the scrollable Settings dialog)
+    let notif = &s.config.notifications;
+    let cron_valid = s.is_custom_cron_valid();
+    let status_badge = if !notif.enabled {
+        Badge::new("Paused")
+            .colors(p.pill_bg, p.text_secondary, None)
             .build(k)
-            .key("settings-done"),
+    } else if notif.schedule == NotificationSchedule::Custom && !cron_valid {
+        Badge::new("Invalid cron")
+            .colors(p.red.alpha(0.15), p.red, None)
+            .build(k)
+    } else {
+        Badge::new(format!("{} active", scheduler_backend_name()))
+            .colors(p.green.alpha(0.15), p.green, None)
+            .build(k)
+    };
+
+    let monitoring_row = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(12.0)
+        .child(
+            col()
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text("Enable background checks")
+                        .font(sans(13.0, 500.0))
+                        .color(p.text),
+                )
+                .child(
+                    text("Runs a lightweight background check and sends native notifications")
+                        .font(sans(11.5, 400.0))
+                        .color(p.text_secondary)
+                        .wrap(),
+                ),
+        )
+        .child(
+            Switch::new(notif.enabled)
+                .key("switch-notifications-enabled")
+                .label("Enable background checks")
+                .hide_label()
+                .on_toggle(|s: &mut AppState| s.toggle_notifications_enabled())
+                .build(k),
+        );
+
+    let monitoring_section = settings_section(p, "Background monitoring", monitoring_row);
+
+    // Low disk threshold presets + stepper (matching threshold_row)
+    let low_disk_gb = notif.low_disk_threshold_gb;
+    let mut disk_presets = row().center_y().gap(4.0);
+    for preset in [10u32, 20, 50] {
+        let is_active = low_disk_gb == preset;
+        disk_presets = disk_presets.child(
+            Button::new(format!("{preset} GB"))
+                .variant(if is_active {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::GhostMuted
+                })
+                .control_size(ControlSize::Small)
+                .disabled(!notif.enabled)
+                .on_press(move |s: &mut AppState| s.set_low_disk_threshold_gb(preset))
+                .build(k)
+                .key(format!("preset-low-disk-{preset}")),
+        );
+    }
+
+    let low_disk_row = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(10.0)
+        .child(
+            col()
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text("Low disk space alert")
+                        .font(sans(13.0, 500.0))
+                        .color(if notif.enabled { p.text } else { p.text_muted }),
+                )
+                .child(
+                    text("Notify when free space drops below threshold")
+                        .font(sans(11.5, 400.0))
+                        .color(p.text_secondary),
+                ),
+        )
+        .child(
+            row().center_y().gap(6.0).child(disk_presets).child(
+                row()
+                    .center_y()
+                    .gap(4.0)
+                    .child(
+                        IconButton::new(&icons::MINUS)
+                            .label("Decrease low disk threshold")
+                            .variant(IconButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .disabled(!notif.enabled || low_disk_gb <= 5)
+                            .on_press(|s: &mut AppState| s.adjust_low_disk_threshold_gb(-5))
+                            .build(k)
+                            .key("dec-low-disk"),
+                    )
+                    .child(
+                        el().w(48.0).center().child(
+                            text(format!("{low_disk_gb} GB"))
+                                .font(tabular(12.5, 500.0))
+                                .color(if notif.enabled { p.text } else { p.text_muted }),
+                        ),
+                    )
+                    .child(
+                        IconButton::new(&icons::PLUS)
+                            .label("Increase low disk threshold")
+                            .variant(IconButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .disabled(!notif.enabled || low_disk_gb >= 500)
+                            .on_press(|s: &mut AppState| s.adjust_low_disk_threshold_gb(5))
+                            .build(k)
+                            .key("inc-low-disk"),
+                    ),
+            ),
+        );
+
+    // Periodic reminder segmented control
+    let sched_labels = [
+        NotificationSchedule::Off.display_name(),
+        NotificationSchedule::Daily.display_name(),
+        NotificationSchedule::Weekly.display_name(),
+        NotificationSchedule::Custom.display_name(),
+    ];
+    let sched_idx = match notif.schedule {
+        NotificationSchedule::Off => Some(0),
+        NotificationSchedule::Daily => Some(1),
+        NotificationSchedule::Weekly => Some(2),
+        NotificationSchedule::Custom => Some(3),
+    };
+    let sched_control = SegmentedControl::new(&sched_labels, sched_idx)
+        .key("notif-schedule-segmented")
+        .label("Periodic reminder schedule")
+        .fit()
+        .aria_disabled(!notif.enabled)
+        .on_pick(|s: &mut AppState, idx: usize, _: &mut Tx| {
+            if !s.config.notifications.enabled {
+                return;
+            }
+            let next = match idx {
+                0 => NotificationSchedule::Off,
+                1 => NotificationSchedule::Daily,
+                2 => NotificationSchedule::Weekly,
+                _ => NotificationSchedule::Custom,
+            };
+            s.set_notification_schedule(next);
+        })
+        .build(k);
+
+    let sched_row = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(10.0)
+        .child(
+            col()
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text("Periodic reminder")
+                        .font(sans(13.0, 500.0))
+                        .color(if notif.enabled { p.text } else { p.text_muted }),
+                )
+                .child(
+                    text("Scheduled cleanup check frequency")
+                        .font(sans(11.5, 400.0))
+                        .color(p.text_secondary),
+                ),
+        )
+        .child(sched_control);
+
+    let sched_detail_row = match notif.schedule {
+        NotificationSchedule::Off => row().w_full().child(
+            text("Only low-disk alerts will fire")
+                .font(sans(11.5, 400.0))
+                .color(p.text_muted),
+        ),
+        NotificationSchedule::Daily => row().w_full().child(
+            text("Reminds at most once every 24 hours")
+                .font(sans(11.5, 400.0))
+                .color(p.text_muted),
+        ),
+        NotificationSchedule::Weekly => row().w_full().child(
+            text("Reminds at most once every 7 days")
+                .font(sans(11.5, 400.0))
+                .color(p.text_muted),
+        ),
+        NotificationSchedule::Custom => row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(10.0)
+            .child(
+                text(if cron_valid {
+                    "Cron (min hour day month weekday)"
+                } else {
+                    "Invalid 5-field cron (e.g. 0 9 * * 1)"
+                })
+                .font(sans(11.5, 400.0))
+                .color(if cron_valid { p.text_muted } else { p.red }),
+            )
+            .child(
+                el().w(140.0)
+                    .px(8.0)
+                    .py(4.0)
+                    .radius(6.0)
+                    .fill(p.card_bg)
+                    .border(
+                        1.0,
+                        if cron_valid {
+                            p.card_border
+                        } else {
+                            p.red.alpha(0.7)
+                        },
+                    )
+                    .child(
+                        TextInput::new(&s.cron_edit)
+                            .label("Custom cron expression")
+                            .placeholder("0 9 * * 1")
+                            .plain()
+                            .on_edit(|s: &mut AppState| &mut s.cron_edit)
+                            .build(k)
+                            .key("custom-cron-input"),
+                    ),
+            ),
+    };
+
+    // Minimum reclaimable segmented control
+    let min_labels = ["Any", "1 GB", "5 GB"];
+    let min_idx = match notif.min_reclaimable_gb {
+        0 => Some(0),
+        1 => Some(1),
+        _ => Some(2),
+    };
+    let min_control = SegmentedControl::new(&min_labels, min_idx)
+        .key("notif-min-reclaimable-segmented")
+        .label("Minimum reclaimable space")
+        .fit()
+        .aria_disabled(!notif.enabled)
+        .on_pick(|s: &mut AppState, idx: usize, _: &mut Tx| {
+            if !s.config.notifications.enabled {
+                return;
+            }
+            let gb = match idx {
+                0 => 0,
+                1 => 1,
+                _ => 5,
+            };
+            s.set_min_reclaimable_gb(gb);
+        })
+        .build(k);
+
+    let min_reclaimable_row = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(10.0)
+        .child(
+            col()
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text("Ignore small cleanups")
+                        .font(sans(13.0, 500.0))
+                        .color(if notif.enabled { p.text } else { p.text_muted }),
+                )
+                .child(
+                    text("Only send scheduled reminders above this size")
+                        .font(sans(11.5, 400.0))
+                        .color(p.text_secondary),
+                ),
+        )
+        .child(min_control);
+
+    let triggers_section = settings_section(
+        p,
+        "Triggers",
+        col()
+            .w_full()
+            .gap(10.0)
+            .child(low_disk_row)
+            .child(Divider::horizontal().build(k))
+            .child(sched_row)
+            .child(sched_detail_row)
+            .child(Divider::horizontal().build(k))
+            .child(min_reclaimable_row),
     );
+
+    let general_heading = text("General")
+        .key("settings-heading-general")
+        .font(sans(14.0, 600.0))
+        .color(p.text);
+
+    let proactive_heading = row()
+        .key("settings-heading-proactive")
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(
+            text("Proactive Alerts")
+                .font(sans(14.0, 600.0))
+                .color(p.text),
+        )
+        .child(status_badge);
+
+    let mut footer_left = row().center_y().gap(8.0).child(
+        Button::new("Send test notification")
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut AppState| s.send_test_notification())
+            .build(k)
+            .key("btn-test-notification"),
+    );
+    if let Some((msg, is_err)) = &s.notification_feedback {
+        footer_left = footer_left.child(
+            text(msg.as_str())
+                .font(sans(11.5, 400.0))
+                .color(if *is_err { p.red } else { p.green }),
+        );
+    }
+
+    let footer = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(footer_left)
+        .child(
+            Button::new("Done")
+                .variant(ButtonVariant::Contrast)
+                .on_press(|s: &mut AppState| s.close_settings())
+                .build(k)
+                .key("settings-done"),
+        );
 
     Dialog::new("settings-dialog", "Settings")
         .open(matches!(s.active_modal, Some(ActiveModal::Settings)))
-        .width(540.0)
-        .height(560.0)
+        .width(560.0)
+        .height(580.0)
         .body_padded(true)
         .body_scrollable(true)
         .child(
             col()
                 .w_full()
                 .gap(16.0)
+                .child(general_heading)
                 .child(folders_section)
                 .child(thresholds_section)
-                .child(cleanup_section),
+                .child(cleanup_section)
+                .child(Divider::horizontal().build(k))
+                .child(proactive_heading)
+                .child(monitoring_section)
+                .child(triggers_section),
         )
         .footer(footer)
-        .on_close(|s: &mut AppState| s.active_modal = None)
+        .on_close(|s: &mut AppState| s.close_settings())
         .build(k, overlays);
 }
 
@@ -1918,5 +2345,61 @@ mod tests {
         rt.pointer_up(px, py);
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.config.thresholds.rust_days, 90);
+    }
+
+    #[test]
+    fn headless_proactive_alerts_settings_and_low_disk_banner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::core::config::ConfigStore::with_path(tmp.path().join("config.json"));
+        let mut state = AppState::with_config_store(store);
+        state.apply_demo_scene();
+        // Demo disk space is 48.2 GB; enabling alerts with a 50 GB threshold triggers the banner.
+        state.config.notifications.enabled = true;
+        state.config.notifications.low_disk_threshold_gb = 50;
+
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), env);
+        rt.frame(0.0);
+
+        assert!(rt.find("low-disk-banner").is_some());
+        assert!(rt.find("footer-cron-hint").is_some());
+
+        // Clicking Configure on the banner opens Settings with General + Proactive Alerts headings.
+        let (cx, cy) = rt
+            .find("low-disk-configure")
+            .expect("low disk configure button");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.active_modal, Some(ActiveModal::Settings));
+        assert!(rt.find("settings-heading-general").is_some());
+        assert!(rt.find("settings-heading-proactive").is_some());
+
+        // Clicking test notification sets feedback without invoking OS tools in demo mode.
+        let (tx, ty) = rt
+            .find("btn-test-notification")
+            .expect("test notification button");
+        rt.pointer_down(tx, ty);
+        rt.pointer_up(tx, ty);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.notification_feedback,
+            Some(("Test notification sent".into(), false))
+        );
+
+        // Close Settings and dismiss the low-disk banner.
+        let (dx, dy) = rt.find("settings-done").expect("settings done");
+        rt.pointer_down(dx, dy);
+        rt.pointer_up(dx, dy);
+        rt.frame(1.0 / 60.0);
+
+        let (bx, by) = rt.find("low-disk-dismiss").expect("low disk dismiss");
+        rt.pointer_down(bx, by);
+        rt.pointer_up(bx, by);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("low-disk-banner").is_none());
     }
 }

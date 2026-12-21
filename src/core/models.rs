@@ -288,6 +288,83 @@ impl CleanupLogEntry {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationSchedule {
+    Off,
+    Daily,
+    #[default]
+    Weekly,
+    Custom,
+}
+
+impl NotificationSchedule {
+    pub const ALL: [NotificationSchedule; 4] = [
+        NotificationSchedule::Off,
+        NotificationSchedule::Daily,
+        NotificationSchedule::Weekly,
+        NotificationSchedule::Custom,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            NotificationSchedule::Off => "Off",
+            NotificationSchedule::Daily => "Daily",
+            NotificationSchedule::Weekly => "Weekly",
+            NotificationSchedule::Custom => "Custom",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_low_disk_threshold_gb")]
+    pub low_disk_threshold_gb: u32,
+    #[serde(default)]
+    pub schedule: NotificationSchedule,
+    #[serde(default = "default_custom_cron")]
+    pub custom_cron: String,
+    #[serde(default = "default_min_reclaimable_gb")]
+    pub min_reclaimable_gb: u32,
+}
+
+fn default_low_disk_threshold_gb() -> u32 {
+    20
+}
+
+fn default_custom_cron() -> String {
+    "0 9 * * 1".into()
+}
+
+fn default_min_reclaimable_gb() -> u32 {
+    1
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            low_disk_threshold_gb: default_low_disk_threshold_gb(),
+            schedule: NotificationSchedule::Weekly,
+            custom_cron: default_custom_cron(),
+            min_reclaimable_gb: default_min_reclaimable_gb(),
+        }
+    }
+}
+
+impl NotificationConfig {
+    pub fn low_disk_threshold_bytes(&self) -> u64 {
+        u64::from(self.low_disk_threshold_gb) * 1_000_000_000
+    }
+
+    pub fn min_reclaimable_bytes(&self) -> u64 {
+        u64::from(self.min_reclaimable_gb) * 1_000_000_000
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanThresholds {
