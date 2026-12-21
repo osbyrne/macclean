@@ -128,6 +128,18 @@ pub static WARNING: Icon = Icon {
     body: r#"<path d="M7.13 2.65L1.85 12.15C1.46 12.82 1.94 13.65 2.72 13.65H13.28C14.06 13.65 14.54 12.82 14.15 12.15L8.87 2.65C8.48 1.98 7.52 1.98 7.13 2.65Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M8 6.2V9.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="11.35" r="0.7" fill="currentColor"/>"#,
 };
 
+pub static ARROW_UP_CIRCLE: Icon = Icon {
+    name: "mc-arrow-up-circle",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.25"/><path d="M8 10.8V5.2M5.5 7.5L8 5L10.5 7.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static COPY: Icon = Icon {
+    name: "mc-copy",
+    view: 16.0,
+    body: r#"<rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 5.5V3.75C10.5 3.06 9.94 2.5 9.25 2.5H3.75C3.06 2.5 2.5 3.06 2.5 3.75V9.25C2.5 9.94 3.06 10.5 3.75 10.5H5.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
+};
+
 pub fn artifact_icon(kind: ArtifactKind) -> &'static Icon {
     match kind {
         ArtifactKind::Javascript => &PACKAGE,

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="MacClean"
 BUNDLE_ID="com.osbyrne.MacClean"
-APP_VERSION="${VERSION:-0.4.0}"
+APP_VERSION="${VERSION:-0.5.0}"
 APP_DIR="$ROOT_DIR/$APP_NAME.app"
 INSTALL_DIR="/Applications/$APP_NAME.app"
 
@@ -34,36 +34,17 @@ if [[ -f "$ROOT_DIR/Assets/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 fi
 
-cat > "$APP_DIR/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>en</string>
-  <key>CFBundleExecutable</key>
-  <string>$APP_NAME</string>
-  <key>CFBundleIconFile</key>
-  <string>AppIcon</string>
-  <key>CFBundleIdentifier</key>
-  <string>$BUNDLE_ID</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>$APP_NAME</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>$APP_VERSION</string>
-  <key>CFBundleVersion</key>
-  <string>$APP_VERSION</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-</dict>
-</plist>
-EOF
+PLIST_TEMPLATE="$ROOT_DIR/packaging/macos/Info.plist.in"
+if [[ ! -f "$PLIST_TEMPLATE" ]]; then
+  echo "Error: Info.plist template not found at $PLIST_TEMPLATE" >&2
+  exit 1
+fi
+
+sed \
+  -e "s|@APP_NAME@|$APP_NAME|g" \
+  -e "s|@BUNDLE_ID@|$BUNDLE_ID|g" \
+  -e "s|@APP_VERSION@|$APP_VERSION|g" \
+  "$PLIST_TEMPLATE" > "$APP_DIR/Contents/Info.plist"
 
 SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 if [[ "$SIGN_IDENTITY" != "-" ]]; then

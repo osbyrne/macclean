@@ -4,8 +4,8 @@ use rune::{
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Checkbox, CheckboxColors, ControlSize, Dialog,
-    Divider, IconButton, IconButtonVariant, Kit, SegmentedControl, Spinner, Switch, TextInput,
-    glyphs,
+    Divider, IconButton, IconButtonVariant, Kit, Progress, SegmentedControl, Spinner, Switch,
+    TextInput, glyphs,
 };
 
 use crate::core::cleaner::open_trash;
@@ -14,8 +14,11 @@ use crate::core::models::{
     CleanMode, NotificationSchedule, RepoGroup, SystemCleanupItem, format_bytes,
 };
 use crate::core::scheduler::scheduler_backend_name;
+use crate::core::updater::{
+    InstallChannel, NIX_RUN_COMMAND, NIX_UPDATE_COMMAND, RELEASES_LATEST_URL, current_version,
+};
 use crate::ui::icons;
-use crate::ui::state::{ActiveModal, AppState, ThresholdField, TriState};
+use crate::ui::state::{ActiveModal, AppState, ThresholdField, TriState, UpdateStatus};
 
 struct Palette {
     dark: bool,
@@ -106,6 +109,10 @@ pub fn handle_key(s: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
         if matches!(s.active_modal, Some(ActiveModal::Settings)) {
             s.close_settings();
+            return true;
+        }
+        if matches!(s.active_modal, Some(ActiveModal::Update)) {
+            s.close_update_modal();
             return true;
         }
         if s.active_modal.is_some() {
@@ -201,6 +208,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     build_confirm_clean_dialog(s, &p, &k, &mut overlays);
     build_settings_dialog(s, &p, &k, &mut overlays);
+    build_update_dialog(s, &p, &k, &mut overlays);
     build_exclude_confirm_dialog(s, &p, &k, &mut overlays);
     build_exclude_error_dialog(s, &p, &k, &mut overlays);
 
@@ -333,10 +341,11 @@ fn toolbar(s: &AppState, p: &Palette, k: &Kit, insets: rune::ChromeInsets) -> El
         |s: &mut AppState, _| s.active_modal = Some(ActiveModal::Settings),
     );
 
-    let actions = row()
-        .key("toolbar-actions")
-        .center_y()
-        .gap(7.0)
+    let mut actions = row().key("toolbar-actions").center_y().gap(7.0);
+    if let Some(update_pill) = toolbar_update_button(s, p, k) {
+        actions = actions.child(update_pill);
+    }
+    let actions = actions
         .child(search_widget)
         .child(rescan_btn)
         .child(settings_btn);
@@ -352,6 +361,91 @@ fn toolbar(s: &AppState, p: &Palette, k: &Kit, insets: rune::ChromeInsets) -> El
         .window_drag()
         .child(title_block)
         .child(actions)
+}
+
+fn toolbar_update_button(s: &AppState, p: &Palette, k: &Kit) -> Option<El> {
+    if !s.should_show_toolbar_update_button() {
+        return None;
+    }
+
+    match &s.update_status {
+        UpdateStatus::Available(release) => {
+            let label = if s.can_self_install_update() {
+                format!("Update v{}", release.version)
+            } else {
+                format!("v{} available", release.version)
+            };
+            Some(
+                row()
+                    .key("btn-update-available")
+                    .role("button")
+                    .label(label.clone())
+                    .focusable(true)
+                    .h(30.0)
+                    .px(10.0)
+                    .center_y()
+                    .gap(6.0)
+                    .radius(15.0)
+                    .fill(p.accent.alpha(0.14))
+                    .border(1.0, p.accent.alpha(0.38))
+                    .hover(p.accent.alpha(0.22))
+                    .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::Update))
+                    .child(icon(&icons::ARROW_UP_CIRCLE, 13.5).color(p.accent))
+                    .child(text(label).font(sans(12.0, 600.0)).color(p.accent)),
+            )
+        }
+        UpdateStatus::Downloading { .. }
+        | UpdateStatus::Verifying(_)
+        | UpdateStatus::Installing(_) => {
+            let label = match &s.update_status {
+                UpdateStatus::Downloading { .. } => "Updating...",
+                UpdateStatus::Verifying(_) => "Verifying...",
+                UpdateStatus::Installing(_) => "Installing...",
+                _ => "Updating...",
+            };
+            Some(
+                row()
+                    .key("btn-update-progress")
+                    .role("button")
+                    .label(label)
+                    .focusable(true)
+                    .h(30.0)
+                    .px(10.0)
+                    .center_y()
+                    .gap(6.0)
+                    .radius(15.0)
+                    .fill(p.card_bg)
+                    .border(1.0, p.card_border)
+                    .hover(p.row_hover)
+                    .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::Update))
+                    .child(Spinner::new().size(12.0).color(p.accent).build(k))
+                    .child(text(label).font(sans(12.0, 500.0)).color(p.text)),
+            )
+        }
+        UpdateStatus::OpenedInstaller { .. } => Some(
+            row()
+                .key("btn-update-available")
+                .role("button")
+                .label("Installer ready")
+                .focusable(true)
+                .h(30.0)
+                .px(10.0)
+                .center_y()
+                .gap(6.0)
+                .radius(15.0)
+                .fill(p.green.alpha(0.14))
+                .border(1.0, p.green.alpha(0.38))
+                .hover(p.green.alpha(0.22))
+                .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::Update))
+                .child(icon(&icons::CHECK_CIRCLE, 13.5).color(p.green))
+                .child(
+                    text("Installer ready")
+                        .font(sans(12.0, 600.0))
+                        .color(p.green),
+                ),
+        ),
+        _ => None,
+    }
 }
 
 fn toolbar_icon_button(
@@ -1556,6 +1650,479 @@ fn build_exclude_error_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut
         .build(k, overlays);
 }
 
+fn build_update_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
+    let is_open = matches!(s.active_modal, Some(ActiveModal::Update));
+    let release = s.update_release();
+    let title = match release {
+        Some(r) => format!("MacClean v{} is available", r.version),
+        None => "Software Update".to_string(),
+    };
+    let html_url = release
+        .map(|r| r.html_url.clone())
+        .unwrap_or_else(|| RELEASES_LATEST_URL.to_string());
+    let can_install = s.can_self_install_update();
+
+    let mut body = col().w_full().gap(12.0);
+
+    if let Some(rel) = release {
+        let header_badges = row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(
+                Badge::new(format!("v{} -> v{}", current_version(), rel.version))
+                    .colors(p.accent.alpha(0.14), p.accent, None)
+                    .build(k),
+            )
+            .child(
+                Badge::new(s.install_channel.display_name())
+                    .variant(BadgeVariant::Neutral)
+                    .build(k),
+            );
+        body = body.child(header_badges);
+
+        let notes_box = col()
+            .w_full()
+            .px(12.0)
+            .py(10.0)
+            .radius(8.0)
+            .fill(p.bg)
+            .border(1.0, p.card_border)
+            .gap(4.0)
+            .child(
+                text("Release notes")
+                    .font(sans(11.5, 600.0))
+                    .color(p.text_secondary),
+            )
+            .child(
+                text(rel.body.as_str())
+                    .font(sans(12.5, 400.0))
+                    .color(p.text)
+                    .wrap(),
+            );
+        body = body.child(notes_box);
+    }
+
+    match &s.update_status {
+        UpdateStatus::Downloading {
+            release,
+            downloaded_bytes,
+            total_bytes,
+        } => {
+            let fraction = total_bytes
+                .filter(|&t| t > 0)
+                .map(|t| (*downloaded_bytes as f32 / t as f32).clamp(0.0, 1.0));
+            let asset_name = release
+                .asset
+                .as_ref()
+                .map(|a| a.name.as_str())
+                .unwrap_or("installer");
+            let progress_label = match total_bytes {
+                Some(total) if *total > 0 => format!(
+                    "Downloading {asset_name} ({} / {})",
+                    format_bytes(*downloaded_bytes),
+                    format_bytes(*total)
+                ),
+                _ => format!(
+                    "Downloading {asset_name} ({})",
+                    format_bytes(*downloaded_bytes)
+                ),
+            };
+            body = body.child(
+                col()
+                    .key("update-download-progress")
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        text(progress_label)
+                            .font(tabular(12.5, 500.0))
+                            .color(p.text),
+                    )
+                    .child(
+                        Progress::new(fraction)
+                            .label("Downloading update")
+                            .color(p.accent)
+                            .track_color(p.pill_bg)
+                            .height(6.0)
+                            .build(k),
+                    ),
+            );
+        }
+        UpdateStatus::Verifying(_) => {
+            body = body.child(
+                row()
+                    .key("update-verifying")
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(Spinner::new().size(14.0).color(p.accent).build(k))
+                    .child(
+                        text("Verifying SHA-256 checksum...")
+                            .font(sans(12.5, 500.0))
+                            .color(p.text),
+                    ),
+            );
+        }
+        UpdateStatus::Installing(_) => {
+            body = body.child(
+                row()
+                    .key("update-installing")
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(Spinner::new().size(14.0).color(p.accent).build(k))
+                    .child(
+                        text("Installing update and restarting MacClean...")
+                            .font(sans(12.5, 500.0))
+                            .color(p.text),
+                    ),
+            );
+        }
+        UpdateStatus::OpenedInstaller { installer_path, .. } => {
+            body = body.child(
+                row()
+                    .key("update-opened-installer")
+                    .w_full()
+                    .px(12.0)
+                    .py(10.0)
+                    .center_y()
+                    .gap(8.0)
+                    .radius(8.0)
+                    .fill(p.green.alpha(0.12))
+                    .border(1.0, p.green.alpha(0.32))
+                    .child(icon(&icons::CHECK_CIRCLE, 15.0).color(p.green))
+                    .child(
+                        text(format!(
+                            "Verified installer opened ({}). Finish installing from Finder.",
+                            abbreviate_home(&installer_path.to_string_lossy())
+                        ))
+                        .font(sans(12.0, 500.0))
+                        .color(p.text)
+                        .wrap()
+                        .grow(1.0),
+                    ),
+            );
+        }
+        UpdateStatus::Error { message, .. } => {
+            body = body.child(
+                row()
+                    .key("update-error-box")
+                    .w_full()
+                    .px(12.0)
+                    .py(10.0)
+                    .center_y()
+                    .gap(8.0)
+                    .radius(8.0)
+                    .fill(p.red.alpha(0.12))
+                    .border(1.0, p.red.alpha(0.32))
+                    .child(icon(&icons::WARNING, 15.0).color(p.red))
+                    .child(
+                        text(message.as_str())
+                            .font(sans(12.0, 500.0))
+                            .color(p.red)
+                            .wrap()
+                            .grow(1.0),
+                    ),
+            );
+        }
+        UpdateStatus::Available(rel) => {
+            if can_install {
+                let asset_summary = rel
+                    .asset
+                    .as_ref()
+                    .map(|a| match a.size {
+                        Some(sz) => format!("{} ({})", a.name, format_bytes(sz)),
+                        None => a.name.clone(),
+                    })
+                    .unwrap_or_else(|| "installer".into());
+                body = body.child(
+                    text(format!(
+                        "MacClean will download {asset_summary}, verify its SHA-256 checksum, and install the update."
+                    ))
+                    .font(sans(12.0, 400.0))
+                    .color(p.text_secondary)
+                    .wrap(),
+                );
+            } else if s.install_channel == InstallChannel::Nix {
+                let copy_label = if s.update_copied_command {
+                    "Copied"
+                } else {
+                    "Copy"
+                };
+                body = body.child(
+                    col()
+                        .key("update-nix-instructions")
+                        .w_full()
+                        .px(12.0)
+                        .py(10.0)
+                        .radius(8.0)
+                        .fill(p.bg)
+                        .border(1.0, p.card_border)
+                        .gap(8.0)
+                        .child(
+                            text("Managed by Nix")
+                                .font(sans(12.5, 600.0))
+                                .color(p.text),
+                        )
+                        .child(
+                            text("This binary runs from the read-only Nix store, so in-app self-updates are disabled. Update your flake input and rebuild:")
+                                .font(sans(12.0, 400.0))
+                                .color(p.text_secondary)
+                                .wrap(),
+                        )
+                        .child(
+                            row()
+                                .w_full()
+                                .px(10.0)
+                                .py(6.0)
+                                .center_y()
+                                .justify_between()
+                                .gap(8.0)
+                                .radius(6.0)
+                                .fill(p.card_bg)
+                                .border(1.0, p.card_border)
+                                .child(
+                                    text(NIX_UPDATE_COMMAND)
+                                        .font(mono(12.0, 500.0))
+                                        .color(p.text),
+                                )
+                                .child(
+                                    Button::new(copy_label)
+                                        .variant(ButtonVariant::Outline)
+                                        .control_size(ControlSize::Small)
+                                        .leading_with(|ink| icon(&icons::COPY, 12.0).color(ink))
+                                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                                            tx.copy(NIX_UPDATE_COMMAND);
+                                            s.update_copied_command = true;
+                                        })
+                                        .build(k)
+                                        .key("update-copy-nix-cmd"),
+                                ),
+                        )
+                        .child(
+                            text(format!("Or run directly: {NIX_RUN_COMMAND}"))
+                                .font(mono(11.0, 400.0))
+                                .color(p.text_muted),
+                        ),
+                );
+            } else if s.install_channel == InstallChannel::Flatpak {
+                let bundle = rel
+                    .asset
+                    .as_ref()
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| format!("MacClean-{}-x86_64.flatpak", rel.version));
+                let cmd = format!("flatpak install --user {bundle}");
+                let cmd_copy = cmd.clone();
+                let copy_label = if s.update_copied_command {
+                    "Copied"
+                } else {
+                    "Copy"
+                };
+                body = body.child(
+                    col()
+                        .key("update-flatpak-instructions")
+                        .w_full()
+                        .px(12.0)
+                        .py(10.0)
+                        .radius(8.0)
+                        .fill(p.bg)
+                        .border(1.0, p.card_border)
+                        .gap(8.0)
+                        .child(
+                            text("Managed by Flatpak")
+                                .font(sans(12.5, 600.0))
+                                .color(p.text),
+                        )
+                        .child(
+                            text("Download the latest .flatpak bundle from GitHub Releases and install it with:")
+                                .font(sans(12.0, 400.0))
+                                .color(p.text_secondary)
+                                .wrap(),
+                        )
+                        .child(
+                            row()
+                                .w_full()
+                                .px(10.0)
+                                .py(6.0)
+                                .center_y()
+                                .justify_between()
+                                .gap(8.0)
+                                .radius(6.0)
+                                .fill(p.card_bg)
+                                .border(1.0, p.card_border)
+                                .child(
+                                    text(cmd)
+                                        .font(mono(11.5, 500.0))
+                                        .color(p.text),
+                                )
+                                .child(
+                                    Button::new(copy_label)
+                                        .variant(ButtonVariant::Outline)
+                                        .control_size(ControlSize::Small)
+                                        .leading_with(|ink| icon(&icons::COPY, 12.0).color(ink))
+                                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                                            tx.copy(cmd_copy.clone());
+                                            s.update_copied_command = true;
+                                        })
+                                        .build(k)
+                                        .key("update-copy-flatpak-cmd"),
+                                ),
+                        ),
+                );
+            } else {
+                body = body.child(
+                    text(format!(
+                        "In-app installation is not enabled for {} builds. Open GitHub Releases to download v{}.",
+                        s.install_channel.display_name(),
+                        rel.version
+                    ))
+                    .font(sans(12.0, 400.0))
+                    .color(p.text_secondary)
+                    .wrap(),
+                );
+            }
+        }
+        _ => {}
+    }
+
+    let url_for_open = html_url.clone();
+    let footer = match &s.update_status {
+        UpdateStatus::Downloading { .. } => row()
+            .w_full()
+            .justify_end()
+            .gap(space::S2)
+            .child(
+                Button::new("Hide")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|s: &mut AppState| s.close_update_modal())
+                    .build(k)
+                    .key("update-close-btn"),
+            )
+            .child(
+                Button::new("Cancel")
+                    .variant(ButtonVariant::Danger)
+                    .on_press(|s: &mut AppState| s.cancel_update_install())
+                    .build(k)
+                    .key("update-cancel-btn"),
+            ),
+        UpdateStatus::Verifying(_) | UpdateStatus::Installing(_) => {
+            row().w_full().justify_end().child(
+                Button::new("Installing...")
+                    .variant(ButtonVariant::Outline)
+                    .disabled(true)
+                    .build(k)
+                    .key("update-busy-btn"),
+            )
+        }
+        UpdateStatus::OpenedInstaller { .. } => row().w_full().justify_end().child(
+            Button::new("Done")
+                .variant(ButtonVariant::Contrast)
+                .on_press(|s: &mut AppState| s.close_update_modal())
+                .build(k)
+                .key("update-close-btn"),
+        ),
+        _ if can_install => {
+            let install_label = if matches!(s.update_status, UpdateStatus::Error { .. }) {
+                "Retry Install"
+            } else {
+                "Download & Install"
+            };
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    row()
+                        .center_y()
+                        .gap(4.0)
+                        .child(
+                            Button::new("Release notes")
+                                .variant(ButtonVariant::GhostMuted)
+                                .control_size(ControlSize::Small)
+                                .leading_with(|ink| icon(&icons::EXTERNAL, 12.0).color(ink))
+                                .on_press(move |_: &mut AppState, tx: &mut Tx| {
+                                    let _ = tx.open_url(&url_for_open);
+                                })
+                                .build(k)
+                                .key("update-open-release"),
+                        )
+                        .child(
+                            Button::new("Skip")
+                                .variant(ButtonVariant::GhostMuted)
+                                .control_size(ControlSize::Small)
+                                .on_press(|s: &mut AppState| s.skip_available_update())
+                                .build(k)
+                                .key("update-skip-btn"),
+                        ),
+                )
+                .child(
+                    row()
+                        .center_y()
+                        .gap(space::S2)
+                        .child(
+                            Button::new("Later")
+                                .variant(ButtonVariant::Outline)
+                                .on_press(|s: &mut AppState| s.close_update_modal())
+                                .build(k)
+                                .key("update-close-btn"),
+                        )
+                        .child(
+                            Button::new(install_label)
+                                .variant(ButtonVariant::Contrast)
+                                .leading_with(|ink| icon(&icons::ARROW_UP_CIRCLE, 13.5).color(ink))
+                                .on_press(|s: &mut AppState| s.start_update_install())
+                                .build(k)
+                                .key("update-install-btn"),
+                        ),
+                )
+        }
+        _ => row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(
+                Button::new("Skip this version")
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState| s.skip_available_update())
+                    .build(k)
+                    .key("update-skip-btn"),
+            )
+            .child(
+                row()
+                    .center_y()
+                    .gap(space::S2)
+                    .child(
+                        Button::new("Close")
+                            .variant(ButtonVariant::Outline)
+                            .on_press(|s: &mut AppState| s.close_update_modal())
+                            .build(k)
+                            .key("update-close-btn"),
+                    )
+                    .child(
+                        Button::new("Open Release Page")
+                            .variant(ButtonVariant::Contrast)
+                            .leading_with(|ink| icon(&icons::EXTERNAL, 12.5).color(ink))
+                            .on_press(move |_: &mut AppState, tx: &mut Tx| {
+                                let _ = tx.open_url(&url_for_open);
+                            })
+                            .build(k)
+                            .key("update-open-release"),
+                    ),
+            ),
+    };
+
+    Dialog::new("update-dialog", title)
+        .open(is_open)
+        .width(520.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(|s: &mut AppState| s.close_update_modal())
+        .build(k, overlays);
+}
+
 fn build_settings_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El>) {
     // 1. Watched folders
     let mut folders_col = col().w_full().gap(6.0);
@@ -2046,6 +2613,129 @@ fn build_settings_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<
         )
         .child(status_badge);
 
+    // 5. Updates
+    let updates_heading = row()
+        .key("settings-heading-updates")
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(text("Updates").font(sans(14.0, 600.0)).color(p.text))
+        .child(
+            Badge::new(format!(
+                "v{} · {}",
+                current_version(),
+                s.install_channel.display_name()
+            ))
+            .variant(BadgeVariant::Neutral)
+            .build(k),
+        );
+
+    let auto_check_subtitle = if s.install_channel == InstallChannel::Nix {
+        "Notify when a new GitHub release is available (never modifies /nix/store)"
+    } else if s.install_channel.supports_in_app_install() {
+        "Check GitHub Releases in the background and show an Update button when available"
+    } else {
+        "Notify when a new GitHub release is available"
+    };
+
+    let auto_check_row = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(12.0)
+        .child(
+            col()
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text("Check for updates automatically")
+                        .font(sans(13.0, 500.0))
+                        .color(p.text),
+                )
+                .child(
+                    text(auto_check_subtitle)
+                        .font(sans(11.5, 400.0))
+                        .color(p.text_secondary)
+                        .wrap(),
+                ),
+        )
+        .child(
+            Switch::new(s.config.updates.auto_check)
+                .key("switch-auto-updates")
+                .label("Check for updates automatically")
+                .hide_label()
+                .on_toggle(|s: &mut AppState| s.toggle_auto_check_updates())
+                .build(k),
+        );
+
+    let (update_status_text, update_status_color) = match &s.update_status {
+        UpdateStatus::Idle => (
+            format!("Current version: v{}", current_version()),
+            p.text_secondary,
+        ),
+        UpdateStatus::Checking => ("Checking GitHub Releases...".into(), p.text_secondary),
+        UpdateStatus::UpToDate { latest_version } => {
+            (format!("Up to date (v{latest_version})"), p.green)
+        }
+        UpdateStatus::Available(r) => (format!("MacClean v{} is available", r.version), p.accent),
+        UpdateStatus::Downloading { .. } => ("Downloading update...".into(), p.accent),
+        UpdateStatus::Verifying(_) => ("Verifying SHA-256 checksum...".into(), p.accent),
+        UpdateStatus::Installing(_) => ("Installing update...".into(), p.accent),
+        UpdateStatus::OpenedInstaller { .. } => ("Verified installer opened".into(), p.green),
+        UpdateStatus::Error { message, .. } => (format!("Update check failed: {message}"), p.red),
+    };
+
+    let mut update_actions = row().center_y().gap(6.0);
+    if s.update_release().is_some() {
+        update_actions = update_actions.child(
+            Button::new("View update")
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::Update))
+                .build(k)
+                .key("btn-settings-view-update"),
+        );
+    }
+    update_actions = update_actions.child(
+        Button::new(if matches!(s.update_status, UpdateStatus::Checking) {
+            "Checking..."
+        } else {
+            "Check now"
+        })
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .disabled(s.is_update_busy())
+        .on_press(|s: &mut AppState| s.check_for_updates(true))
+        .build(k)
+        .key("btn-check-updates"),
+    );
+
+    let update_status_row = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(10.0)
+        .child(
+            text(update_status_text)
+                .key("settings-update-status")
+                .font(sans(12.0, 500.0))
+                .color(update_status_color)
+                .wrap()
+                .grow(1.0),
+        )
+        .child(update_actions);
+
+    let updates_section = settings_section(
+        p,
+        "Release channel",
+        col()
+            .w_full()
+            .gap(10.0)
+            .child(auto_check_row)
+            .child(Divider::horizontal().build(k))
+            .child(update_status_row),
+    );
+
     let mut footer_left = row().center_y().gap(8.0).child(
         Button::new("Send test notification")
             .variant(ButtonVariant::Outline)
@@ -2092,7 +2782,10 @@ fn build_settings_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<
                 .child(Divider::horizontal().build(k))
                 .child(proactive_heading)
                 .child(monitoring_section)
-                .child(triggers_section),
+                .child(triggers_section)
+                .child(Divider::horizontal().build(k))
+                .child(updates_heading)
+                .child(updates_section),
         )
         .footer(footer)
         .on_close(|s: &mut AppState| s.close_settings())
@@ -2401,5 +3094,147 @@ mod tests {
         rt.pointer_up(bx, by);
         rt.frame(1.0 / 60.0);
         assert!(rt.find("low-disk-banner").is_none());
+    }
+
+    #[test]
+    fn headless_macos_update_button_and_in_app_install_flow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::core::config::ConfigStore::with_path(tmp.path().join("config.json"));
+        let mut state = AppState::with_config_store(store);
+        state.apply_demo_update_scene(InstallChannel::MacOsApp);
+        state.active_modal = None;
+
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), env);
+        rt.frame(0.0);
+
+        // Toolbar shows the Update button when an update is available.
+        let (ux, uy) = rt
+            .find("btn-update-available")
+            .expect("toolbar update button");
+        rt.pointer_down(ux, uy);
+        rt.pointer_up(ux, uy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.active_modal, Some(ActiveModal::Update));
+
+        // macOS .app offers direct Download & Install, not Nix instructions.
+        assert!(rt.find("update-nix-instructions").is_none());
+        let (ix, iy) = rt
+            .find("update-install-btn")
+            .expect("download & install button");
+        rt.pointer_down(ix, iy);
+        rt.pointer_up(ix, iy);
+        rt.frame(1.0 / 60.0);
+
+        assert!(matches!(
+            rt.state.update_status,
+            UpdateStatus::Downloading { .. }
+        ));
+        assert!(rt.find("update-download-progress").is_some());
+
+        // Cancelling returns cleanly to Available.
+        let (cx, cy) = rt.find("update-cancel-btn").expect("cancel update button");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+        assert!(matches!(rt.state.update_status, UpdateStatus::Available(_)));
+    }
+
+    #[test]
+    fn headless_nix_update_is_notify_only_with_copy_and_release_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::core::config::ConfigStore::with_path(tmp.path().join("config.json"));
+        let mut state = AppState::with_config_store(store);
+        state.apply_demo_update_scene(InstallChannel::Nix);
+        state.active_modal = None;
+
+        let env = Env {
+            system_dark: false,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), env);
+        rt.frame(0.0);
+
+        // Toolbar still surfaces the update notification on Nix.
+        let (ux, uy) = rt
+            .find("btn-update-available")
+            .expect("toolbar update button on Nix");
+        rt.pointer_down(ux, uy);
+        rt.pointer_up(ux, uy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.active_modal, Some(ActiveModal::Update));
+
+        // Nix shows declarative update instructions and NEVER shows in-app install.
+        assert!(rt.find("update-nix-instructions").is_some());
+        assert!(rt.find("update-install-btn").is_none());
+
+        // Copying the nix flake update command works.
+        let (cx, cy) = rt
+            .find("update-copy-nix-cmd")
+            .expect("copy nix command button");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.update_copied_command);
+
+        // Opening the release page dispatches the GitHub URL.
+        let (ox, oy) = rt
+            .find("update-open-release")
+            .expect("open release page button");
+        rt.pointer_down(ox, oy);
+        rt.pointer_up(ox, oy);
+        rt.frame(1.0 / 60.0);
+        let urls = rt.take_url_requests();
+        assert_eq!(urls.len(), 1);
+        assert_eq!(
+            urls[0],
+            "https://github.com/osbyrne/macclean/releases/tag/v0.6.0"
+        );
+
+        // Skipping this version closes the modal and hides the toolbar button.
+        let (sx, sy) = rt.find("update-skip-btn").expect("skip version button");
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.active_modal, None);
+        assert_eq!(
+            rt.state.config.updates.skipped_version.as_deref(),
+            Some("0.6.0")
+        );
+        assert!(rt.find("btn-update-available").is_none());
+    }
+
+    #[test]
+    fn headless_settings_updates_section_and_manual_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::core::config::ConfigStore::with_path(tmp.path().join("config.json"));
+        let mut state = AppState::with_config_store(store);
+        state.apply_demo_scene();
+        state.active_modal = Some(ActiveModal::Settings);
+
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), env);
+        rt.frame(0.0);
+
+        assert!(rt.find("settings-heading-updates").is_some());
+        assert!(rt.find("btn-check-updates").is_some());
+        assert!(rt.state.config.updates.auto_check);
+
+        rt.state.toggle_auto_check_updates();
+        assert!(!rt.state.config.updates.auto_check);
+
+        rt.state.check_for_updates(true);
+        assert_eq!(
+            rt.state.update_status,
+            UpdateStatus::UpToDate {
+                latest_version: current_version().into(),
+            }
+        );
     }
 }

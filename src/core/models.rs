@@ -367,6 +367,31 @@ impl NotificationConfig {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateConfig {
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check: bool,
+    #[serde(default)]
+    pub last_checked_secs: Option<u64>,
+    #[serde(default)]
+    pub skipped_version: Option<String>,
+}
+
+fn default_auto_check_updates() -> bool {
+    true
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            auto_check: default_auto_check_updates(),
+            last_checked_secs: None,
+            skipped_version: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScanThresholds {
     pub js_days: u32,
     pub rust_days: u32,

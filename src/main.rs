@@ -2,6 +2,7 @@
 
 use rune::{App, AppSpec, ColorScheme, MacWindowOptions};
 
+use macclean::core::updater::InstallChannel;
 use macclean::ui::state::{ActiveModal, AppState};
 use macclean::ui::view::{handle_key, view};
 
@@ -19,6 +20,14 @@ fn scene_confirm(s: &mut AppState) {
     s.active_modal = Some(ActiveModal::ConfirmClean);
 }
 
+fn scene_update(s: &mut AppState) {
+    s.apply_demo_update_scene(InstallChannel::MacOsApp);
+}
+
+fn scene_update_nix(s: &mut AppState) {
+    s.apply_demo_update_scene(InstallChannel::Nix);
+}
+
 fn main() {
     if let Some(code) = macclean::core::cli::try_run_cli() {
         std::process::exit(code);
@@ -32,6 +41,8 @@ fn main() {
             ("demo", scene_demo),
             ("settings", scene_settings),
             ("confirm", scene_confirm),
+            ("update", scene_update),
+            ("update-nix", scene_update_nix),
         ],
         on_key: Some(handle_key),
         ..AppSpec::new("MacClean", (960.0, 640.0), AppState::default, view)
@@ -55,6 +66,7 @@ fn main() {
             if !s.has_initial_scan && !s.config.watched_folders.is_empty() {
                 s.scan_now();
             }
+            s.maybe_check_for_updates_on_startup();
         });
     })
     .run();

@@ -62,6 +62,7 @@
         { pkgs, rustPlatform }:
         let
           isLinux = pkgs.stdenv.hostPlatform.isLinux;
+          isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
           linuxRuntimeLibs = pkgs.lib.optionals isLinux [
             pkgs.libxkbcommon
             pkgs.wayland
@@ -81,6 +82,10 @@
         rustPlatform.buildRustPackage {
           pname = "macclean";
           version = cargoToml.package.version;
+
+          # Mark Nix builds so the in-app updater stays notify-only and never
+          # attempts to mutate the read-only /nix/store path.
+          MACCLEAN_INSTALL_CHANNEL = "nix";
 
           src = pkgs.lib.cleanSourceWith {
             src = ./.;
@@ -113,17 +118,33 @@
 
           buildInputs = linuxRuntimeLibs;
 
-          postInstall = pkgs.lib.optionalString isLinux ''
-            wrapProgram $out/bin/MacClean \
-              --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath linuxRuntimeLibs}"
+          postInstall =
+            pkgs.lib.optionalString isLinux ''
+              wrapProgram $out/bin/MacClean \
+                --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath linuxRuntimeLibs}" \
+                --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.curl ]}"
 
-            install -Dm644 packaging/flatpak/com.osbyrne.MacClean.desktop \
-              $out/share/applications/com.osbyrne.MacClean.desktop
-            install -Dm644 packaging/flatpak/com.osbyrne.MacClean.metainfo.xml \
-              $out/share/metainfo/com.osbyrne.MacClean.metainfo.xml
-            install -Dm644 Assets/AppIcon-512.png \
-              $out/share/icons/hicolor/512x512/apps/com.osbyrne.MacClean.png
-          '';
+              install -Dm644 packaging/flatpak/com.osbyrne.MacClean.desktop \
+                $out/share/applications/com.osbyrne.MacClean.desktop
+              install -Dm644 packaging/flatpak/com.osbyrne.MacClean.metainfo.xml \
+                $out/share/metainfo/com.osbyrne.MacClean.metainfo.xml
+              install -Dm644 Assets/AppIcon-512.png \
+                $out/share/icons/hicolor/512x512/apps/com.osbyrne.MacClean.png
+            ''
+            + pkgs.lib.optionalString isDarwin ''
+              appDir="$out/Applications/MacClean.app"
+              mkdir -p "$appDir/Contents/MacOS" "$appDir/Contents/Resources"
+
+              mv "$out/bin/MacClean" "$appDir/Contents/MacOS/MacClean"
+              ln -s "../Applications/MacClean.app/Contents/MacOS/MacClean" "$out/bin/MacClean"
+
+              install -m644 Assets/AppIcon.icns "$appDir/Contents/Resources/AppIcon.icns"
+
+              substitute packaging/macos/Info.plist.in "$appDir/Contents/Info.plist" \
+                --replace-fail "@APP_NAME@" "MacClean" \
+                --replace-fail "@BUNDLE_ID@" "com.osbyrne.MacClean" \
+                --replace-fail "@APP_VERSION@" "${cargoToml.package.version}"
+            '';
 
           meta = with pkgs.lib; {
             description = "Cross-platform developer build artifact and package cache cleaner";

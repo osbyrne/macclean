@@ -26,6 +26,11 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.5.0" date="2026-12-21">
+      <description>
+        <p>Added an in-app updater with SHA-256 verification for macOS and Windows, Nix-aware notify-only updates, and macOS .app bundling in the Nix flake.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-21">
       <description>
         <p>Added proactive background notifications with low disk space alerts and configurable schedules.</p>

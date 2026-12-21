@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use directories::{ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
-use super::models::{CleanMode, NotificationConfig, ScanThresholds};
+use super::models::{CleanMode, NotificationConfig, ScanThresholds, UpdateConfig};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +17,8 @@ pub struct AppConfig {
     pub show_stale_only: bool,
     #[serde(default)]
     pub notifications: NotificationConfig,
+    #[serde(default)]
+    pub updates: UpdateConfig,
 }
 
 impl Default for AppConfig {
@@ -28,6 +30,7 @@ impl Default for AppConfig {
             clean_mode: CleanMode::MoveToTrash,
             show_stale_only: true,
             notifications: NotificationConfig::default(),
+            updates: UpdateConfig::default(),
         }
     }
 }
@@ -204,6 +207,11 @@ mod tests {
             clean_mode: CleanMode::DeletePermanently,
             show_stale_only: false,
             notifications: NotificationConfig::default(),
+            updates: UpdateConfig {
+                auto_check: false,
+                last_checked_secs: Some(1_790_000_000),
+                skipped_version: Some("0.5.0".into()),
+            },
         };
         store.save(&cfg).unwrap();
         let loaded = store.load();
@@ -234,5 +242,8 @@ mod tests {
         assert!(!cfg.notifications.enabled);
         assert_eq!(cfg.notifications.low_disk_threshold_gb, 20);
         assert_eq!(cfg.notifications.min_reclaimable_gb, 1);
+        assert!(cfg.updates.auto_check);
+        assert_eq!(cfg.updates.last_checked_secs, None);
+        assert_eq!(cfg.updates.skipped_version, None);
     }
 }

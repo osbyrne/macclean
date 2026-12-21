@@ -15,6 +15,11 @@ use crate::core::models::{
 };
 use crate::core::scanner::RepoScanner;
 use crate::core::scheduler::{send_notification, sync_scheduler, validate_cron};
+use crate::core::updater::{
+    InstallChannel, InstallOutcome, ReleaseAssetInfo, ReleaseInfo, UpdateCheckResult,
+    UpdateProgress, check_for_updates, current_unix_secs, current_version, detect_install_channel,
+    download_and_install_update, should_auto_check,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriState {
@@ -70,8 +75,35 @@ pub struct PendingExclude {
 pub enum ActiveModal {
     ConfirmClean,
     Settings,
+    Update,
     ExcludeConfirm(PendingExclude),
     ExcludeError(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate {
+        latest_version: String,
+    },
+    Available(ReleaseInfo),
+    Downloading {
+        release: ReleaseInfo,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    Verifying(ReleaseInfo),
+    Installing(ReleaseInfo),
+    OpenedInstaller {
+        release: ReleaseInfo,
+        installer_path: PathBuf,
+    },
+    Error {
+        release: Option<ReleaseInfo>,
+        message: String,
+    },
 }
 
 pub struct AppState {
@@ -97,6 +129,11 @@ pub struct AppState {
     pub notification_feedback: Option<(String, bool)>,
 
     pub active_modal: Option<ActiveModal>,
+
+    pub install_channel: InstallChannel,
+    pub update_status: UpdateStatus,
+    pub update_cancel: Option<Arc<AtomicBool>>,
+    pub update_copied_command: bool,
 
     pub repo_sort: RepoSort,
     pub focused_repo_id: Option<String>,
@@ -137,6 +174,10 @@ impl Default for AppState {
             low_disk_banner_dismissed: false,
             notification_feedback: None,
             active_modal: None,
+            install_channel: detect_install_channel(),
+            update_status: UpdateStatus::Idle,
+            update_cancel: None,
+            update_copied_command: false,
             repo_sort: RepoSort::default(),
             focused_repo_id: None,
             expanded_repo_ids: HashSet::new(),
@@ -181,6 +222,10 @@ impl AppState {
             low_disk_banner_dismissed: false,
             notification_feedback: None,
             active_modal: None,
+            install_channel: detect_install_channel(),
+            update_status: UpdateStatus::Idle,
+            update_cancel: None,
+            update_copied_command: false,
             repo_sort: RepoSort::default(),
             focused_repo_id: None,
             expanded_repo_ids: HashSet::new(),
@@ -837,6 +882,252 @@ impl AppState {
         self.active_modal = None;
     }
 
+    pub fn close_update_modal(&mut self) {
+        self.update_copied_command = false;
+        self.active_modal = None;
+    }
+
+    pub fn toggle_auto_check_updates(&mut self) {
+        self.config.updates.auto_check = !self.config.updates.auto_check;
+        self.save_config();
+    }
+
+    pub fn update_release(&self) -> Option<&ReleaseInfo> {
+        match &self.update_status {
+            UpdateStatus::Available(r)
+            | UpdateStatus::Downloading { release: r, .. }
+            | UpdateStatus::Verifying(r)
+            | UpdateStatus::Installing(r)
+            | UpdateStatus::OpenedInstaller { release: r, .. } => Some(r),
+            UpdateStatus::Error { release, .. } => release.as_ref(),
+            UpdateStatus::Idle | UpdateStatus::Checking | UpdateStatus::UpToDate { .. } => None,
+        }
+    }
+
+    pub fn is_update_busy(&self) -> bool {
+        matches!(
+            self.update_status,
+            UpdateStatus::Checking
+                | UpdateStatus::Downloading { .. }
+                | UpdateStatus::Verifying(_)
+                | UpdateStatus::Installing(_)
+        )
+    }
+
+    pub fn should_show_toolbar_update_button(&self) -> bool {
+        match &self.update_status {
+            UpdateStatus::Available(r) => {
+                self.config.updates.skipped_version.as_deref() != Some(r.version.as_str())
+            }
+            UpdateStatus::Downloading { .. }
+            | UpdateStatus::Verifying(_)
+            | UpdateStatus::Installing(_)
+            | UpdateStatus::OpenedInstaller { .. } => true,
+            UpdateStatus::Idle
+            | UpdateStatus::Checking
+            | UpdateStatus::UpToDate { .. }
+            | UpdateStatus::Error { .. } => false,
+        }
+    }
+
+    pub fn can_self_install_update(&self) -> bool {
+        self.install_channel.supports_in_app_install()
+            && self
+                .update_release()
+                .and_then(|r| r.asset.as_ref())
+                .is_some_and(|a| a.sha256_url.is_some())
+    }
+
+    pub fn maybe_check_for_updates_on_startup(&mut self) {
+        if should_auto_check(
+            self.config.updates.auto_check,
+            self.config.updates.last_checked_secs,
+            current_unix_secs(),
+            self.install_channel,
+        ) {
+            self.check_for_updates(false);
+        }
+    }
+
+    pub fn check_for_updates(&mut self, manual: bool) {
+        if self.is_update_busy() {
+            return;
+        }
+        if manual && self.config.updates.skipped_version.is_some() {
+            self.config.updates.skipped_version = None;
+            if self.now_override.is_none() {
+                self.save_config();
+            }
+        }
+
+        if self.now_override.is_some() {
+            if manual && self.update_release().is_none() {
+                self.update_status = UpdateStatus::UpToDate {
+                    latest_version: current_version().into(),
+                };
+            }
+            return;
+        }
+
+        let channel = self.install_channel;
+        self.update_status = UpdateStatus::Checking;
+
+        if let Some(handle) = self.app_handle.clone() {
+            let _ = rune::task::spawn("macclean update check", move || {
+                let result = check_for_updates(channel, current_version());
+                let checked_at = current_unix_secs();
+                handle.update(move |s, _| {
+                    s.config.updates.last_checked_secs = Some(checked_at);
+                    if s.now_override.is_none() {
+                        s.save_config();
+                    }
+                    match result {
+                        Ok(UpdateCheckResult::UpdateAvailable(info)) => {
+                            s.update_status = UpdateStatus::Available(info);
+                        }
+                        Ok(UpdateCheckResult::UpToDate { latest_version }) => {
+                            s.update_status = UpdateStatus::UpToDate { latest_version };
+                        }
+                        Err(message) => {
+                            if manual {
+                                s.update_status = UpdateStatus::Error {
+                                    release: None,
+                                    message,
+                                };
+                            } else {
+                                s.update_status = UpdateStatus::Idle;
+                            }
+                        }
+                    }
+                });
+            });
+        } else {
+            match check_for_updates(channel, current_version()) {
+                Ok(UpdateCheckResult::UpdateAvailable(info)) => {
+                    self.update_status = UpdateStatus::Available(info);
+                }
+                Ok(UpdateCheckResult::UpToDate { latest_version }) => {
+                    self.update_status = UpdateStatus::UpToDate { latest_version };
+                }
+                Err(message) => {
+                    if manual {
+                        self.update_status = UpdateStatus::Error {
+                            release: None,
+                            message,
+                        };
+                    } else {
+                        self.update_status = UpdateStatus::Idle;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn start_update_install(&mut self) {
+        if self.is_update_busy() || !self.can_self_install_update() {
+            return;
+        }
+        let Some(release) = self.update_release().cloned() else {
+            return;
+        };
+
+        if self.now_override.is_some() {
+            let total = release.asset.as_ref().and_then(|a| a.size);
+            self.update_status = UpdateStatus::Downloading {
+                release,
+                downloaded_bytes: total.map(|t| t / 3).unwrap_or(4_200_000),
+                total_bytes: total,
+            };
+            return;
+        }
+
+        let channel = self.install_channel;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.update_cancel = Some(cancel.clone());
+        let total = release.asset.as_ref().and_then(|a| a.size);
+        self.update_status = UpdateStatus::Downloading {
+            release: release.clone(),
+            downloaded_bytes: 0,
+            total_bytes: total,
+        };
+
+        if let Some(handle) = self.app_handle.clone() {
+            let _ = rune::task::spawn("macclean update install", move || {
+                let progress_handle = handle.clone();
+                let progress_release = release.clone();
+                let res = download_and_install_update(&release, channel, &cancel, |progress| {
+                    let rel = progress_release.clone();
+                    progress_handle.update(move |s, _| match progress {
+                        UpdateProgress::Downloading {
+                            downloaded_bytes,
+                            total_bytes,
+                        } => {
+                            s.update_status = UpdateStatus::Downloading {
+                                release: rel,
+                                downloaded_bytes,
+                                total_bytes,
+                            };
+                        }
+                        UpdateProgress::Verifying => {
+                            s.update_status = UpdateStatus::Verifying(rel);
+                        }
+                        UpdateProgress::Installing => {
+                            s.update_status = UpdateStatus::Installing(rel);
+                        }
+                    });
+                });
+
+                let was_cancelled = cancel.load(Ordering::Relaxed);
+                handle.update(move |s, tx| {
+                    s.update_cancel = None;
+                    match res {
+                        Ok(InstallOutcome::Restarting) => {
+                            s.status_message = "Installing update and restarting...".into();
+                            tx.quit();
+                        }
+                        Ok(InstallOutcome::OpenedInstaller(installer_path)) => {
+                            s.update_status = UpdateStatus::OpenedInstaller {
+                                release,
+                                installer_path,
+                            };
+                        }
+                        Err(message) => {
+                            if was_cancelled {
+                                s.update_status = UpdateStatus::Available(release);
+                            } else {
+                                s.update_status = UpdateStatus::Error {
+                                    release: Some(release),
+                                    message,
+                                };
+                            }
+                        }
+                    }
+                });
+            });
+        }
+    }
+
+    pub fn cancel_update_install(&mut self) {
+        if let Some(cancel) = &self.update_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if self.now_override.is_some()
+            && let Some(release) = self.update_release().cloned()
+        {
+            self.update_status = UpdateStatus::Available(release);
+        }
+    }
+
+    pub fn skip_available_update(&mut self) {
+        if let Some(release) = self.update_release() {
+            self.config.updates.skipped_version = Some(release.version.clone());
+            if self.now_override.is_none() {
+                self.save_config();
+            }
+        }
+        self.close_update_modal();
+    }
+
     pub fn is_custom_cron_valid(&self) -> bool {
         validate_cron(&self.cron_edit.text).is_ok()
     }
@@ -1264,6 +1555,47 @@ impl AppState {
         self.expanded_repo_ids
             .insert("/Users/dev/code/acme-dashboard".into());
         self.status_message = "Found 6 artifact folders across 4 repos".into();
+    }
+
+    /// Populates the demo scene with a mock v0.6.0 release for visual and headless UI tests.
+    pub fn apply_demo_update_scene(&mut self, channel: InstallChannel) {
+        self.apply_demo_scene();
+        self.install_channel = channel;
+        let asset = match channel {
+            InstallChannel::MacOsApp => Some(ReleaseAssetInfo {
+                name: "MacClean-0.6.0.dmg".into(),
+                download_url:
+                    "https://github.com/osbyrne/macclean/releases/download/v0.6.0/MacClean-0.6.0.dmg"
+                        .into(),
+                size: Some(12_800_000),
+                sha256_url: Some(
+                    "https://github.com/osbyrne/macclean/releases/download/v0.6.0/MacClean-0.6.0.dmg.sha256"
+                        .into(),
+                ),
+            }),
+            InstallChannel::WindowsMsi => Some(ReleaseAssetInfo {
+                name: "MacClean-0.6.0-x86_64.msi".into(),
+                download_url:
+                    "https://github.com/osbyrne/macclean/releases/download/v0.6.0/MacClean-0.6.0-x86_64.msi"
+                        .into(),
+                size: Some(9_400_000),
+                sha256_url: Some(
+                    "https://github.com/osbyrne/macclean/releases/download/v0.6.0/MacClean-0.6.0-x86_64.msi.sha256"
+                        .into(),
+                ),
+            }),
+            _ => None,
+        };
+
+        self.update_status = UpdateStatus::Available(ReleaseInfo {
+            version: "0.6.0".into(),
+            tag: "v0.6.0".into(),
+            html_url: "https://github.com/osbyrne/macclean/releases/tag/v0.6.0".into(),
+            body: "What's Changed\n• In-app updater with SHA-256 verification on macOS and Windows\n• Nix-aware update notifications that respect /nix/store immutability\n• Faster parallel cache sizing across watched folders".into(),
+            published_at: Some("2026-12-21T20:00:00Z".into()),
+            asset,
+        });
+        self.active_modal = Some(ActiveModal::Update);
     }
 }
 
