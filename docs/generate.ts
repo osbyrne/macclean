@@ -20,14 +20,10 @@ const html = new HTMLRewriter()
     element(el) {
       const names = el.getAttribute("class")!;
       const classes = names.split(" ").map((name) => {
-        if (!Object.hasOwn(styles, name))
-          throw new Error("Unknown style: " + name);
+        if (!Object.hasOwn(styles, name)) throw new Error("Unknown style: " + name);
         return styles[name as keyof typeof styles];
       });
-      const props = stylex.props(
-        ...classes,
-        el.tagName === "details" && marker,
-      );
+      const props = stylex.props(...classes, el.tagName === "details" && marker);
       el.setAttribute("class", names + " " + (props.className ?? ""));
     },
   })

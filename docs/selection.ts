@@ -27,9 +27,7 @@ export function createSelection(ids: readonly string[]) {
         return { selected, cleared: false };
       }),
     toggleCleanup: Ref.updateAndGet(state, (current) =>
-      current.selected.size === 0
-        ? current
-        : { ...current, cleared: !current.cleared },
+      current.selected.size === 0 ? current : { ...current, cleared: !current.cleared },
     ),
   };
 }

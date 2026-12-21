@@ -256,7 +256,7 @@
 
               docs-typecheck = {
                 enable = true;
-                name = "docs typecheck";
+                name = "docs tsc";
                 entry = toString (
                   pkgs.writeShellScript "docs-typecheck" ''
                     set -euo pipefail
@@ -264,6 +264,22 @@
                     ${pkgs.bun}/bin/bun run check
                   ''
                 );
+                files = "^docs/";
+                pass_filenames = false;
+              };
+
+              docs-oxlint = {
+                enable = true;
+                name = "docs oxlint";
+                entry = "${pkgs.oxlint}/bin/oxlint --deny-warnings docs";
+                files = "^docs/";
+                pass_filenames = false;
+              };
+
+              docs-oxfmt = {
+                enable = true;
+                name = "docs oxfmt";
+                entry = "${pkgs.oxfmt}/bin/oxfmt --check docs";
                 files = "^docs/";
                 pass_filenames = false;
               };
@@ -292,6 +308,8 @@
               pkgs.jq
               pkgs.python3
               pkgs.bun
+              pkgs.oxlint
+              pkgs.oxfmt
             ]
             ++ preCommit.enabledPackages
             ++ linuxRuntimeLibs;

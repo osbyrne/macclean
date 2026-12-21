@@ -5,8 +5,7 @@ const dark = "@media (prefers-color-scheme: dark)";
 
 const flatten = stylex.keyframes({
   from: {
-    transform:
-      "translateY(-28px) perspective(1350px) rotateX(20deg) scale(0.96)",
+    transform: "translateY(-28px) perspective(1350px) rotateX(20deg) scale(0.96)",
   },
   to: { transform: "none" },
 });
@@ -20,8 +19,7 @@ export const styles = stylex.create({
       default: "#141420",
       [dark]: "#f6f7ff",
     },
-    fontFamily:
-      '-apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
+    fontFamily: '-apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
     fontSize: "16px",
     backgroundImage: {
       default: "linear-gradient(white 920px, #fafafd)",
@@ -389,8 +387,7 @@ export const styles = stylex.create({
     color: "white",
     backgroundColor: "#242426",
     borderRadius: "20px",
-    boxShadow:
-      "0 32px 65px -14px #14123d77, 0 0 0 1px #0006, inset 0 1px #ffffff45",
+    boxShadow: "0 32px 65px -14px #14123d77, 0 0 0 1px #0006, inset 0 1px #ffffff45",
     overflow: "hidden",
     fontSize: "14px",
     boxSizing: "border-box",

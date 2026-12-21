@@ -30,21 +30,39 @@
     <meta name="twitter:image" content="https://macclean.osbyrne.workers.dev/share.jpg" />
     <link rel="icon" href="icon.png" />
     <link rel="stylesheet" href="./.site/style.css" />
-    <script id="release-data" type="application/json">{"version":"Latest release","download":"https://github.com/osbyrne/macclean/releases/latest","downloads":{"macos":{"url":"https://github.com/osbyrne/macclean/releases/latest","filename":null,"sha256":null},"windows":{"url":"https://github.com/osbyrne/macclean/releases/latest","filename":null,"sha256":null},"flatpak":{"url":"https://github.com/osbyrne/macclean/releases/latest","filename":null,"sha256":null}}}</script>
+    <script id="release-data" type="application/json">
+      {
+        "version": "Latest release",
+        "download": "https://github.com/osbyrne/macclean/releases/latest",
+        "downloads": {
+          "macos": {
+            "url": "https://github.com/osbyrne/macclean/releases/latest",
+            "filename": null,
+            "sha256": null
+          },
+          "windows": {
+            "url": "https://github.com/osbyrne/macclean/releases/latest",
+            "filename": null,
+            "sha256": null
+          },
+          "flatpak": {
+            "url": "https://github.com/osbyrne/macclean/releases/latest",
+            "filename": null,
+            "sha256": null
+          }
+        }
+      }
+    </script>
     <script type="module" src="./demo.ts"></script>
   </head>
   <body class="body">
     <div class="sky" aria-hidden="true"></div>
     <header class="header">
-      <a class="link brand" href="./"
-        ><img class="icon" src="icon.png" alt="" />MacClean</a
-      >
+      <a class="link brand" href="./"><img class="icon" src="icon.png" alt="" />MacClean</a>
       <nav class="nav">
         <a class="link navLink" href="#downloads">Downloads</a
         ><a class="link navLink" href="#faq">FAQ</a
-        ><a class="link navLink" href="https://github.com/osbyrne/macclean"
-          >GitHub ↗</a
-        >
+        ><a class="link navLink" href="https://github.com/osbyrne/macclean">GitHub ↗</a>
       </nav>
     </header>
     <main>
@@ -84,9 +102,7 @@
               aria-hidden="true"
               hidden
             >
-              <path
-                d="M2 2h7.2v7.2H2zm8.8 0H18v7.2h-7.2zM2 10.8h7.2V18H2zm8.8 0H18V18h-7.2z"
-              />
+              <path d="M2 2h7.2v7.2H2zm8.8 0H18v7.2h-7.2zM2 10.8h7.2V18H2zm8.8 0H18V18h-7.2z" />
             </svg>
             <svg
               class="heroIcon"
@@ -121,7 +137,9 @@
               aria-hidden="true"
             >
               <path d="M10 2v16M3.07 6l13.86 8M16.93 6 3.07 14" />
-              <path d="M7.8 3.6 10 5.8l2.2-2.2M7.8 16.4 10 14.2l2.2 2.2M16.64 8.71l-3-.81.8-3.01M3.36 11.29l3 .81-.8 3.01M16.64 11.29l-3 .81.8 3.01M3.36 8.71l3-.81-.8-3.01" />
+              <path
+                d="M7.8 3.6 10 5.8l2.2-2.2M7.8 16.4 10 14.2l2.2 2.2M16.64 8.71l-3-.81.8-3.01M3.36 11.29l3 .81-.8 3.01M16.64 11.29l-3 .81.8 3.01M3.36 8.71l3-.81-.8-3.01"
+              />
             </svg>
             <code class="heroCode" data-nix-cmd>nix run github:osbyrne/macclean</code>
             <button
@@ -144,9 +162,7 @@
         <div class="bar"><i class="lights"></i>MacClean</div>
         <div class="workspace">
           <aside class="aside">
-            Watched folders<b class="path"
-              ><i class="folder pathFolder"></i>~/code</b
-            >Age thresholds
+            Watched folders<b class="path"><i class="folder pathFolder"></i>~/code</b>Age thresholds
             <dl class="ages">
               <dt>JS / Bun</dt>
               <dd class="age">7d</dd>
@@ -162,41 +178,34 @@
           </aside>
           <div class="panel">
             <div class="row root">
-              <input class="check" id="all" type="checkbox" checked /><label
-                for="all"
+              <input class="check" id="all" type="checkbox" checked /><label for="all"
                 >Repositories</label
-              ><span class="count">5</span
-              ><strong class="size" id="total"></strong>
+              ><span class="count">5</span><strong class="size" id="total"></strong>
             </div>
             <div class="repos" id="repos"></div>
             <template id="project">
               <div>
                 <div class="row repo">
                   <input class="check" type="checkbox" checked />
-                  <button class="button toggle">
-                    <i class="folder"></i><span></span>
-                  </button>
+                  <button class="button toggle"><i class="folder"></i><span></span></button>
                   <strong class="size"></strong>
                 </div>
                 <div data-files>
                   <label class="row file"
-                    ><input
-                      class="check"
-                      type="checkbox"
-                      checked />node_modules<strong class="size"></strong
+                    ><input class="check" type="checkbox" checked />node_modules<strong
+                      class="size"
+                    ></strong
                   ></label>
                   <label class="row file"
-                    ><input
-                      class="check"
-                      type="checkbox"
-                      checked />target<strong class="size"></strong
+                    ><input class="check" type="checkbox" checked />target<strong
+                      class="size"
+                    ></strong
                   ></label>
                 </div>
               </div>
             </template>
             <div class="bottom">
-              <output></output
-              ><button class="button clean">Clean selected</button>
+              <output></output><button class="button clean">Clean selected</button>
             </div>
           </div>
         </div>
@@ -345,7 +354,9 @@
                     stroke-linejoin="round"
                   >
                     <path d="M10 2v16M3.07 6l13.86 8M16.93 6 3.07 14" />
-                    <path d="M7.8 3.6 10 5.8l2.2-2.2M7.8 16.4 10 14.2l2.2 2.2M16.64 8.71l-3-.81.8-3.01M3.36 11.29l3 .81-.8 3.01M16.64 11.29l-3 .81.8 3.01M3.36 8.71l3-.81-.8-3.01" />
+                    <path
+                      d="M7.8 3.6 10 5.8l2.2-2.2M7.8 16.4 10 14.2l2.2 2.2M16.64 8.71l-3-.81.8-3.01M3.36 11.29l3 .81-.8 3.01M16.64 11.29l-3 .81.8 3.01M3.36 8.71l3-.81-.8-3.01"
+                    />
                   </svg>
                 </span>
                 <div>
@@ -356,9 +367,7 @@
               <span class="flakeBadge">Flake</span>
             </div>
             <div class="commandBox">
-              <code class="commandCode" data-nix-cmd
-                >nix run github:osbyrne/macclean</code
-              >
+              <code class="commandCode" data-nix-cmd>nix run github:osbyrne/macclean</code>
               <button
                 class="button copyButton"
                 type="button"
@@ -369,9 +378,7 @@
               </button>
             </div>
             <div class="cardActions">
-              <a
-                class="link cardButtonSecondary"
-                href="https://github.com/osbyrne/macclean#install"
+              <a class="link cardButtonSecondary" href="https://github.com/osbyrne/macclean#install"
                 >NixOS flake setup ↗</a
               >
               <a
@@ -383,15 +390,11 @@
           </article>
         </div>
         <p class="downloadsFoot">
-          <a
-            class="link inlineLink"
-            href="https://github.com/osbyrne/macclean/releases"
+          <a class="link inlineLink" href="https://github.com/osbyrne/macclean/releases"
             >All GitHub releases ↗</a
           >
           ·
-          <a
-            class="link inlineLink"
-            href="https://github.com/osbyrne/macclean#development"
+          <a class="link inlineLink" href="https://github.com/osbyrne/macclean#development"
             >Build from source ↗</a
           >
         </p>
@@ -399,22 +402,20 @@
       <section class="faq" id="faq" aria-label="Frequently asked questions">
         <details class="details">
           <summary class="summary">What can MacClean remove?</summary>
-          MacClean finds dependency folders and build artifacts in JavaScript,
-          Rust, Android, Swift and Python projects. It also offers separate
-          cleanup tools for Bun, Cargo, npm, Xcode, Homebrew, Scoop, Flatpak and
-          Nix.
+          MacClean finds dependency folders and build artifacts in JavaScript, Rust, Android, Swift
+          and Python projects. It also offers separate cleanup tools for Bun, Cargo, npm, Xcode,
+          Homebrew, Scoop, Flatpak and Nix.
         </details>
         <details class="details">
           <summary class="summary">How do I protect active projects?</summary>
-          Set a different age threshold for each ecosystem. Pin a repository or
-          add a <code>.noclean</code> file at its root to keep it out of
-          cleanup.
+          Set a different age threshold for each ecosystem. Pin a repository or add a
+          <code>.noclean</code> file at its root to keep it out of cleanup.
         </details>
         <details class="details">
           <summary class="summary">Can I undo a cleanup?</summary>
-          By default, project folders go to your system Trash or Recycle Bin.
-          You can restore them until you empty it. Permanent deletion and
-          package manager commands can’t be undone this way.
+          By default, project folders go to your system Trash or Recycle Bin. You can restore them
+          until you empty it. Permanent deletion and package manager commands can’t be undone this
+          way.
         </details>
       </section>
     </main>
@@ -436,9 +437,7 @@
           />@osbyrneagain</a
         >
         with care</span
-      ><a
-        class="link navLink"
-        href="https://github.com/osbyrne/macclean/releases"
+      ><a class="link navLink" href="https://github.com/osbyrne/macclean/releases"
         >Release notes ↗</a
       >
     </footer>

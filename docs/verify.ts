@@ -9,13 +9,8 @@ for (const path of files) {
   for (let attempt = 1; attempt <= 8; attempt++) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
-      if (
-        !response.ok ||
-        !Buffer.from(await response.arrayBuffer()).equals(expected)
-      ) {
-        throw new Error(
-          `Deployment mismatch at ${url} (HTTP ${response.status})`,
-        );
+      if (!response.ok || !Buffer.from(await response.arrayBuffer()).equals(expected)) {
+        throw new Error(`Deployment mismatch at ${url} (HTTP ${response.status})`);
       }
       console.log(`Verified ${url}`);
       break;

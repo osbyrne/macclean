@@ -14,8 +14,7 @@ test("falls back cleanly to platform and userAgent strings", () => {
   expect(
     detectOs({
       platform: "MacIntel",
-      userAgent:
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
       maxTouchPoints: 0,
     }),
   ).toBe("macos");
@@ -39,8 +38,7 @@ test("does not treat mobile devices or iPadOS as desktop platforms", () => {
   expect(
     detectOs({
       platform: "MacIntel",
-      userAgent:
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
       maxTouchPoints: 5,
     }),
   ).toBeNull();
@@ -48,8 +46,7 @@ test("does not treat mobile devices or iPadOS as desktop platforms", () => {
   expect(
     detectOs({
       platform: "Linux armv8l",
-      userAgent:
-        "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Mobile",
+      userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Mobile",
     }),
   ).toBeNull();
 

@@ -55,8 +55,7 @@ function resolveAsset(
   const checksumAsset = assets.find((asset) => asset.name === `${file.name}.sha256`);
   const checksumUrl = checksumAsset?.browser_download_url;
   const sha256 =
-    checksumUrl?.startsWith(prefix) &&
-    /^[\w.%+-]+\.sha256$/.test(checksumUrl.slice(prefix.length))
+    checksumUrl?.startsWith(prefix) && /^[\w.%+-]+\.sha256$/.test(checksumUrl.slice(prefix.length))
       ? checksumUrl
       : null;
 
@@ -80,12 +79,9 @@ export function resolveRelease(release: {
     throw new Error("Invalid release tag");
   }
   const clean = version.replace(/^v/, "");
-  const prefix =
-    repository + "/releases/download/" + encodeURIComponent(version) + "/";
+  const prefix = repository + "/releases/download/" + encodeURIComponent(version) + "/";
 
-  const macos = resolveAsset(release.assets, prefix, ".dmg", [
-    `MacClean-${clean}.dmg`,
-  ]);
+  const macos = resolveAsset(release.assets, prefix, ".dmg", [`MacClean-${clean}.dmg`]);
   const windows = resolveAsset(release.assets, prefix, ".msi", [
     `MacClean-${clean}-x86_64.msi`,
     `MacClean-${clean}.msi`,
@@ -103,14 +99,11 @@ export function resolveRelease(release: {
 }
 
 export async function fetchRelease(token?: string): Promise<ResolvedRelease> {
-  const response = await fetch(
-    "https://api.github.com/repos/osbyrne/macclean/releases/latest",
-    {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      cache: "no-store",
-      signal: AbortSignal.timeout(8000),
-    },
-  );
+  const response = await fetch("https://api.github.com/repos/osbyrne/macclean/releases/latest", {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    cache: "no-store",
+    signal: AbortSignal.timeout(8000),
+  });
   if (!response.ok) {
     throw new Error(`GitHub release lookup failed: ${response.status}`);
   }

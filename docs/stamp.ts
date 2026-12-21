@@ -1,8 +1,4 @@
-import {
-  fetchRelease,
-  flatpakInstallCommand,
-  type DownloadTarget,
-} from "./release";
+import { fetchRelease, flatpakInstallCommand, type DownloadTarget } from "./release";
 
 const release = await fetchRelease(process.env.GH_TOKEN);
 const file = Bun.file("dist/index.html");

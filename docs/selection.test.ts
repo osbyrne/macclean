@@ -17,7 +17,5 @@ test("empty selection cannot be cleaned and can be reselected", () => {
   const state = createSelection(ids);
   Effect.runSync(state.select(ids, false));
   expect(Effect.runSync(state.toggleCleanup).cleared).toBe(false);
-  expect(Effect.runSync(state.select(ids, true)).selected).toEqual(
-    new Set(ids),
-  );
+  expect(Effect.runSync(state.select(ids, true)).selected).toEqual(new Set(ids));
 });

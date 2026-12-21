@@ -1,9 +1,4 @@
-import {
-  detectBrowserOs,
-  parsePlatformParam,
-  type DetectedOs,
-  type PlatformId,
-} from "./platform";
+import { detectBrowserOs, parsePlatformParam, type DetectedOs, type PlatformId } from "./platform";
 import {
   fallbackRelease,
   fetchRelease,
@@ -23,8 +18,7 @@ const projects: [string, number][] = [
   ["orbit", 86351872],
   ["relay", 20029440],
 ];
-const size = (n: number) =>
-  n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : Math.round(n / 1e6) + " MB";
+const size = (n: number) => (n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : Math.round(n / 1e6) + " MB");
 const all = document.querySelector<HTMLInputElement>("#all")!;
 const repos = document.querySelector("#repos")!;
 const output = document.querySelector("output")!;
@@ -62,8 +56,7 @@ for (const [name, modules] of projects) {
 }
 
 const files = groups.flatMap((group) => group.files);
-const sum = (items: FileEntry[]) =>
-  size(items.reduce((total, item) => total + item.bytes, 0));
+const sum = (items: FileEntry[]) => size(items.reduce((total, item) => total + item.bytes, 0));
 document.querySelector("#total")!.textContent = sum(files);
 
 const selection = createSelection(files.map((file) => file.id));
@@ -82,8 +75,7 @@ function render(change: typeof selection.read) {
     box.disabled = cleared;
   }
   output.textContent =
-    sum(files.filter((file) => selected.has(file.id))) +
-    (cleared ? " cleared" : " selected");
+    sum(files.filter((file) => selected.has(file.id))) + (cleared ? " cleared" : " selected");
   action.disabled = selected.size === 0;
   action.textContent = cleared ? "Reset" : "Clean selected";
 }
@@ -101,10 +93,7 @@ action.onclick = () => render(selection.toggleCleanup);
 render(selection.read);
 
 // Platform auto-detection and multi-platform download UI.
-const heroCopy: Record<
-  PlatformId,
-  { readonly label: string; readonly detail: string }
-> = {
+const heroCopy: Record<PlatformId, { readonly label: string; readonly detail: string }> = {
   macos: { label: "Download for macOS", detail: "macOS 14+ (.dmg)" },
   windows: { label: "Download for Windows", detail: "Windows x64 (.msi)" },
   flatpak: { label: "Download for Linux", detail: "Linux x64 (.flatpak)" },
@@ -181,18 +170,14 @@ function applyRelease(release: ResolvedRelease) {
     el.textContent = release.version;
   }
 
-  for (const link of document.querySelectorAll<HTMLAnchorElement>(
-    "[data-download]",
-  )) {
+  for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-download]")) {
     const target = link.dataset.download as DownloadTarget | undefined;
     if (target && target in release.downloads) {
       link.href = release.downloads[target].url;
     }
   }
 
-  for (const link of document.querySelectorAll<HTMLAnchorElement>(
-    "[data-checksum]",
-  )) {
+  for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-checksum]")) {
     const target = link.dataset.checksum as DownloadTarget | undefined;
     const sha256 = target ? release.downloads[target]?.sha256 : null;
     if (sha256) {
@@ -237,9 +222,7 @@ async function copyText(text: string): Promise<boolean> {
   return ok;
 }
 
-for (const button of document.querySelectorAll<HTMLButtonElement>(
-  "[data-copy-target]",
-)) {
+for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy-target]")) {
   button.onclick = async () => {
     const kind = button.dataset.copyTarget;
     const text =

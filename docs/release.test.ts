@@ -18,15 +18,7 @@ test("resolves macOS, Windows, Flatpak installers and checksums from the same re
   expect(
     resolveRelease({
       tag_name,
-      assets: [
-        dmgSha,
-        asset("other.dmg"),
-        dmg,
-        msi,
-        msiSha,
-        flatpak,
-        flatpakSha,
-      ],
+      assets: [dmgSha, asset("other.dmg"), dmg, msi, msiSha, flatpak, flatpakSha],
     }),
   ).toEqual({
     version: tag_name,
@@ -68,9 +60,7 @@ test("missing or mismatched installers fall back independently to GitHub's lates
     tag_name,
     assets: [asset("MacClean-1.2.3.dmg")],
   });
-  expect(macOnly.downloads.macos.url).toBe(
-    asset("MacClean-1.2.3.dmg").browser_download_url,
-  );
+  expect(macOnly.downloads.macos.url).toBe(asset("MacClean-1.2.3.dmg").browser_download_url);
   expect(macOnly.downloads.windows).toEqual({
     url: latest,
     filename: null,
@@ -83,19 +73,16 @@ test("missing or mismatched installers fall back independently to GitHub's lates
   });
 
   expect(resolveRelease({ tag_name, assets: [] }).download).toBe(latest);
-  expect(
-    resolveRelease({ tag_name: "v2.0.0", assets: [asset("MacClean.dmg")] })
-      .download,
-  ).toBe(latest);
+  expect(resolveRelease({ tag_name: "v2.0.0", assets: [asset("MacClean.dmg")] }).download).toBe(
+    latest,
+  );
 });
 
 test("formats the Flatpak install command from the resolved filename", () => {
   expect(flatpakInstallCommand("MacClean-0.3.0-x86_64.flatpak")).toBe(
     "flatpak install --user MacClean-0.3.0-x86_64.flatpak",
   );
-  expect(flatpakInstallCommand(null)).toBe(
-    "flatpak install --user MacClean-x86_64.flatpak",
-  );
+  expect(flatpakInstallCommand(null)).toBe("flatpak install --user MacClean-x86_64.flatpak");
 });
 
 test("rejects tags containing HTML", () => {

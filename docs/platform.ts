@@ -23,7 +23,10 @@ export function detectOs(signal: PlatformSignal): DetectedOs | null {
 
   if (/win/i.test(platform) || /windows/i.test(ua)) return "windows";
   if (/mac/i.test(platform) || /macintosh|mac os x/i.test(ua)) return "macos";
-  if (/linux|x11|cros|freebsd|openbsd/i.test(platform) || /linux|x11|cros|freebsd|openbsd/i.test(ua)) {
+  if (
+    /linux|x11|cros|freebsd|openbsd/i.test(platform) ||
+    /linux|x11|cros|freebsd|openbsd/i.test(ua)
+  ) {
     return "flatpak";
   }
 
