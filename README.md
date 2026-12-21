@@ -24,7 +24,8 @@ A cross-platform, native GPU-rendered utility written in **Rust** and **[Rune](h
 
 Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/macclean/releases/latest):
 
-- **macOS**: Download `MacClean-<version>.dmg` and drag **MacClean** to Applications.
+- **macOS (Apple Silicon)**: Download `MacClean-<version>.dmg` and drag **MacClean** to Applications.
+- **macOS (Intel x86_64)**: Download `MacClean-<version>-x86_64.dmg` and drag **MacClean** to Applications.
 - **Windows**: Download and run `MacClean-<version>-x86_64.msi`.
 - **Linux (Flatpak)**: Download `MacClean-<version>-x86_64.flatpak` and install:
   ```sh

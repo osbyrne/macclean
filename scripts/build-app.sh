@@ -7,12 +7,34 @@ BUNDLE_ID="com.osbyrne.MacClean"
 APP_VERSION="${VERSION:-0.5.0}"
 APP_DIR="$ROOT_DIR/$APP_NAME.app"
 INSTALL_DIR="/Applications/$APP_NAME.app"
+TARGET_TRIPLE="${TARGET:-}"
+DO_INSTALL=false
 
-echo "Building $APP_NAME (release)..."
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --install)
+      DO_INSTALL=true
+      shift
+      ;;
+    --target)
+      TARGET_TRIPLE="${2:?Missing target triple after --target}"
+      shift 2
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+echo "Building $APP_NAME (release${TARGET_TRIPLE:+, target=$TARGET_TRIPLE})..."
 cd "$ROOT_DIR"
 
 if [[ -n "${BIN_PATH:-}" && -x "${BIN_PATH}" ]]; then
   echo "Using prebuilt binary at $BIN_PATH"
+elif [[ -n "$TARGET_TRIPLE" ]]; then
+  cargo build --release --locked --target "$TARGET_TRIPLE"
+  BIN_PATH="$ROOT_DIR/target/$TARGET_TRIPLE/release/$APP_NAME"
 else
   cargo build --release --locked
   BIN_PATH="$ROOT_DIR/target/release/$APP_NAME"
@@ -53,7 +75,7 @@ else
   codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR"
 fi
 
-if [[ "${1:-}" == "--install" ]]; then
+if [[ "$DO_INSTALL" == "true" ]]; then
   echo "Installing to $INSTALL_DIR..."
   rm -rf "$INSTALL_DIR"
   cp -R "$APP_DIR" "$INSTALL_DIR"

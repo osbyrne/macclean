@@ -27,7 +27,7 @@ jobs:
           grep -Fq "rev = \"$REV\"" Cargo.toml
 
   build-macos:
-    name: Build macOS DMG
+    name: Build macOS DMGs (arm64 & x86_64)
     needs: check-rune-pin
     runs-on: macos-latest
     steps:
@@ -39,6 +39,7 @@ jobs:
         with:
           toolchain: 1.99.1
           components: clippy, rustfmt
+          targets: x86_64-apple-darwin
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
@@ -49,19 +50,39 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
-      - name: Build MacClean.app
+      - name: Build macOS Apple Silicon DMG
         env:
           TAG: ${{ github.ref_name }}
         run: |
           VERSION="${TAG#v}"
           VERSION="$VERSION" ./scripts/build-app.sh
+          lipo -archs "MacClean.app/Contents/MacOS/MacClean" | grep -qw arm64
 
-      - name: Create DMG
+          DMG_NAME="MacClean-${VERSION}.dmg"
+          STAGING_DIR="$(mktemp -d)"
+
+          cp -R "MacClean.app" "$STAGING_DIR/"
+          ln -s /Applications "$STAGING_DIR/Applications"
+
+          hdiutil create \
+            -volname "MacClean" \
+            -srcfolder "$STAGING_DIR" \
+            -ov \
+            -format UDZO \
+            "$DMG_NAME"
+
+          shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256"
+          rm -rf "$STAGING_DIR"
+
+      - name: Build macOS Intel (x86_64) DMG
         env:
           TAG: ${{ github.ref_name }}
         run: |
           VERSION="${TAG#v}"
-          DMG_NAME="MacClean-${VERSION}.dmg"
+          VERSION="$VERSION" TARGET="x86_64-apple-darwin" ./scripts/build-app.sh
+          lipo -archs "MacClean.app/Contents/MacOS/MacClean" | grep -qw x86_64
+
+          DMG_NAME="MacClean-${VERSION}-x86_64.dmg"
           STAGING_DIR="$(mktemp -d)"
 
           cp -R "MacClean.app" "$STAGING_DIR/"
@@ -272,7 +293,8 @@ jobs:
           cat > release-notes.md <<EOF
           ## Install
 
-          - **macOS**: Download \`MacClean-${TAG#v}.dmg\` and drag **MacClean** to Applications.
+          - **macOS (Apple Silicon)**: Download \`MacClean-${TAG#v}.dmg\` and drag **MacClean** to Applications.
+          - **macOS (Intel x86_64)**: Download \`MacClean-${TAG#v}-x86_64.dmg\` and drag **MacClean** to Applications.
           - **Windows**: Download and run \`MacClean-${TAG#v}-x86_64.msi\`.
           - **Linux (Flatpak)**: Download \`MacClean-${TAG#v}-x86_64.flatpak\` and run:
             \`\`\`sh

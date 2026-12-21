@@ -2,7 +2,7 @@ export const repository = "https://github.com/osbyrne/macclean";
 export const latest = repository + "/releases/latest";
 export const nixRunCommand = "nix run github:osbyrne/macclean";
 
-export type DownloadTarget = "macos" | "windows" | "flatpak";
+export type DownloadTarget = "macos" | "macosX64" | "windows" | "flatpak";
 
 export type ReleaseAsset = {
   readonly name: string;
@@ -26,6 +26,7 @@ export const fallbackRelease: ResolvedRelease = {
   download: latest,
   downloads: {
     macos: { url: latest, filename: null, sha256: null },
+    macosX64: { url: latest, filename: null, sha256: null },
     windows: { url: latest, filename: null, sha256: null },
     flatpak: { url: latest, filename: null, sha256: null },
   },
@@ -36,13 +37,14 @@ function resolveAsset(
   prefix: string,
   extension: ".dmg" | ".msi" | ".flatpak",
   preferredNames: readonly string[],
+  allowSingleFallback = true,
 ): ResolvedAsset {
   const candidates = assets.filter((asset) => asset.name.endsWith(extension));
   const file =
     preferredNames
       .map((name) => candidates.find((asset) => asset.name === name))
       .find((asset): asset is ReleaseAsset => asset !== undefined) ??
-    (candidates.length === 1 ? candidates[0] : undefined);
+    (allowSingleFallback && candidates.length === 1 ? candidates[0] : undefined);
 
   const url = file?.browser_download_url;
   const escapedExt = extension.replace(".", "\\.");
@@ -81,7 +83,18 @@ export function resolveRelease(release: {
   const clean = version.replace(/^v/, "");
   const prefix = repository + "/releases/download/" + encodeURIComponent(version) + "/";
 
-  const macos = resolveAsset(release.assets, prefix, ".dmg", [`MacClean-${clean}.dmg`]);
+  const macos = resolveAsset(release.assets, prefix, ".dmg", [
+    `MacClean-${clean}-aarch64.dmg`,
+    `MacClean-${clean}-arm64.dmg`,
+    `MacClean-${clean}.dmg`,
+  ]);
+  const macosX64 = resolveAsset(
+    release.assets,
+    prefix,
+    ".dmg",
+    [`MacClean-${clean}-x86_64.dmg`, `MacClean-${clean}-intel.dmg`],
+    false,
+  );
   const windows = resolveAsset(release.assets, prefix, ".msi", [
     `MacClean-${clean}-x86_64.msi`,
     `MacClean-${clean}.msi`,
@@ -94,7 +107,7 @@ export function resolveRelease(release: {
   return {
     version,
     download: macos.url,
-    downloads: { macos, windows, flatpak },
+    downloads: { macos, macosX64, windows, flatpak },
   };
 }
 

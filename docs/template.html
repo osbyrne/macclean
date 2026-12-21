@@ -40,6 +40,11 @@
             "filename": null,
             "sha256": null
           },
+          "macosX64": {
+            "url": "https://github.com/osbyrne/macclean/releases/latest",
+            "filename": null,
+            "sha256": null
+          },
           "windows": {
             "url": "https://github.com/osbyrne/macclean/releases/latest",
             "filename": null,
@@ -263,7 +268,7 @@
                 </span>
                 <div>
                   <h3 class="cardTitle">macOS</h3>
-                  <p class="cardMeta">macOS 14+ · Disk image (.dmg)</p>
+                  <p class="cardMeta">macOS 14+ · Apple Silicon &amp; Intel (.dmg)</p>
                 </div>
               </div>
               <span class="detectedBadge" data-detected-badge hidden>Your OS</span>
@@ -273,14 +278,27 @@
                 class="link cardButton"
                 data-download="macos"
                 href="https://github.com/osbyrne/macclean/releases/latest"
-                >Download .dmg</a
+                >Apple Silicon (.dmg)</a
+              >
+              <a
+                class="link cardButtonSecondary"
+                data-download="macosX64"
+                href="https://github.com/osbyrne/macclean/releases/latest"
+                >Intel x86_64 (.dmg)</a
               >
               <a
                 class="link checksumLink"
                 data-checksum="macos"
                 href="https://github.com/osbyrne/macclean/releases/latest"
                 hidden
-                >SHA-256 ↗</a
+                >SHA-256 (arm64) ↗</a
+              >
+              <a
+                class="link checksumLink"
+                data-checksum="macosX64"
+                href="https://github.com/osbyrne/macclean/releases/latest"
+                hidden
+                >SHA-256 (x86_64) ↗</a
               >
             </div>
           </article>

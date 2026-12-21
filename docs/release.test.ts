@@ -7,9 +7,11 @@ const asset = (name: string) => ({
   browser_download_url: `https://github.com/osbyrne/macclean/releases/download/${tag_name}/${name}`,
 });
 
-test("resolves macOS, Windows, Flatpak installers and checksums from the same release", () => {
+test("resolves macOS (arm64 & x86_64), Windows, Flatpak installers and checksums from the same release", () => {
   const dmg = asset("MacClean-1.2.3.dmg");
   const dmgSha = asset("MacClean-1.2.3.dmg.sha256");
+  const dmgX64 = asset("MacClean-1.2.3-x86_64.dmg");
+  const dmgX64Sha = asset("MacClean-1.2.3-x86_64.dmg.sha256");
   const msi = asset("MacClean-1.2.3-x86_64.msi");
   const msiSha = asset("MacClean-1.2.3-x86_64.msi.sha256");
   const flatpak = asset("MacClean-1.2.3-x86_64.flatpak");
@@ -18,7 +20,17 @@ test("resolves macOS, Windows, Flatpak installers and checksums from the same re
   expect(
     resolveRelease({
       tag_name,
-      assets: [dmgSha, asset("other.dmg"), dmg, msi, msiSha, flatpak, flatpakSha],
+      assets: [
+        dmgSha,
+        dmgX64,
+        dmgX64Sha,
+        asset("other.dmg"),
+        dmg,
+        msi,
+        msiSha,
+        flatpak,
+        flatpakSha,
+      ],
     }),
   ).toEqual({
     version: tag_name,
@@ -28,6 +40,11 @@ test("resolves macOS, Windows, Flatpak installers and checksums from the same re
         url: dmg.browser_download_url,
         filename: dmg.name,
         sha256: dmgSha.browser_download_url,
+      },
+      macosX64: {
+        url: dmgX64.browser_download_url,
+        filename: dmgX64.name,
+        sha256: dmgX64Sha.browser_download_url,
       },
       windows: {
         url: msi.browser_download_url,
@@ -51,6 +68,7 @@ test("supports single renamed installers per platform", () => {
 
   expect(resolved.download).toBe(dmg.browser_download_url);
   expect(resolved.downloads.macos.url).toBe(dmg.browser_download_url);
+  expect(resolved.downloads.macosX64.url).toBe(latest);
   expect(resolved.downloads.windows.url).toBe(msi.browser_download_url);
   expect(resolved.downloads.flatpak.url).toBe(flatpak.browser_download_url);
 });

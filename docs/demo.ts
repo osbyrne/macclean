@@ -117,7 +117,16 @@ function readStampedRelease(): ResolvedRelease {
       parsed.downloads?.windows &&
       parsed.downloads?.flatpak
     ) {
-      return parsed as ResolvedRelease;
+      return {
+        version: parsed.version,
+        download: parsed.download ?? parsed.downloads.macos.url,
+        downloads: {
+          macos: parsed.downloads.macos,
+          macosX64: parsed.downloads.macosX64 ?? fallbackRelease.downloads.macosX64,
+          windows: parsed.downloads.windows,
+          flatpak: parsed.downloads.flatpak,
+        },
+      };
     }
   } catch {
     // Fall back to default placeholders if embedded JSON is malformed.

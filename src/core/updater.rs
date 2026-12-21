@@ -358,6 +358,15 @@ pub fn parse_release_response(
     channel: InstallChannel,
     current_ver: &str,
 ) -> Result<UpdateCheckResult, String> {
+    parse_release_response_for_arch(json, channel, current_ver, env::consts::ARCH)
+}
+
+pub fn parse_release_response_for_arch(
+    json: &str,
+    channel: InstallChannel,
+    current_ver: &str,
+    arch: &str,
+) -> Result<UpdateCheckResult, String> {
     let payload: GitHubReleasePayload =
         serde_json::from_str(json).map_err(|e| format!("Invalid release metadata: {e}"))?;
 
@@ -387,7 +396,7 @@ pub fn parse_release_response(
     };
 
     let expected_prefix = format!("{GITHUB_REPO_URL}/releases/download/{tag}/");
-    let asset = match_channel_asset(&payload.assets, &expected_prefix, &version, channel);
+    let asset = match_channel_asset(&payload.assets, &expected_prefix, &version, channel, arch);
     let body = format_release_notes(payload.body.as_deref().unwrap_or(""));
 
     let _ = parsed;
@@ -406,9 +415,29 @@ fn match_channel_asset(
     expected_prefix: &str,
     version: &str,
     channel: InstallChannel,
+    arch: &str,
 ) -> Option<ReleaseAssetInfo> {
     let (ext, preferred): (&str, Vec<String>) = match channel {
-        InstallChannel::MacOsApp => (".dmg", vec![format!("MacClean-{version}.dmg")]),
+        InstallChannel::MacOsApp => {
+            if arch == "x86_64" {
+                (
+                    ".dmg",
+                    vec![
+                        format!("MacClean-{version}-x86_64.dmg"),
+                        format!("MacClean-{version}-intel.dmg"),
+                    ],
+                )
+            } else {
+                (
+                    ".dmg",
+                    vec![
+                        format!("MacClean-{version}-aarch64.dmg"),
+                        format!("MacClean-{version}-arm64.dmg"),
+                        format!("MacClean-{version}.dmg"),
+                    ],
+                )
+            }
+        }
         InstallChannel::WindowsMsi => (
             ".msi",
             vec![
@@ -1427,6 +1456,16 @@ mod tests {
                     "size": 90
                 },
                 {
+                    "name": "MacClean-0.5.0-x86_64.dmg",
+                    "browser_download_url": "https://github.com/osbyrne/macclean/releases/download/v0.5.0/MacClean-0.5.0-x86_64.dmg",
+                    "size": 12456789
+                },
+                {
+                    "name": "MacClean-0.5.0-x86_64.dmg.sha256",
+                    "browser_download_url": "https://github.com/osbyrne/macclean/releases/download/v0.5.0/MacClean-0.5.0-x86_64.dmg.sha256",
+                    "size": 97
+                },
+                {
                     "name": "MacClean-0.5.0-x86_64.msi",
                     "browser_download_url": "https://github.com/osbyrne/macclean/releases/download/v0.5.0/MacClean-0.5.0-x86_64.msi",
                     "size": 9876543
@@ -1439,7 +1478,9 @@ mod tests {
             ]
         }"###;
 
-        let mac = parse_release_response(sample, InstallChannel::MacOsApp, "0.4.0").unwrap();
+        let mac =
+            parse_release_response_for_arch(sample, InstallChannel::MacOsApp, "0.4.0", "aarch64")
+                .unwrap();
         let UpdateCheckResult::UpdateAvailable(info) = mac else {
             panic!("expected update available");
         };
@@ -1448,10 +1489,25 @@ mod tests {
         assert!(info.body.contains("What's Changed"));
         assert!(info.body.contains("• Added updater"));
         assert!(!info.body.contains("macOS stuff"));
-        let asset = info.asset.expect("macOS DMG asset");
+        let asset = info.asset.expect("macOS arm64 DMG asset");
         assert_eq!(asset.name, "MacClean-0.5.0.dmg");
         assert_eq!(asset.size, Some(12_345_678));
         assert!(asset.sha256_url.is_some());
+
+        let mac_x64 =
+            parse_release_response_for_arch(sample, InstallChannel::MacOsApp, "0.4.0", "x86_64")
+                .unwrap();
+        let UpdateCheckResult::UpdateAvailable(x64_info) = mac_x64 else {
+            panic!("expected x86_64 update available");
+        };
+        let x64_asset = x64_info.asset.expect("macOS x86_64 DMG asset");
+        assert_eq!(x64_asset.name, "MacClean-0.5.0-x86_64.dmg");
+        assert!(
+            x64_asset
+                .sha256_url
+                .as_deref()
+                .is_some_and(|u| u.ends_with("MacClean-0.5.0-x86_64.dmg.sha256"))
+        );
 
         let win = parse_release_response(sample, InstallChannel::WindowsMsi, "0.4.0").unwrap();
         let UpdateCheckResult::UpdateAvailable(win_info) = win else {

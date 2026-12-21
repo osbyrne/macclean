@@ -43,6 +43,7 @@ jobs:
         with:
           toolchain: 1.99.1
           components: clippy, rustfmt
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
@@ -53,6 +54,10 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Check macOS x86_64 cross-compilation
+        if: runner.os == 'macOS'
+        run: cargo check --target x86_64-apple-darwin --locked
 
       - name: Run tests
         run: cargo test --locked
