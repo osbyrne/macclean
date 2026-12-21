@@ -107,7 +107,7 @@
               $out/share/applications/com.osbyrne.MacClean.desktop
             install -Dm644 packaging/flatpak/com.osbyrne.MacClean.metainfo.xml \
               $out/share/metainfo/com.osbyrne.MacClean.metainfo.xml
-            install -Dm644 Assets/AppIcon-1024.png \
+            install -Dm644 Assets/AppIcon-512.png \
               $out/share/icons/hicolor/512x512/apps/com.osbyrne.MacClean.png
           '';
 

@@ -24,7 +24,7 @@ modules:
       - install -Dm755 MacClean /app/bin/MacClean
       - install -Dm644 com.osbyrne.MacClean.desktop /app/share/applications/com.osbyrne.MacClean.desktop
       - install -Dm644 com.osbyrne.MacClean.metainfo.xml /app/share/metainfo/com.osbyrne.MacClean.metainfo.xml
-      - install -Dm644 AppIcon-1024.png /app/share/icons/hicolor/512x512/apps/com.osbyrne.MacClean.png
+      - install -Dm644 AppIcon-512.png /app/share/icons/hicolor/512x512/apps/com.osbyrne.MacClean.png
     sources:
       - type: file
         path: ../../target/release/MacClean
@@ -33,4 +33,4 @@ modules:
       - type: file
         path: com.osbyrne.MacClean.metainfo.xml
       - type: file
-        path: ../../Assets/AppIcon-1024.png
+        path: ../../Assets/AppIcon-512.png

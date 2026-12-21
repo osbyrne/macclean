@@ -455,6 +455,26 @@ mod tests {
 
     use super::*;
 
+    fn set_dir_mtime(dir: &Path, time: SystemTime) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            let f = fs::File::options()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(dir)
+                .unwrap();
+            f.set_modified(time).unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            let f = fs::File::open(dir).unwrap();
+            f.set_modified(time).unwrap();
+        }
+    }
+
     fn set_tree_mtime(root: &Path, time: SystemTime) {
         let mut dirs = Vec::new();
         let mut stack = vec![root.to_path_buf()];
@@ -473,9 +493,7 @@ mod tests {
         }
         // Set directory mtimes deepest-first so updating children doesn't overwrite them.
         for dir in dirs.into_iter().rev() {
-            if let Ok(f) = fs::File::open(&dir) {
-                let _ = f.set_modified(time);
-            }
+            set_dir_mtime(&dir, time);
         }
     }
 
