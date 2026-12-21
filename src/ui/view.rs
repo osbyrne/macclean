@@ -440,14 +440,56 @@ fn repositories_section(
     filtered: &[&RepoGroup],
     filtered_total: u64,
 ) -> El {
+    let filter_labels = ["Stale", "All"];
+    let filter_idx = if s.config.show_stale_only {
+        Some(0)
+    } else {
+        Some(1)
+    };
+    let filter_toggle = SegmentedControl::new(&filter_labels, filter_idx)
+        .key("filter-stale-segmented")
+        .label("Filter stale repositories")
+        .fit()
+        .on_pick(|s: &mut AppState, idx: usize, _: &mut Tx| {
+            let stale_only = idx == 0;
+            if s.config.show_stale_only != stale_only {
+                s.config.show_stale_only = stale_only;
+                s.save_config();
+            }
+        })
+        .build(k);
+
+    let sort_btn = Button::new(s.repo_sort.label())
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .leading_with(|ink| icon(&icons::SORT, 12.0).color(ink))
+        .help("Cycle repository sort order (Largest / Oldest / Name)")
+        .on_press(|s: &mut AppState| s.cycle_repo_sort())
+        .build(k)
+        .key("btn-repo-sort");
+
+    let all_expanded = s.are_all_filtered_repos_expanded();
+    let expand_all_btn = Button::new(if all_expanded { "Collapse" } else { "Expand" })
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .help(if all_expanded {
+            "Collapse all repositories"
+        } else {
+            "Expand all repositories"
+        })
+        .disabled(filtered.is_empty())
+        .on_press(|s: &mut AppState| s.toggle_expand_all_repos())
+        .build(k)
+        .key("btn-expand-all");
+
     let header = row()
         .key("repos-header")
         .w_full()
         .pl(30.0)
         .pr(14.0)
-        .py(10.0)
+        .py(9.0)
         .center_y()
-        .gap(10.0)
+        .gap(8.0)
         .hover(p.row_hover)
         .on_press(|s: &mut AppState| s.is_repos_section_expanded = !s.is_repos_section_expanded)
         .child(disclosure_chevron(
@@ -468,22 +510,33 @@ fn repositories_section(
         .child(text("Repositories").font(sans(13.5, 600.0)).color(p.text))
         .child(count_pill(p, filtered.len()))
         .child(el().grow(1.0))
+        .child(filter_toggle)
+        .child(sort_btn)
+        .child(expand_all_btn)
         .child(
-            text(format_bytes(filtered_total))
-                .font(tabular(12.5, 500.0))
-                .color(p.text_secondary),
+            el().min_w(68.0).justify_end().child(
+                text(format_bytes(filtered_total))
+                    .font(tabular(12.5, 500.0))
+                    .color(p.text_secondary),
+            ),
         );
 
     let mut section = col().key("repos-section").w_full().child(header);
 
     if s.is_repos_section_expanded {
         if filtered.is_empty() {
-            section = section.child(empty_repos_view(s, p));
+            section = section.child(empty_repos_view(s, p, k));
         } else {
             let now = s.now();
+            let max_repo_bytes = filtered
+                .iter()
+                .map(|r| r.total_size_bytes())
+                .max()
+                .unwrap_or(1)
+                .max(1);
             let last_idx = filtered.len().saturating_sub(1);
             for (idx, repo) in filtered.iter().enumerate() {
-                section = section.child(repo_row(s, p, k, repo, now));
+                section = section.child(repo_row(s, p, k, repo, now, max_repo_bytes));
                 if idx < last_idx {
                     section = section.child(thin_divider(p, 48.0));
                 }
@@ -500,14 +553,18 @@ fn repo_row(
     k: &Kit,
     repo: &RepoGroup,
     now: std::time::SystemTime,
+    max_repo_bytes: u64,
 ) -> El {
-    let is_expanded = !s.collapsed_repo_ids.contains(&repo.id);
+    let is_expanded = s.is_repo_expanded(&repo.id);
     let repo_id_expand = repo.id.clone();
     let repo_id_chevron = repo.id.clone();
     let repo_id_check = repo.id.clone();
     let repo_id_pin = repo.id.clone();
     let repo_id_exclude = repo.id.clone();
     let days = repo.days_since_activity(now);
+    let total_bytes = repo.total_size_bytes();
+    let selected_bytes = repo.selected_size_bytes();
+    let has_stale = repo.has_stale_artifacts();
 
     let mut name_row = row().center_y().gap(6.0).child(
         text(repo.display_name.as_str())
@@ -522,26 +579,71 @@ fn repo_row(
         );
     }
 
+    // When collapsed, surface unique ecosystem badges inline so users know what is inside.
+    if !is_expanded {
+        let mut seen_kinds = Vec::new();
+        for art in &repo.artifacts {
+            if !seen_kinds.contains(&art.kind) {
+                seen_kinds.push(art.kind);
+                name_row = name_row.child(
+                    Badge::new(art.kind.display_name())
+                        .colors(p.accent.alpha(0.12), p.accent, None)
+                        .build(k),
+                );
+            }
+        }
+        if repo.artifacts.len() > 1 {
+            name_row = name_row.child(
+                text(format!("{} folders", repo.artifacts.len()))
+                    .font(sans(11.0, 400.0))
+                    .color(p.text_muted),
+            );
+        }
+    }
+
     let info_col = col().min_w(0.0).gap(1.0).child(name_row).child(
         text(abbreviate_home(&repo.parent_path))
             .font(sans(11.5, 400.0))
             .color(p.text_muted),
     );
 
-    let exclude_btn = Button::new("Never clean")
-        .variant(ButtonVariant::GhostMuted)
+    let exclude_btn = IconButton::new(&glyphs::EYE_OFF)
+        .label(format!("Never clean {}", repo.display_name))
+        .help("Never clean (add .noclean file)")
+        .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Small)
-        .help("Add a .noclean marker file to skip this repo")
         .disabled(s.is_scanning || s.is_cleaning)
         .on_press(move |s: &mut AppState| s.request_exclude_repo(&repo_id_exclude))
         .build(k)
         .key(format!("exclude-{}", repo.id));
 
-    let age_pill = el().px(8.0).py(2.5).radius(10.0).fill(p.pill_bg).child(
+    let (age_bg, age_fg) = if has_stale {
+        (p.amber.alpha(0.14), p.amber)
+    } else {
+        (p.pill_bg, p.text_secondary)
+    };
+    let age_pill = el().px(8.0).py(2.5).radius(10.0).fill(age_bg).child(
         text(format!("{days}d ago"))
-            .font(tabular(11.5, 400.0))
-            .color(p.text_secondary),
+            .font(tabular(11.5, 500.0))
+            .color(age_fg),
     );
+
+    let bar_ratio = (total_bytes as f32 / max_repo_bytes as f32).clamp(0.04, 1.0);
+    let size_bar = size_proportion_bar(
+        p,
+        bar_ratio,
+        if has_stale { p.accent } else { p.text_muted },
+    );
+
+    let size_label = if selected_bytes > 0 && selected_bytes < total_bytes {
+        format!(
+            "{} / {}",
+            format_bytes(selected_bytes),
+            format_bytes(total_bytes)
+        )
+    } else {
+        format_bytes(total_bytes)
+    };
 
     let pin_icon = if repo.is_pinned {
         &icons::PIN_FILLED
@@ -575,7 +677,7 @@ fn repo_row(
         .pr(14.0)
         .py(9.0)
         .center_y()
-        .gap(10.0)
+        .gap(9.0)
         .hover(p.row_hover)
         .on_press(move |s: &mut AppState| s.toggle_repo_expanded(&repo_id_expand))
         .child(disclosure_chevron(
@@ -594,15 +696,14 @@ fn repo_row(
         ))
         .child(info_col)
         .child(el().grow(1.0))
-        .child(exclude_btn)
         .child(age_pill)
+        .child(size_bar)
         .child(
-            el().min_w(72.0).justify_end().child(
-                text(format_bytes(repo.total_size_bytes()))
-                    .font(tabular(12.5, 500.0))
-                    .color(p.text),
-            ),
+            el().min_w(72.0)
+                .justify_end()
+                .child(text(size_label).font(tabular(12.5, 500.0)).color(p.text)),
         )
+        .child(exclude_btn)
         .child(pin_btn);
 
     let mut group = col()
@@ -706,7 +807,8 @@ fn system_section(
     sys_total: u64,
     has_available_sys: bool,
 ) -> El {
-    let available_count = s.system_items.iter().filter(|i| i.is_available).count();
+    let available = s.available_system_items();
+    let available_count = available.len();
 
     let mut header = row()
         .key("system-header")
@@ -752,11 +854,31 @@ fn system_section(
     let mut section = col().key("system-section").w_full().child(header);
 
     if s.is_system_section_expanded {
-        let last_idx = s.system_items.len().saturating_sub(1);
-        for (idx, item) in s.system_items.iter().enumerate() {
-            section = section.child(system_item_row(p, k, item));
-            if idx < last_idx {
-                section = section.child(thin_divider(p, 56.0));
+        if available.is_empty() {
+            section = section.child(
+                el().w_full().pl(56.0).pr(14.0).py(16.0).child(
+                    text(if s.is_scanning {
+                        "Checking package manager caches..."
+                    } else {
+                        "No package manager caches or cleanup tools detected."
+                    })
+                    .font(sans(12.0, 400.0))
+                    .color(p.text_muted),
+                ),
+            );
+        } else {
+            let max_sys_bytes = available
+                .iter()
+                .filter_map(|i| i.estimated_size_bytes)
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let last_idx = available.len().saturating_sub(1);
+            for (idx, item) in available.iter().enumerate() {
+                section = section.child(system_item_row(p, k, item, max_sys_bytes));
+                if idx < last_idx {
+                    section = section.child(thin_divider(p, 56.0));
+                }
             }
         }
     }
@@ -764,24 +886,38 @@ fn system_section(
     section
 }
 
-fn system_item_row(p: &Palette, k: &Kit, item: &SystemCleanupItem) -> El {
+fn system_item_row(p: &Palette, k: &Kit, item: &SystemCleanupItem, max_sys_bytes: u64) -> El {
     let kind_row = item.id;
     let kind_cb = item.id;
     let is_available = item.is_available;
 
-    let trailing = if let Some(size) = item.estimated_size_bytes {
-        text(format_bytes(size))
-            .font(tabular(12.5, 400.0))
-            .color(p.text_secondary)
-    } else {
-        text(if is_available {
-            "CLI task"
-        } else {
-            "Unavailable"
-        })
-        .font(sans(11.5, 400.0))
-        .color(p.text_muted)
-    };
+    let mut title_row = row().center_y().gap(6.0).child(
+        text(item.title.as_str())
+            .font(sans(13.5, 500.0))
+            .color(if is_available { p.text } else { p.text_muted }),
+    );
+    if item.id.is_cli_task() {
+        title_row = title_row.child(
+            Badge::new("CLI")
+                .colors(p.amber.alpha(0.14), p.amber, None)
+                .build(k),
+        );
+    }
+
+    let detail_col = col()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(title_row)
+        .child(
+            text(item.subtitle.as_str())
+                .font(sans(11.5, 400.0))
+                .color(p.text_secondary),
+        )
+        .child(
+            text(item.command_description.as_str())
+                .font(mono(11.0, 400.0))
+                .color(p.text_muted),
+        );
 
     let mut r = row()
         .key(format!("sys-{}", item.id.id()))
@@ -798,37 +934,59 @@ fn system_item_row(p: &Palette, k: &Kit, item: &SystemCleanupItem) -> El {
             .on_press(move |s: &mut AppState| s.toggle_system_item(kind_row));
     }
 
-    r.child(tri_checkbox(
-        k,
-        format!("sys-cb-{}", item.id.id()),
-        format!("Select {}", item.title),
-        if item.is_selected {
-            TriState::Checked
-        } else {
-            TriState::Unchecked
-        },
-        !is_available,
-        move |s: &mut AppState| s.toggle_system_item(kind_cb),
-    ))
-    .child(
-        col()
-            .gap(2.0)
-            .child(
-                text(item.title.as_str())
-                    .font(sans(13.5, 500.0))
-                    .color(if is_available { p.text } else { p.text_muted }),
-            )
-            .child(
-                text(item.command_description.as_str())
-                    .font(mono(11.5, 400.0))
-                    .color(p.text_secondary),
+    r = r
+        .child(tri_checkbox(
+            k,
+            format!("sys-cb-{}", item.id.id()),
+            format!("Select {}", item.title),
+            if item.is_selected {
+                TriState::Checked
+            } else {
+                TriState::Unchecked
+            },
+            !is_available,
+            move |s: &mut AppState| s.toggle_system_item(kind_cb),
+        ))
+        .child(detail_col)
+        .child(el().grow(1.0));
+
+    if let Some(size) = item.estimated_size_bytes {
+        let ratio = (size as f32 / max_sys_bytes as f32).clamp(0.04, 1.0);
+        r = r.child(size_proportion_bar(p, ratio, p.accent)).child(
+            el().min_w(72.0).justify_end().child(
+                text(format_bytes(size))
+                    .font(tabular(12.5, 500.0))
+                    .color(p.text),
             ),
-    )
-    .child(el().grow(1.0))
-    .child(trailing)
+        );
+    } else {
+        r = r.child(
+            text(if is_available {
+                "CLI task"
+            } else {
+                "Unavailable"
+            })
+            .font(sans(11.5, 400.0))
+            .color(p.text_muted),
+        );
+    }
+
+    r
 }
 
-fn empty_repos_view(s: &AppState, p: &Palette) -> El {
+fn size_proportion_bar(p: &Palette, ratio: f32, fill: Color) -> El {
+    let track_w = 48.0;
+    let fill_w = (track_w * ratio).clamp(3.0, track_w);
+    el().w(track_w)
+        .h(4.0)
+        .radius(2.0)
+        .fill(p.pill_bg)
+        .clip_rounded(2.0)
+        .child(el().w(fill_w).h(4.0).radius(2.0).fill(fill))
+}
+
+fn empty_repos_view(s: &AppState, p: &Palette, k: &Kit) -> El {
+    let _ = k;
     let headline = if s.is_scanning {
         "Scanning..."
     } else {

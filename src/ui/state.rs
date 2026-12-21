@@ -30,6 +30,32 @@ pub enum ThresholdField {
     NixGc,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepoSort {
+    #[default]
+    SizeDesc,
+    AgeDesc,
+    NameAsc,
+}
+
+impl RepoSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            RepoSort::SizeDesc => "Largest",
+            RepoSort::AgeDesc => "Oldest",
+            RepoSort::NameAsc => "Name",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            RepoSort::SizeDesc => RepoSort::AgeDesc,
+            RepoSort::AgeDesc => RepoSort::NameAsc,
+            RepoSort::NameAsc => RepoSort::SizeDesc,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingExclude {
     pub repo_id: String,
@@ -64,7 +90,8 @@ pub struct AppState {
 
     pub active_modal: Option<ActiveModal>,
 
-    pub collapsed_repo_ids: HashSet<String>,
+    pub repo_sort: RepoSort,
+    pub expanded_repo_ids: HashSet<String>,
     pub is_root_expanded: bool,
     pub is_repos_section_expanded: bool,
     pub is_system_section_expanded: bool,
@@ -94,7 +121,8 @@ impl Default for AppState {
             is_search_expanded: false,
             search_edit: TextEdit::new(""),
             active_modal: None,
-            collapsed_repo_ids: HashSet::new(),
+            repo_sort: RepoSort::default(),
+            expanded_repo_ids: HashSet::new(),
             is_root_expanded: true,
             is_repos_section_expanded: true,
             is_system_section_expanded: true,
@@ -129,7 +157,8 @@ impl AppState {
             is_search_expanded: false,
             search_edit: TextEdit::new(""),
             active_modal: None,
-            collapsed_repo_ids: HashSet::new(),
+            repo_sort: RepoSort::default(),
+            expanded_repo_ids: HashSet::new(),
             is_root_expanded: true,
             is_repos_section_expanded: true,
             is_system_section_expanded: true,
@@ -168,7 +197,9 @@ impl AppState {
 
     pub fn filtered_repos(&self) -> Vec<&RepoGroup> {
         let query = self.search_query().trim().to_lowercase();
-        self.repos
+        let now = self.now();
+        let mut list: Vec<&RepoGroup> = self
+            .repos
             .iter()
             .filter(|repo| {
                 if self.config.show_stale_only && !repo.has_stale_artifacts() {
@@ -187,7 +218,71 @@ impl AppState {
                 }
                 true
             })
+            .collect();
+
+        match self.repo_sort {
+            RepoSort::SizeDesc => list.sort_by(|a, b| {
+                b.total_size_bytes()
+                    .cmp(&a.total_size_bytes())
+                    .then_with(|| {
+                        a.display_name
+                            .to_lowercase()
+                            .cmp(&b.display_name.to_lowercase())
+                    })
+            }),
+            RepoSort::AgeDesc => list.sort_by(|a, b| {
+                b.days_since_activity(now)
+                    .cmp(&a.days_since_activity(now))
+                    .then_with(|| b.total_size_bytes().cmp(&a.total_size_bytes()))
+            }),
+            RepoSort::NameAsc => list.sort_by(|a, b| {
+                a.display_name
+                    .to_lowercase()
+                    .cmp(&b.display_name.to_lowercase())
+            }),
+        }
+
+        list
+    }
+
+    pub fn cycle_repo_sort(&mut self) {
+        self.repo_sort = self.repo_sort.next();
+    }
+
+    pub fn available_system_items(&self) -> Vec<&SystemCleanupItem> {
+        self.system_items
+            .iter()
+            .filter(|i| i.is_available)
             .collect()
+    }
+
+    pub fn is_repo_expanded(&self, repo_id: &str) -> bool {
+        self.expanded_repo_ids.contains(repo_id)
+    }
+
+    pub fn are_all_filtered_repos_expanded(&self) -> bool {
+        let filtered = self.filtered_repos();
+        !filtered.is_empty()
+            && filtered
+                .iter()
+                .all(|r| self.expanded_repo_ids.contains(&r.id))
+    }
+
+    pub fn toggle_expand_all_repos(&mut self) {
+        let ids: Vec<String> = self
+            .filtered_repos()
+            .into_iter()
+            .map(|r| r.id.clone())
+            .collect();
+        if self.are_all_filtered_repos_expanded() {
+            for id in ids {
+                self.expanded_repo_ids.remove(&id);
+            }
+        } else {
+            for id in ids {
+                self.expanded_repo_ids.insert(id);
+            }
+        }
     }
 
     pub fn filtered_repos_total_bytes(&self) -> u64 {
@@ -382,8 +477,8 @@ impl AppState {
     }
 
     pub fn toggle_repo_expanded(&mut self, repo_id: &str) {
-        if !self.collapsed_repo_ids.remove(repo_id) {
-            self.collapsed_repo_ids.insert(repo_id.to_string());
+        if !self.expanded_repo_ids.remove(repo_id) {
+            self.expanded_repo_ids.insert(repo_id.to_string());
         }
     }
 
@@ -458,7 +553,7 @@ impl AppState {
         match RepoScanner::new().exclude_repo(&pending.root_path) {
             Ok(()) => {
                 self.repos.retain(|r| r.id != pending.repo_id);
-                self.collapsed_repo_ids.remove(&pending.repo_id);
+                self.expanded_repo_ids.remove(&pending.repo_id);
                 self.status_message = format!("Excluded {} from cleanup", pending.display_name);
             }
             Err(err) => {
@@ -855,6 +950,9 @@ impl AppState {
             ),
         ];
 
+        self.expanded_repo_ids.clear();
+        self.expanded_repo_ids
+            .insert("/Users/dev/code/acme-dashboard".into());
         self.status_message = "Found 6 artifact folders across 4 repos".into();
     }
 }

@@ -47,7 +47,13 @@ pub static REFRESH: Icon = Icon {
 pub static SETTINGS: Icon = Icon {
     name: "mc-settings",
     view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.25"/><path d="M8 2V3.4M8 12.6V14M2 8H3.4M12.6 8H14M3.75 3.75L4.75 4.75M11.25 11.25L12.25 12.25M12.25 3.75L11.25 4.75M4.75 11.25L3.75 12.25" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
+    body: r#"<path d="M6.6 2.1L6.2 3.6A4.7 4.7 0 0 0 4.9 4.3L3.4 3.8L2.0 6.2L3.2 7.2A4.8 4.8 0 0 0 3.2 8.8L2.0 9.8L3.4 12.2L4.9 11.7A4.7 4.7 0 0 0 6.2 12.4L6.6 13.9H9.4L9.8 12.4A4.7 4.7 0 0 0 11.1 11.7L12.6 12.2L14.0 9.8L12.8 8.8A4.8 4.8 0 0 0 12.8 7.2L14.0 6.2L12.6 3.8L11.1 4.3A4.7 4.7 0 0 0 9.8 3.6L9.4 2.1H6.6Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" stroke="currentColor" stroke-width="1.2"/>"#,
+};
+
+pub static SORT: Icon = Icon {
+    name: "mc-sort",
+    view: 16.0,
+    body: r#"<path d="M2.5 4.5H13.5M4.5 8H11.5M6.5 11.5H9.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
 };
 
 pub static PIN: Icon = Icon {
