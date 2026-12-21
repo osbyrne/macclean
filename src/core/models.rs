@@ -141,8 +141,18 @@ pub fn days_between(earlier: SystemTime, later: SystemTime) -> u32 {
 pub enum SystemCleanupKind {
     BunCache,
     CargoCache,
+    CargoSources,
     NpmCache,
+    PnpmStore,
+    YarnCache,
+    GradleCache,
+    UvCache,
+    PipCache,
+    GoCache,
     XcodeDerivedData,
+    XcodeSimulators,
+    XcodeArchives,
+    CocoaPodsCache,
     Homebrew,
     NixGc,
     NixOptimise,
@@ -155,8 +165,18 @@ impl SystemCleanupKind {
         match self {
             SystemCleanupKind::BunCache => "bunCache",
             SystemCleanupKind::CargoCache => "cargoCache",
+            SystemCleanupKind::CargoSources => "cargoSources",
             SystemCleanupKind::NpmCache => "npmCache",
+            SystemCleanupKind::PnpmStore => "pnpmStore",
+            SystemCleanupKind::YarnCache => "yarnCache",
+            SystemCleanupKind::GradleCache => "gradleCache",
+            SystemCleanupKind::UvCache => "uvCache",
+            SystemCleanupKind::PipCache => "pipCache",
+            SystemCleanupKind::GoCache => "goCache",
             SystemCleanupKind::XcodeDerivedData => "xcodeDerivedData",
+            SystemCleanupKind::XcodeSimulators => "xcodeSimulators",
+            SystemCleanupKind::XcodeArchives => "xcodeArchives",
+            SystemCleanupKind::CocoaPodsCache => "cocoapodsCache",
             SystemCleanupKind::Homebrew => "homebrew",
             SystemCleanupKind::NixGc => "nixGC",
             SystemCleanupKind::NixOptimise => "nixOptimise",
@@ -164,6 +184,24 @@ impl SystemCleanupKind {
             SystemCleanupKind::ScoopCache => "scoopCache",
         }
     }
+
+    pub fn is_cli_task(self) -> bool {
+        matches!(
+            self,
+            SystemCleanupKind::Homebrew
+                | SystemCleanupKind::NixGc
+                | SystemCleanupKind::NixOptimise
+                | SystemCleanupKind::FlatpakUnused
+                | SystemCleanupKind::ScoopCache
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskSpace {
+    pub available_bytes: u64,
+    pub total_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,12 +240,15 @@ impl CleanMode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CleanupLogEntry {
     pub id: u64,
     pub timestamp_secs: u64,
     pub target: String,
     pub freed_bytes: Option<u64>,
+    #[serde(default)]
+    pub moved_to_trash: bool,
     pub succeeded: bool,
     pub detail: String,
 }
@@ -220,6 +261,17 @@ impl CleanupLogEntry {
         succeeded: bool,
         detail: impl Into<String>,
     ) -> Self {
+        Self::with_trash_flag(id, target, freed_bytes, false, succeeded, detail)
+    }
+
+    pub fn with_trash_flag(
+        id: u64,
+        target: impl Into<String>,
+        freed_bytes: Option<u64>,
+        moved_to_trash: bool,
+        succeeded: bool,
+        detail: impl Into<String>,
+    ) -> Self {
         let timestamp_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or(Duration::ZERO)
@@ -229,6 +281,7 @@ impl CleanupLogEntry {
             timestamp_secs,
             target: target.into(),
             freed_bytes,
+            moved_to_trash,
             succeeded,
             detail: detail.into(),
         }

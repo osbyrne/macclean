@@ -66,7 +66,11 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 EOF
 
 SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR"
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR"
+else
+  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR"
+fi
 
 if [[ "${1:-}" == "--install" ]]; then
   echo "Installing to $INSTALL_DIR..."

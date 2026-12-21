@@ -4,14 +4,38 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::config::home_dir;
-use super::models::{CleanMode, CleanupLogEntry, SystemCleanupItem, SystemCleanupKind};
+use super::config::{abbreviate_home, home_dir};
+use super::models::{CleanMode, CleanupLogEntry, DiskSpace, SystemCleanupItem, SystemCleanupKind};
 use super::scanner::directory_size;
 
 static NEXT_LOG_ID: AtomicU64 = AtomicU64::new(1);
 
-fn next_log_id() -> u64 {
+pub fn next_log_id() -> u64 {
     NEXT_LOG_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+pub fn advance_log_id_past(max_existing: u64) {
+    let mut current = NEXT_LOG_ID.load(Ordering::Relaxed);
+    let target = max_existing.saturating_add(1);
+    while current < target {
+        match NEXT_LOG_ID.compare_exchange_weak(
+            current,
+            target,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+struct DirCacheSpec {
+    id: SystemCleanupKind,
+    title: &'static str,
+    paths: Vec<PathBuf>,
+    command_description: String,
+    subtitle_hint: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -23,111 +47,237 @@ impl SystemCleaner {
     }
 
     pub fn detect_items(&self, nix_gc_days: u32) -> Vec<SystemCleanupItem> {
-        let mut items = Vec::new();
+        let mut dir_specs: Vec<DirCacheSpec> = Vec::new();
 
-        // 1. Bun Global Cache (macOS, Linux, Windows)
-        let bun_cache = bun_cache_dir();
-        let bun_exists = bun_cache.as_ref().is_some_and(|p| p.exists());
-        let bun_size = bun_cache
-            .as_ref()
-            .filter(|_| bun_exists)
-            .map(|p| directory_size(p));
-        items.push(SystemCleanupItem {
-            id: SystemCleanupKind::BunCache,
-            title: "Bun Global Cache".into(),
-            subtitle: bun_cache
-                .as_ref()
-                .filter(|_| bun_exists)
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Not found".into()),
-            command_description: if cfg!(target_os = "windows") {
-                "Remove %USERPROFILE%\\.bun\\install\\cache".into()
-            } else {
-                "rm -rf ~/.bun/install/cache".into()
-            },
-            estimated_size_bytes: bun_size,
-            is_available: bun_exists && bun_size.unwrap_or(0) > 0,
-            is_selected: false,
-        });
+        // Cross-platform directory caches
+        if let Some(path) = bun_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::BunCache,
+                title: "Bun Global Cache",
+                paths: vec![path],
+                command_description: if cfg!(target_os = "windows") {
+                    "Remove %USERPROFILE%\\.bun\\install\\cache".into()
+                } else {
+                    "rm -rf ~/.bun/install/cache".into()
+                },
+                subtitle_hint: None,
+            });
+        }
 
-        // 2. Cargo Registry Cache (macOS, Linux, Windows)
-        let cargo_cache = cargo_cache_dir();
-        let cargo_exists = cargo_cache.as_ref().is_some_and(|p| p.exists());
-        let cargo_size = cargo_cache
-            .as_ref()
-            .filter(|_| cargo_exists)
-            .map(|p| directory_size(p));
-        items.push(SystemCleanupItem {
-            id: SystemCleanupKind::CargoCache,
-            title: "Cargo Registry Cache".into(),
-            subtitle: cargo_cache
-                .as_ref()
-                .filter(|_| cargo_exists)
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Not found".into()),
-            command_description: if cfg!(target_os = "windows") {
-                "Remove %USERPROFILE%\\.cargo\\registry\\cache".into()
-            } else {
-                "rm -rf ~/.cargo/registry/cache".into()
-            },
-            estimated_size_bytes: cargo_size,
-            is_available: cargo_exists && cargo_size.unwrap_or(0) > 0,
-            is_selected: false,
-        });
+        if let Some(path) = cargo_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::CargoCache,
+                title: "Cargo Registry Cache",
+                paths: vec![path],
+                command_description: if cfg!(target_os = "windows") {
+                    "Remove %USERPROFILE%\\.cargo\\registry\\cache".into()
+                } else {
+                    "rm -rf ~/.cargo/registry/cache".into()
+                },
+                subtitle_hint: None,
+            });
+        }
 
-        // 3. npm Cache (macOS, Linux, Windows)
-        let npm_cache = npm_cache_dir();
-        let npm_exists = npm_cache.as_ref().is_some_and(|p| p.exists());
-        let npm_size = npm_cache
-            .as_ref()
-            .filter(|_| npm_exists)
-            .map(|p| directory_size(p));
-        items.push(SystemCleanupItem {
-            id: SystemCleanupKind::NpmCache,
-            title: "npm Cache".into(),
-            subtitle: npm_cache
-                .as_ref()
-                .filter(|_| npm_exists)
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Not found".into()),
-            command_description: if cfg!(target_os = "windows") {
-                "Remove %LOCALAPPDATA%\\npm-cache".into()
-            } else {
-                "rm -rf ~/.npm/_cacache".into()
-            },
-            estimated_size_bytes: npm_size,
-            is_available: npm_exists && npm_size.unwrap_or(0) > 0,
-            is_selected: false,
-        });
+        let cargo_src_paths = cargo_sources_dirs();
+        if !cargo_src_paths.is_empty() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::CargoSources,
+                title: "Cargo Extracted Sources & Git Checkouts",
+                paths: cargo_src_paths,
+                command_description: if cfg!(target_os = "windows") {
+                    "Remove %USERPROFILE%\\.cargo\\registry\\src & git\\checkouts".into()
+                } else {
+                    "rm -rf ~/.cargo/registry/src ~/.cargo/git/checkouts".into()
+                },
+                subtitle_hint: Some(
+                    "Extracted crate sources and git checkouts (re-extracted on demand)".into(),
+                ),
+            });
+        }
 
-        // 4. Xcode DerivedData (macOS only)
+        if let Some(path) = npm_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::NpmCache,
+                title: "npm Cache",
+                paths: vec![path],
+                command_description: if cfg!(target_os = "windows") {
+                    "Remove %LOCALAPPDATA%\\npm-cache".into()
+                } else {
+                    "rm -rf ~/.npm/_cacache".into()
+                },
+                subtitle_hint: None,
+            });
+        }
+
+        if let Some(path) = pnpm_store_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::PnpmStore,
+                title: "pnpm Content-Addressable Store",
+                paths: vec![path.clone()],
+                command_description: format!("Remove {}", abbreviate_home(&path.to_string_lossy())),
+                subtitle_hint: None,
+            });
+        }
+
+        if let Some(path) = yarn_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::YarnCache,
+                title: "Yarn Cache",
+                paths: vec![path.clone()],
+                command_description: format!("Remove {}", abbreviate_home(&path.to_string_lossy())),
+                subtitle_hint: None,
+            });
+        }
+
+        if let Some(path) = gradle_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::GradleCache,
+                title: "Gradle Global Cache",
+                paths: vec![path],
+                command_description: if cfg!(target_os = "windows") {
+                    "Remove %USERPROFILE%\\.gradle\\caches".into()
+                } else {
+                    "rm -rf ~/.gradle/caches".into()
+                },
+                subtitle_hint: None,
+            });
+        }
+
+        if let Some(path) = uv_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::UvCache,
+                title: "uv Python Cache",
+                paths: vec![path.clone()],
+                command_description: format!("Remove {}", abbreviate_home(&path.to_string_lossy())),
+                subtitle_hint: None,
+            });
+        }
+
+        if let Some(path) = pip_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::PipCache,
+                title: "pip Wheel & HTTP Cache",
+                paths: vec![path.clone()],
+                command_description: format!("Remove {}", abbreviate_home(&path.to_string_lossy())),
+                subtitle_hint: None,
+            });
+        }
+
+        if let Some(path) = go_cache_dir() {
+            dir_specs.push(DirCacheSpec {
+                id: SystemCleanupKind::GoCache,
+                title: "Go Build Cache",
+                paths: vec![path.clone()],
+                command_description: format!("Remove {}", abbreviate_home(&path.to_string_lossy())),
+                subtitle_hint: None,
+            });
+        }
+
         #[cfg(target_os = "macos")]
         {
-            let derived = xcode_derived_data_dir();
-            let exists = derived.as_ref().is_some_and(|p| p.exists());
-            let size = derived
+            if let Some(path) = xcode_derived_data_dir() {
+                dir_specs.push(DirCacheSpec {
+                    id: SystemCleanupKind::XcodeDerivedData,
+                    title: "Xcode DerivedData",
+                    paths: vec![path],
+                    command_description: "rm -rf ~/Library/Developer/Xcode/DerivedData".into(),
+                    subtitle_hint: None,
+                });
+            }
+            if let Some(path) = xcode_archives_dir() {
+                dir_specs.push(DirCacheSpec {
+                    id: SystemCleanupKind::XcodeArchives,
+                    title: "Xcode Archives",
+                    paths: vec![path],
+                    command_description: "rm -rf ~/Library/Developer/Xcode/Archives".into(),
+                    subtitle_hint: Some("Old .xcarchive builds".into()),
+                });
+            }
+            if let Some(path) = cocoapods_cache_dir() {
+                dir_specs.push(DirCacheSpec {
+                    id: SystemCleanupKind::CocoaPodsCache,
+                    title: "CocoaPods Cache",
+                    paths: vec![path],
+                    command_description: "rm -rf ~/Library/Caches/CocoaPods".into(),
+                    subtitle_hint: None,
+                });
+            }
+        }
+
+        // Measure all existing directory caches in parallel for fast detection.
+        let mut items: Vec<SystemCleanupItem> = std::thread::scope(|scope| {
+            let handles: Vec<_> = dir_specs
+                .into_iter()
+                .map(|spec| {
+                    scope.spawn(move || {
+                        let existing: Vec<PathBuf> =
+                            spec.paths.into_iter().filter(|p| p.exists()).collect();
+                        let total_size = if existing.is_empty() {
+                            None
+                        } else {
+                            let bytes: u64 = existing.iter().map(|p| directory_size(p)).sum();
+                            Some(bytes)
+                        };
+                        let is_available = total_size.unwrap_or(0) > 0;
+                        let subtitle = if let Some(hint) = spec.subtitle_hint
+                            && is_available
+                        {
+                            hint
+                        } else if !existing.is_empty() {
+                            existing
+                                .iter()
+                                .map(|p| abbreviate_home(&p.to_string_lossy()))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        } else {
+                            "Not found".into()
+                        };
+                        SystemCleanupItem {
+                            id: spec.id,
+                            title: spec.title.into(),
+                            subtitle,
+                            command_description: spec.command_description,
+                            estimated_size_bytes: total_size,
+                            is_available,
+                            is_selected: false,
+                        }
+                    })
+                })
+                .collect();
+
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+
+        // macOS Simulator caches & unavailable simulators
+        #[cfg(target_os = "macos")]
+        {
+            let sim_cache = xcode_simulator_cache_dir();
+            let sim_cache_exists = sim_cache.as_ref().is_some_and(|p| p.exists());
+            let sim_size = sim_cache
                 .as_ref()
-                .filter(|_| exists)
+                .filter(|_| sim_cache_exists)
                 .map(|p| directory_size(p));
+            let has_xcrun = find_host_executable("xcrun", &["/usr/bin/xcrun"]).is_some();
             items.push(SystemCleanupItem {
-                id: SystemCleanupKind::XcodeDerivedData,
-                title: "Xcode DerivedData".into(),
-                subtitle: derived
-                    .as_ref()
-                    .filter(|_| exists)
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Not found".into()),
-                command_description: "rm -rf ~/Library/Developer/Xcode/DerivedData".into(),
-                estimated_size_bytes: size,
-                is_available: exists && size.unwrap_or(0) > 0,
+                id: SystemCleanupKind::XcodeSimulators,
+                title: "Xcode Simulators & Caches".into(),
+                subtitle: if has_xcrun || sim_cache_exists {
+                    "Delete unavailable simulators and CoreSimulator caches".into()
+                } else {
+                    "Xcode command line tools not found".into()
+                },
+                command_description:
+                    "xcrun simctl delete unavailable && rm -rf CoreSimulator/Caches".into(),
+                estimated_size_bytes: sim_size.filter(|&b| b > 0),
+                is_available: has_xcrun || sim_size.unwrap_or(0) > 0,
                 is_selected: false,
             });
         }
 
-        // 5. Homebrew Cleanup (macOS & Linux)
+        // Homebrew Cleanup (macOS & Linux)
         #[cfg(not(target_os = "windows"))]
         {
-            let brew = find_executable(
+            let brew = find_host_executable(
                 "brew",
                 &[
                     "/opt/homebrew/bin/brew",
@@ -150,10 +300,10 @@ impl SystemCleaner {
             });
         }
 
-        // 6. Nix Garbage Collection & Store Optimise (macOS & Linux)
+        // Nix Garbage Collection & Store Optimise (macOS & Linux)
         #[cfg(not(target_os = "windows"))]
         {
-            let nix_gc = find_executable(
+            let nix_gc = find_host_executable(
                 "nix-collect-garbage",
                 &[
                     "/nix/var/nix/profiles/default/bin/nix-collect-garbage",
@@ -176,7 +326,7 @@ impl SystemCleaner {
                 is_selected: false,
             });
 
-            let nix = find_executable(
+            let nix = find_host_executable(
                 "nix",
                 &[
                     "/nix/var/nix/profiles/default/bin/nix",
@@ -198,10 +348,10 @@ impl SystemCleaner {
             });
         }
 
-        // 7. Flatpak Unused Runtimes (Linux only)
+        // Flatpak Unused Runtimes (Linux only)
         #[cfg(target_os = "linux")]
         {
-            let flatpak = find_executable("flatpak", &["/usr/bin/flatpak"]);
+            let flatpak = find_host_executable("flatpak", &["/usr/bin/flatpak"]);
             items.push(SystemCleanupItem {
                 id: SystemCleanupKind::FlatpakUnused,
                 title: "Flatpak Unused Runtimes".into(),
@@ -217,10 +367,10 @@ impl SystemCleaner {
             });
         }
 
-        // 8. Scoop Cache (Windows only)
+        // Scoop Cache (Windows only)
         #[cfg(target_os = "windows")]
         {
-            let scoop = find_executable("scoop", &[]);
+            let scoop = find_host_executable("scoop", &[]);
             items.push(SystemCleanupItem {
                 id: SystemCleanupKind::ScoopCache,
                 title: "Scoop Download Cache".into(),
@@ -237,6 +387,19 @@ impl SystemCleaner {
         }
 
         let _ = nix_gc_days;
+
+        // Sort available items first, largest caches at the top, CLI tasks after.
+        items.sort_by(|lhs, rhs| {
+            rhs.is_available
+                .cmp(&lhs.is_available)
+                .then_with(|| {
+                    rhs.estimated_size_bytes
+                        .unwrap_or(0)
+                        .cmp(&lhs.estimated_size_bytes.unwrap_or(0))
+                })
+                .then_with(|| lhs.title.cmp(&rhs.title))
+        });
+
         items
     }
 
@@ -249,15 +412,16 @@ impl SystemCleaner {
         let target = path.to_string_lossy().into_owned();
         match mode {
             CleanMode::MoveToTrash => match rune::trash_paths([path]) {
-                Ok(()) => CleanupLogEntry::new(
+                Ok(()) => CleanupLogEntry::with_trash_flag(
                     next_log_id(),
                     target,
                     Some(expected_size),
                     true,
+                    true,
                     if cfg!(target_os = "windows") {
-                        "Moved to Recycle Bin"
+                        "Moved to Recycle Bin (empty Recycle Bin to reclaim space)"
                     } else {
-                        "Moved to Trash"
+                        "Moved to Trash (empty Trash to reclaim space)"
                     },
                 ),
                 Err(err) => {
@@ -279,63 +443,165 @@ impl SystemCleaner {
         }
     }
 
+    fn delete_directories(
+        &self,
+        paths: &[PathBuf],
+        title: &str,
+        mode: CleanMode,
+        expected_size: u64,
+    ) -> CleanupLogEntry {
+        let existing: Vec<&PathBuf> = paths.iter().filter(|p| p.exists()).collect();
+        if existing.is_empty() {
+            return CleanupLogEntry::new(next_log_id(), title, Some(0), true, "Already clean");
+        }
+        if existing.len() == 1 {
+            return self.delete_directory(existing[0], mode, expected_size);
+        }
+
+        match mode {
+            CleanMode::MoveToTrash => {
+                let refs: Vec<&Path> = existing.iter().map(|p| p.as_path()).collect();
+                match rune::trash_paths(refs) {
+                    Ok(()) => CleanupLogEntry::with_trash_flag(
+                        next_log_id(),
+                        title,
+                        Some(expected_size),
+                        true,
+                        true,
+                        if cfg!(target_os = "windows") {
+                            "Moved to Recycle Bin (empty Recycle Bin to reclaim space)"
+                        } else {
+                            "Moved to Trash (empty Trash to reclaim space)"
+                        },
+                    ),
+                    Err(err) => {
+                        CleanupLogEntry::new(next_log_id(), title, None, false, err.to_string())
+                    }
+                }
+            }
+            CleanMode::DeletePermanently => {
+                let mut errors = Vec::new();
+                for path in existing {
+                    if let Err(err) = remove_dir_all_force(path) {
+                        errors.push(format!("{}: {err}", path.display()));
+                    }
+                }
+                if errors.is_empty() {
+                    CleanupLogEntry::new(
+                        next_log_id(),
+                        title,
+                        Some(expected_size),
+                        true,
+                        "Deleted permanently",
+                    )
+                } else {
+                    CleanupLogEntry::new(next_log_id(), title, None, false, errors.join("; "))
+                }
+            }
+        }
+    }
+
     pub fn run_system_cleanup(
         &self,
         item: &SystemCleanupItem,
         mode: CleanMode,
         nix_gc_days: u32,
     ) -> CleanupLogEntry {
+        let expected = item.estimated_size_bytes.unwrap_or(0);
         match item.id {
             SystemCleanupKind::BunCache => match bun_cache_dir() {
-                Some(path) => {
-                    self.delete_directory(&path, mode, item.estimated_size_bytes.unwrap_or(0))
-                }
-                None => CleanupLogEntry::new(
-                    next_log_id(),
-                    &item.title,
-                    None,
-                    false,
-                    "Home directory not found",
-                ),
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
             },
             SystemCleanupKind::CargoCache => match cargo_cache_dir() {
-                Some(path) => {
-                    self.delete_directory(&path, mode, item.estimated_size_bytes.unwrap_or(0))
-                }
-                None => CleanupLogEntry::new(
-                    next_log_id(),
-                    &item.title,
-                    None,
-                    false,
-                    "Cargo cache directory not found",
-                ),
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
             },
+            SystemCleanupKind::CargoSources => {
+                let dirs = cargo_sources_dirs();
+                self.delete_directories(&dirs, &item.title, mode, expected)
+            }
             SystemCleanupKind::NpmCache => match npm_cache_dir() {
-                Some(path) => {
-                    self.delete_directory(&path, mode, item.estimated_size_bytes.unwrap_or(0))
-                }
-                None => CleanupLogEntry::new(
-                    next_log_id(),
-                    &item.title,
-                    None,
-                    false,
-                    "npm cache directory not found",
-                ),
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::PnpmStore => match pnpm_store_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::YarnCache => match yarn_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::GradleCache => match gradle_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::UvCache => match uv_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::PipCache => match pip_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::GoCache => match go_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
             },
             SystemCleanupKind::XcodeDerivedData => match xcode_derived_data_dir() {
-                Some(path) => {
-                    self.delete_directory(&path, mode, item.estimated_size_bytes.unwrap_or(0))
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::XcodeArchives => match xcode_archives_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::CocoaPodsCache => match cocoapods_cache_dir() {
+                Some(path) => self.delete_directory(&path, mode, expected),
+                None => missing_dir_entry(&item.title),
+            },
+            SystemCleanupKind::XcodeSimulators => {
+                let mut details = Vec::new();
+                let mut all_ok = true;
+                let mut trashed = false;
+                if let Some(xcrun) = find_host_executable("xcrun", &["/usr/bin/xcrun"]) {
+                    let cli_res =
+                        run_host_process(&xcrun, &["simctl", "delete", "unavailable"], &item.title);
+                    if !cli_res.succeeded {
+                        all_ok = false;
+                    }
+                    details.push(cli_res.detail);
                 }
-                None => CleanupLogEntry::new(
+                if let Some(cache) = xcode_simulator_cache_dir()
+                    && cache.exists()
+                {
+                    let dir_res = self.delete_directory(&cache, mode, expected);
+                    if !dir_res.succeeded {
+                        all_ok = false;
+                    }
+                    trashed = dir_res.moved_to_trash;
+                    details.push(dir_res.detail);
+                }
+                CleanupLogEntry::with_trash_flag(
                     next_log_id(),
                     &item.title,
-                    None,
-                    false,
-                    "DerivedData directory not found",
-                ),
-            },
+                    if all_ok && expected > 0 {
+                        Some(expected)
+                    } else {
+                        None
+                    },
+                    trashed,
+                    all_ok,
+                    if details.is_empty() {
+                        "Completed".into()
+                    } else {
+                        details.join("; ")
+                    },
+                )
+            }
             SystemCleanupKind::Homebrew => {
-                let Some(brew) = find_executable(
+                let Some(brew) = find_host_executable(
                     "brew",
                     &[
                         "/opt/homebrew/bin/brew",
@@ -351,10 +617,10 @@ impl SystemCleaner {
                         "brew not found",
                     );
                 };
-                run_process(&brew, &["cleanup", "--prune=all"], &item.title)
+                run_host_process(&brew, &["cleanup", "--prune=all"], &item.title)
             }
             SystemCleanupKind::NixGc => {
-                let Some(nix_gc) = find_executable(
+                let Some(nix_gc) = find_host_executable(
                     "nix-collect-garbage",
                     &[
                         "/nix/var/nix/profiles/default/bin/nix-collect-garbage",
@@ -370,10 +636,10 @@ impl SystemCleaner {
                     );
                 };
                 let age = format!("{nix_gc_days}d");
-                run_process(&nix_gc, &["--delete-older-than", &age], &item.title)
+                run_host_process(&nix_gc, &["--delete-older-than", &age], &item.title)
             }
             SystemCleanupKind::NixOptimise => {
-                let Some(nix) = find_executable(
+                let Some(nix) = find_host_executable(
                     "nix",
                     &[
                         "/nix/var/nix/profiles/default/bin/nix",
@@ -388,10 +654,10 @@ impl SystemCleaner {
                         "nix not found",
                     );
                 };
-                run_process(&nix, &["store", "optimise"], &item.title)
+                run_host_process(&nix, &["store", "optimise"], &item.title)
             }
             SystemCleanupKind::FlatpakUnused => {
-                let Some(flatpak) = find_executable("flatpak", &["/usr/bin/flatpak"]) else {
+                let Some(flatpak) = find_host_executable("flatpak", &["/usr/bin/flatpak"]) else {
                     return CleanupLogEntry::new(
                         next_log_id(),
                         &item.title,
@@ -400,10 +666,10 @@ impl SystemCleaner {
                         "flatpak not found",
                     );
                 };
-                run_process(&flatpak, &["uninstall", "--unused", "-y"], &item.title)
+                run_host_process(&flatpak, &["uninstall", "--unused", "-y"], &item.title)
             }
             SystemCleanupKind::ScoopCache => {
-                let Some(scoop) = find_executable("scoop", &[]) else {
+                let Some(scoop) = find_host_executable("scoop", &[]) else {
                     return CleanupLogEntry::new(
                         next_log_id(),
                         &item.title,
@@ -412,9 +678,71 @@ impl SystemCleaner {
                         "scoop not found",
                     );
                 };
-                run_process(&scoop, &["cache", "rm", "*"], &item.title)
+                run_host_process(&scoop, &["cache", "rm", "*"], &item.title)
             }
         }
+    }
+}
+
+fn missing_dir_entry(title: &str) -> CleanupLogEntry {
+    CleanupLogEntry::new(
+        next_log_id(),
+        title,
+        None,
+        false,
+        "Cache directory not found",
+    )
+}
+
+/// Queries available and total bytes on the filesystem hosting `path`.
+pub fn disk_space_for_path(path: &Path) -> Option<DiskSpace> {
+    #[cfg(unix)]
+    {
+        let output = Command::new("df").arg("-kP").arg(path).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let data_line = stdout.lines().nth(1)?;
+        let cols: Vec<&str> = data_line.split_whitespace().collect();
+        if cols.len() < 4 {
+            return None;
+        }
+        let total_kb: u64 = cols[1].parse().ok()?;
+        let avail_kb: u64 = cols[3].parse().ok()?;
+        Some(DiskSpace {
+            available_bytes: avail_kb.saturating_mul(1024),
+            total_bytes: total_kb.saturating_mul(1024),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Opens the system Trash / Recycle Bin folder so the user can review and empty it safely.
+pub fn open_trash() -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let trash = home_dir()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "home not found"))?
+            .join(".Trash");
+        Command::new("open").arg(trash).spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open").arg("trash:///").spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer.exe")
+            .arg("shell:RecycleBinFolder")
+            .spawn()?;
+        Ok(())
     }
 }
 
@@ -422,13 +750,27 @@ fn bun_cache_dir() -> Option<PathBuf> {
     Some(home_dir()?.join(".bun").join("install").join("cache"))
 }
 
-fn cargo_cache_dir() -> Option<PathBuf> {
+fn cargo_home_dir() -> Option<PathBuf> {
     if let Ok(cargo_home) = env::var("CARGO_HOME")
         && !cargo_home.is_empty()
     {
-        return Some(PathBuf::from(cargo_home).join("registry").join("cache"));
+        return Some(PathBuf::from(cargo_home));
     }
-    Some(home_dir()?.join(".cargo").join("registry").join("cache"))
+    Some(home_dir()?.join(".cargo"))
+}
+
+fn cargo_cache_dir() -> Option<PathBuf> {
+    Some(cargo_home_dir()?.join("registry").join("cache"))
+}
+
+fn cargo_sources_dirs() -> Vec<PathBuf> {
+    let Some(cargo_home) = cargo_home_dir() else {
+        return Vec::new();
+    };
+    vec![
+        cargo_home.join("registry").join("src"),
+        cargo_home.join("git").join("checkouts"),
+    ]
 }
 
 fn npm_cache_dir() -> Option<PathBuf> {
@@ -447,6 +789,129 @@ fn npm_cache_dir() -> Option<PathBuf> {
     }
 }
 
+fn pnpm_store_dir() -> Option<PathBuf> {
+    if let Ok(store) = env::var("PNPM_HOME")
+        && !store.is_empty()
+    {
+        let p = PathBuf::from(store).join("store");
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some(home_dir()?.join("Library").join("pnpm").join("store"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local_app_data) = env::var("LOCALAPPDATA")
+            && !local_app_data.is_empty()
+        {
+            return Some(PathBuf::from(local_app_data).join("pnpm").join("store"));
+        }
+        Some(
+            home_dir()?
+                .join("AppData")
+                .join("Local")
+                .join("pnpm")
+                .join("store"),
+        )
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        if let Ok(xdg_data) = env::var("XDG_DATA_HOME")
+            && !xdg_data.is_empty()
+        {
+            return Some(PathBuf::from(xdg_data).join("pnpm").join("store"));
+        }
+        Some(
+            home_dir()?
+                .join(".local")
+                .join("share")
+                .join("pnpm")
+                .join("store"),
+        )
+    }
+}
+
+fn platform_cache_dir(mac_rel: &[&str], linux_rel: &[&str], win_rel: &[&str]) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (linux_rel, win_rel);
+        let mut p = home_dir()?.join("Library").join("Caches");
+        for seg in mac_rel {
+            p.push(seg);
+        }
+        Some(p)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (mac_rel, linux_rel);
+        let mut p = if let Ok(local) = env::var("LOCALAPPDATA")
+            && !local.is_empty()
+        {
+            PathBuf::from(local)
+        } else {
+            home_dir()?.join("AppData").join("Local")
+        };
+        for seg in win_rel {
+            p.push(seg);
+        }
+        Some(p)
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = (mac_rel, win_rel);
+        let mut p = if let Ok(xdg_cache) = env::var("XDG_CACHE_HOME")
+            && !xdg_cache.is_empty()
+        {
+            PathBuf::from(xdg_cache)
+        } else {
+            home_dir()?.join(".cache")
+        };
+        for seg in linux_rel {
+            p.push(seg);
+        }
+        Some(p)
+    }
+}
+
+fn yarn_cache_dir() -> Option<PathBuf> {
+    platform_cache_dir(&["Yarn"], &["yarn"], &["Yarn", "Cache"])
+}
+
+fn gradle_cache_dir() -> Option<PathBuf> {
+    if let Ok(gradle_home) = env::var("GRADLE_USER_HOME")
+        && !gradle_home.is_empty()
+    {
+        return Some(PathBuf::from(gradle_home).join("caches"));
+    }
+    Some(home_dir()?.join(".gradle").join("caches"))
+}
+
+fn uv_cache_dir() -> Option<PathBuf> {
+    if let Ok(uv_cache) = env::var("UV_CACHE_DIR")
+        && !uv_cache.is_empty()
+    {
+        return Some(PathBuf::from(uv_cache));
+    }
+    platform_cache_dir(&["uv"], &["uv"], &["uv", "cache"])
+}
+
+fn pip_cache_dir() -> Option<PathBuf> {
+    platform_cache_dir(&["pip"], &["pip"], &["pip", "Cache"])
+}
+
+fn go_cache_dir() -> Option<PathBuf> {
+    if let Ok(go_cache) = env::var("GOCACHE")
+        && !go_cache.is_empty()
+        && go_cache != "off"
+    {
+        return Some(PathBuf::from(go_cache));
+    }
+    platform_cache_dir(&["go-build"], &["go-build"], &["go-build"])
+}
+
 fn xcode_derived_data_dir() -> Option<PathBuf> {
     Some(
         home_dir()?
@@ -457,13 +922,42 @@ fn xcode_derived_data_dir() -> Option<PathBuf> {
     )
 }
 
+fn xcode_archives_dir() -> Option<PathBuf> {
+    Some(
+        home_dir()?
+            .join("Library")
+            .join("Developer")
+            .join("Xcode")
+            .join("Archives"),
+    )
+}
+
+fn xcode_simulator_cache_dir() -> Option<PathBuf> {
+    Some(
+        home_dir()?
+            .join("Library")
+            .join("Developer")
+            .join("CoreSimulator")
+            .join("Caches"),
+    )
+}
+
+fn cocoapods_cache_dir() -> Option<PathBuf> {
+    Some(home_dir()?.join("Library").join("Caches").join("CocoaPods"))
+}
+
 fn remove_dir_all_force(path: &Path) -> std::io::Result<()> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(first_err) => {
-            // Clear read-only flags (common on Windows or immutable cache files) and retry once.
             clear_readonly_recursive(path);
-            fs::remove_dir_all(path).map_err(|_| first_err)
+            fs::remove_dir_all(path).map_err(|second_err| {
+                if second_err.kind() == std::io::ErrorKind::NotFound {
+                    first_err
+                } else {
+                    second_err
+                }
+            })
         }
     }
 }
@@ -474,8 +968,9 @@ fn make_owner_writable(path: &Path, meta: &fs::Metadata) {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = meta.permissions();
         let mode = perms.mode();
-        if mode & 0o200 == 0 {
-            perms.set_mode(mode | 0o200);
+        let needed = if meta.is_dir() { 0o700 } else { 0o200 };
+        if mode & needed != needed {
+            perms.set_mode(mode | needed);
             let _ = fs::set_permissions(path, perms);
         }
     }
@@ -483,7 +978,6 @@ fn make_owner_writable(path: &Path, meta: &fs::Metadata) {
     {
         let mut perms = meta.permissions();
         if perms.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
             perms.set_readonly(false);
             let _ = fs::set_permissions(path, perms);
         }
@@ -511,8 +1005,44 @@ fn clear_readonly_recursive(root: &Path) {
     }
 }
 
-fn run_process(executable: &Path, arguments: &[&str], title: &str) -> CleanupLogEntry {
-    match Command::new(executable).args(arguments).output() {
+fn is_running_in_flatpak() -> bool {
+    cfg!(target_os = "linux") && Path::new("/.flatpak-info").exists()
+}
+
+fn find_host_executable(name: &str, extra_paths: &[&str]) -> Option<PathBuf> {
+    if is_running_in_flatpak() {
+        let mut candidates = vec![name.to_string()];
+        candidates.extend(extra_paths.iter().map(|s| (*s).to_string()));
+        for candidate in candidates {
+            let check = Command::new("flatpak-spawn")
+                .args(["--host", "sh", "-c", "command -v \"$1\"", "_", &candidate])
+                .output();
+            if let Ok(output) = check
+                && output.status.success()
+            {
+                let resolved = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !resolved.is_empty() {
+                    return Some(PathBuf::from(resolved));
+                }
+            }
+        }
+        return None;
+    }
+    find_executable(name, extra_paths)
+}
+
+fn run_host_process(executable: &Path, arguments: &[&str], title: &str) -> CleanupLogEntry {
+    let result = if is_running_in_flatpak() {
+        Command::new("flatpak-spawn")
+            .arg("--host")
+            .arg(executable)
+            .args(arguments)
+            .output()
+    } else {
+        Command::new(executable).args(arguments).output()
+    };
+
+    match result {
         Ok(output) => {
             let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -524,6 +1054,11 @@ fn run_process(executable: &Path, arguments: &[&str], title: &str) -> CleanupLog
             }
             let trimmed = combined.trim();
             let succeeded = output.status.success();
+            let parsed_freed = if succeeded {
+                parse_freed_bytes_from_output(trimmed)
+            } else {
+                None
+            };
             let detail = if trimmed.is_empty() {
                 if succeeded {
                     "Completed".to_string()
@@ -533,9 +1068,63 @@ fn run_process(executable: &Path, arguments: &[&str], title: &str) -> CleanupLog
             } else {
                 tail_chars(trimmed, 240)
             };
-            CleanupLogEntry::new(next_log_id(), title, None, succeeded, detail)
+            CleanupLogEntry::new(next_log_id(), title, parsed_freed, succeeded, detail)
         }
         Err(err) => CleanupLogEntry::new(next_log_id(), title, None, false, err.to_string()),
+    }
+}
+
+/// Best-effort parser for CLI tool summaries like `124 store paths deleted, 2.14 GiB freed`
+/// or `This operation has freed approximately 312.4MB of disk space.`
+fn parse_freed_bytes_from_output(output: &str) -> Option<u64> {
+    for line in output.lines().rev() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains("freed") {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for i in 0..tokens.len() {
+            let tok = tokens[i].trim_matches(|c: char| matches!(c, ',' | '.' | '(' | ')'));
+            // Handle attached unit like "312.4MB" or "1.2GB"
+            if let Some(bytes) = parse_size_token(tok) {
+                return Some(bytes);
+            }
+            // Handle separated unit like "2.14" "GiB"
+            if i + 1 < tokens.len() {
+                let unit = tokens[i + 1].trim_matches(|c: char| matches!(c, ',' | '.' | '(' | ')'));
+                if let Ok(num) = tok.parse::<f64>()
+                    && let Some(mult) = unit_multiplier(unit)
+                {
+                    return Some((num * mult) as u64);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_size_token(tok: &str) -> Option<u64> {
+    let split = tok.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    if split == 0 {
+        return None;
+    }
+    let num: f64 = tok[..split].parse().ok()?;
+    let mult = unit_multiplier(&tok[split..])?;
+    Some((num * mult) as u64)
+}
+
+fn unit_multiplier(unit: &str) -> Option<f64> {
+    match unit.to_ascii_lowercase().as_str() {
+        "b" | "bytes" => Some(1.0),
+        "kb" => Some(1_000.0),
+        "kib" => Some(1_024.0),
+        "mb" => Some(1_000_000.0),
+        "mib" => Some(1_048_576.0),
+        "gb" => Some(1_000_000_000.0),
+        "gib" => Some(1_073_741_824.0),
+        "tb" => Some(1_000_000_000_000.0),
+        "tib" => Some(1_099_511_627_776.0),
+        _ => None,
     }
 }
 
@@ -614,7 +1203,31 @@ mod tests {
         let cleaner = SystemCleaner::new();
         let entry = cleaner.delete_directory(&target, CleanMode::DeletePermanently, 5);
         assert!(entry.succeeded);
+        assert!(!entry.moved_to_trash);
         assert_eq!(entry.freed_bytes, Some(5));
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn parses_cli_freed_bytes_summaries() {
+        let nix_out = "124 store paths deleted, 2.00 GiB freed";
+        assert_eq!(
+            parse_freed_bytes_from_output(nix_out),
+            Some(2 * 1_073_741_824)
+        );
+
+        let brew_out = "==> This operation has freed approximately 312.5MB of disk space.";
+        assert_eq!(parse_freed_bytes_from_output(brew_out), Some(312_500_000));
+
+        assert_eq!(parse_freed_bytes_from_output("Nothing to do"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queries_disk_space_for_temp_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let space = disk_space_for_path(tmp.path()).expect("df returns disk space on unix");
+        assert!(space.total_bytes > 0);
+        assert!(space.available_bytes <= space.total_bytes);
     }
 }

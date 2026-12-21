@@ -624,7 +624,32 @@ impl AppState {
         self.is_cleaning = false;
 
         if failures == 0 {
-            self.status_message = format!("Cleaned {count} item(s), freed {}", format_bytes(freed));
+            let trashed_bytes: u64 = self
+                .log_entries
+                .iter()
+                .take(count)
+                .filter(|e| e.succeeded && e.moved_to_trash)
+                .filter_map(|e| e.freed_bytes)
+                .sum();
+            let permanently_freed: u64 = self
+                .log_entries
+                .iter()
+                .take(count)
+                .filter(|e| e.succeeded && !e.moved_to_trash)
+                .filter_map(|e| e.freed_bytes)
+                .sum();
+            self.status_message = match (trashed_bytes > 0, permanently_freed > 0) {
+                (true, true) => format!(
+                    "Cleaned {count} item(s): freed {}, moved {} to Trash",
+                    format_bytes(permanently_freed),
+                    format_bytes(trashed_bytes),
+                ),
+                (true, false) => format!(
+                    "Moved {count} item(s) ({}) to Trash (empty Trash to reclaim space)",
+                    format_bytes(trashed_bytes),
+                ),
+                (false, _) => format!("Cleaned {count} item(s), freed {}", format_bytes(freed),),
+            };
         } else {
             self.status_message = format!("Finished with {failures} error(s). Check Activity Log.");
         }
