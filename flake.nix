@@ -146,6 +146,11 @@
                 --replace-fail "@APP_VERSION@" "${cargoToml.package.version}"
             '';
 
+          # The linker signs only the executable. Seal the finished bundle after stripping.
+          postFixup = pkgs.lib.optionalString isDarwin ''
+            ${pkgs.rcodesign}/bin/rcodesign sign "$out/Applications/MacClean.app"
+          '';
+
           meta = with pkgs.lib; {
             description = "Cross-platform developer build artifact and package cache cleaner";
             homepage = "https://github.com/osbyrne/macclean";
