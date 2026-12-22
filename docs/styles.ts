@@ -1,6 +1,7 @@
 import * as stylex from "@stylexjs/stylex";
 
 const mobile = "@media (max-width: 680px)";
+const narrow = "@media (max-width: 380px)";
 const dark = "@media (prefers-color-scheme: dark)";
 
 const flatten = stylex.keyframes({
@@ -12,9 +13,13 @@ const flatten = stylex.keyframes({
 const motion = "@media (prefers-reduced-motion: no-preference)";
 
 export const styles = stylex.create({
-  page: { colorScheme: "light dark" },
+  page: {
+    colorScheme: "light dark",
+    overflowX: "clip",
+  },
   body: {
     margin: "0",
+    overflowX: "clip",
     color: {
       default: "#141420",
       [dark]: "#f6f7ff",
@@ -55,10 +60,16 @@ export const styles = stylex.create({
   header: {
     display: "flex",
     alignItems: "center",
+    flexWrap: "wrap",
+    gap: {
+      default: "16px",
+      [mobile]: "10px 12px",
+    },
     maxWidth: "1120px",
     padding: {
       default: "24px",
-      [mobile]: "18px",
+      [mobile]: "16px",
+      [narrow]: "14px",
     },
     margin: "auto",
     justifyContent: "space-between",
@@ -69,7 +80,10 @@ export const styles = stylex.create({
     alignItems: "center",
     flexWrap: "wrap",
     maxWidth: "1120px",
-    padding: "24px",
+    padding: {
+      default: "24px",
+      [mobile]: "20px 16px 32px",
+    },
     margin: "auto",
     justifyContent: {
       default: "space-between",
@@ -133,20 +147,34 @@ export const styles = stylex.create({
   nav: {
     display: "flex",
     alignItems: "center",
+    flexWrap: "wrap",
     gap: {
       default: "26px",
       [mobile]: "14px",
+      [narrow]: "10px",
     },
-    fontSize: "14px",
+    fontSize: {
+      default: "14px",
+      [mobile]: "13px",
+    },
     fontWeight: 500,
   },
   brand: {
     display: "flex",
     alignItems: "center",
+    flexShrink: 0,
     fontWeight: 700,
-    fontSize: "21px",
+    fontSize: {
+      default: "21px",
+      [mobile]: "18px",
+      [narrow]: "17px",
+    },
     letterSpacing: "-0.9px",
-    gap: "9px",
+    gap: {
+      default: "9px",
+      [mobile]: "8px",
+      [narrow]: "7px",
+    },
   },
   bar: {
     display: "flex",
@@ -188,6 +216,8 @@ export const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: "12px",
     padding: "18px 4px 2px",
     fontWeight: 550,
     fontSize: {
@@ -199,15 +229,18 @@ export const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     flexGrow: 1,
+    minWidth: 0,
     gap: "10px",
     fontWeight: 550,
     alignSelf: "stretch",
+    textAlign: "left",
     "::before": {
       width: "6px",
       height: "6px",
       borderStyle: "solid",
       borderColor: "#ccc",
       borderWidth: "2px 2px 0 0",
+      flexShrink: 0,
       transform: {
         default: "rotate(45deg)",
         ':is([aria-expanded="true"])': "rotate(135deg)",
@@ -217,12 +250,21 @@ export const styles = stylex.create({
     },
   },
   icon: {
-    width: "37px",
-    borderRadius: "10px",
+    width: {
+      default: "37px",
+      [mobile]: "30px",
+      [narrow]: "28px",
+    },
+    height: "auto",
+    borderRadius: {
+      default: "10px",
+      [mobile]: "8px",
+    },
     boxShadow: "0 3px 7px #20235222",
     boxSizing: "border-box",
   },
   navLink: {
+    whiteSpace: "nowrap",
     textDecoration: {
       default: "none",
       ":hover": "underline",
@@ -236,7 +278,10 @@ export const styles = stylex.create({
     },
   },
   title: {
-    fontSize: "clamp(46px, 7vw, 94px)",
+    fontSize: {
+      default: "clamp(46px, 7vw, 94px)",
+      [mobile]: "clamp(38px, 11.5vw, 52px)",
+    },
     lineHeight: 0.96,
     letterSpacing: "-0.055em",
     margin: "0",
@@ -278,6 +323,7 @@ export const styles = stylex.create({
     justifyContent: "center",
     gap: "10px",
     minHeight: "53px",
+    maxWidth: "100%",
     backgroundImage: {
       default: "linear-gradient(#30303b,#111118)",
       [dark]: "linear-gradient(white,#e1e4ff)",
@@ -293,6 +339,7 @@ export const styles = stylex.create({
     padding: "14px 27px",
     borderRadius: "40px",
     fontWeight: 550,
+    textAlign: "center",
     boxShadow: "0 6px 16px #23215530, inset 0 1px 2px #ffffff55",
     boxSizing: "border-box",
   },
@@ -302,15 +349,21 @@ export const styles = stylex.create({
       ":is([hidden])": "none",
     },
     alignItems: "center",
-    gap: "12px",
+    gap: {
+      default: "12px",
+      [mobile]: "8px",
+    },
     minHeight: "53px",
-    maxWidth: "min(92vw, 480px)",
+    maxWidth: "min(100%, 480px)",
     backgroundImage: {
       default: "linear-gradient(#262632,#12121a)",
       [dark]: "linear-gradient(#1f2136,#161728)",
     },
     color: "#f4f6ff",
-    padding: "7px 8px 7px 18px",
+    padding: {
+      default: "7px 8px 7px 18px",
+      [mobile]: "6px 6px 6px 12px",
+    },
     borderRadius: "40px",
     borderWidth: 1,
     borderStyle: "solid",
@@ -322,6 +375,7 @@ export const styles = stylex.create({
     boxSizing: "border-box",
   },
   heroCode: {
+    minWidth: 0,
     fontFamily:
       'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
     fontSize: {
@@ -370,10 +424,12 @@ export const styles = stylex.create({
     justifyContent: "center",
     gap: "9px",
     minHeight: "46px",
+    maxWidth: "100%",
     padding: "11px 22px",
     borderRadius: "40px",
     fontSize: "15px",
     fontWeight: 550,
+    textAlign: "center",
     backgroundColor: {
       default: "#ffffffcc",
       [dark]: "#1b1d33cc",
@@ -495,6 +551,7 @@ export const styles = stylex.create({
   },
   panel: {
     flexGrow: 1,
+    minWidth: 0,
     padding: {
       default: "16px",
       [mobile]: "9px",
@@ -551,6 +608,7 @@ export const styles = stylex.create({
     margin: "0",
     width: "16px",
     height: "16px",
+    flexShrink: 0,
     accentColor: "#198cff",
     cursor: "pointer",
     boxSizing: "border-box",
@@ -571,6 +629,7 @@ export const styles = stylex.create({
   },
   folder: {
     display: "inline-block",
+    flexShrink: 0,
     backgroundImage: "linear-gradient(#77d8ff, #2896ed)",
     width: "19px",
     height: "15px",
@@ -585,6 +644,8 @@ export const styles = stylex.create({
   },
   size: {
     marginLeft: "auto",
+    flexShrink: 0,
+    whiteSpace: "nowrap",
     fontSize: "13px",
     fontWeight: 500,
     color: "#d4d4da",
@@ -639,15 +700,19 @@ export const styles = stylex.create({
     display: "grid",
     gridTemplateColumns: {
       default: "repeat(2, minmax(0, 1fr))",
-      [mobile]: "1fr",
+      [mobile]: "minmax(0, 1fr)",
     },
     gap: "16px",
   },
   card: {
     display: "flex",
     flexDirection: "column",
+    minWidth: 0,
     gap: "16px",
-    padding: "22px",
+    padding: {
+      default: "22px",
+      [mobile]: "18px",
+    },
     borderRadius: "18px",
     backgroundColor: {
       default: "#ffffff",
@@ -677,12 +742,17 @@ export const styles = stylex.create({
     display: "flex",
     alignItems: "flex-start",
     justifyContent: "space-between",
+    minWidth: 0,
     gap: "12px",
   },
   cardTitleGroup: {
     display: "flex",
     alignItems: "center",
+    minWidth: 0,
     gap: "12px",
+  },
+  cardText: {
+    minWidth: 0,
   },
   cardIcon: {
     display: "inline-flex",
@@ -756,6 +826,8 @@ export const styles = stylex.create({
   commandBox: {
     display: "flex",
     alignItems: "center",
+    minWidth: 0,
+    maxWidth: "100%",
     gap: "8px",
     padding: "8px 8px 8px 12px",
     borderRadius: "11px",
@@ -822,10 +894,21 @@ export const styles = stylex.create({
     gap: "12px",
     marginTop: "auto",
   },
+  cardChecksums: {
+    display: {
+      default: "none",
+      ":has(> :not([hidden]))": "flex",
+    },
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: "8px 14px",
+    flexBasis: "100%",
+  },
   cardButton: {
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
+    maxWidth: "100%",
     padding: "10px 16px",
     borderRadius: "11px",
     fontSize: "14px",
@@ -843,11 +926,13 @@ export const styles = stylex.create({
       [dark]: "#121326",
     },
     boxShadow: "0 4px 12px #1c1d4520",
+    boxSizing: "border-box",
   },
   cardButtonSecondary: {
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
+    maxWidth: "100%",
     padding: "10px 16px",
     borderRadius: "11px",
     fontSize: "14px",
@@ -864,6 +949,7 @@ export const styles = stylex.create({
       default: "#181929",
       [dark]: "#eef0ff",
     },
+    boxSizing: "border-box",
   },
   checksumLink: {
     display: {
@@ -908,8 +994,14 @@ export const styles = stylex.create({
   },
   faq: {
     maxWidth: "680px",
-    margin: "104px auto",
-    padding: "0 22px",
+    margin: {
+      default: "104px auto",
+      [mobile]: "72px auto",
+    },
+    padding: {
+      default: "0 22px",
+      [mobile]: "0 18px",
+    },
     lineHeight: 1.6,
     color: {
       default: "#53536a",
@@ -935,6 +1027,10 @@ export const styles = stylex.create({
     padding: "18px 0",
   },
   summary: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "16px",
     cursor: "pointer",
     listStyle: "none",
     fontWeight: 550,
@@ -942,12 +1038,15 @@ export const styles = stylex.create({
       default: "#141420",
       [dark]: "#f6f7ff",
     },
+    "::-webkit-details-marker": {
+      display: "none",
+    },
     "::after": {
       content: {
         default: '"+"',
         [stylex.when.ancestor(":is([open])")]: '"\u2212"',
       },
-      float: "right",
+      flexShrink: 0,
     },
     marginBottom: {
       default: 0,

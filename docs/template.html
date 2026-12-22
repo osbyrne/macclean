@@ -73,10 +73,7 @@
     <main>
       <section class="hero">
         <h1 class="title">Space for your<br />next build.</h1>
-        <p class="intro">
-          Find old build folders and package caches across your projects.
-          <br class="lineBreak" />Built in Rust. Choose exactly what goes to the Trash.
-        </p>
+        <p class="intro">Delete. Delete. Delete!</p>
         <div class="heroActions">
           <a
             class="link download"
@@ -266,7 +263,7 @@
                     />
                   </svg>
                 </span>
-                <div>
+                <div class="cardText">
                   <h3 class="cardTitle">macOS</h3>
                   <p class="cardMeta">macOS 14+ · Apple Silicon &amp; Intel (.dmg)</p>
                 </div>
@@ -286,20 +283,22 @@
                 href="https://github.com/osbyrne/macclean/releases/latest"
                 >Intel x86_64 (.dmg)</a
               >
-              <a
-                class="link checksumLink"
-                data-checksum="macos"
-                href="https://github.com/osbyrne/macclean/releases/latest"
-                hidden
-                >SHA-256 (arm64) ↗</a
-              >
-              <a
-                class="link checksumLink"
-                data-checksum="macosX64"
-                href="https://github.com/osbyrne/macclean/releases/latest"
-                hidden
-                >SHA-256 (x86_64) ↗</a
-              >
+              <div class="cardChecksums">
+                <a
+                  class="link checksumLink"
+                  data-checksum="macos"
+                  href="https://github.com/osbyrne/macclean/releases/latest"
+                  hidden
+                  >SHA-256 (arm64) ↗</a
+                >
+                <a
+                  class="link checksumLink"
+                  data-checksum="macosX64"
+                  href="https://github.com/osbyrne/macclean/releases/latest"
+                  hidden
+                  >SHA-256 (x86_64) ↗</a
+                >
+              </div>
             </div>
           </article>
           <article class="card" data-card="windows">
@@ -312,7 +311,7 @@
                     />
                   </svg>
                 </span>
-                <div>
+                <div class="cardText">
                   <h3 class="cardTitle">Windows</h3>
                   <p class="cardMeta">Windows 10 / 11 (x64) · MSI installer</p>
                 </div>
@@ -353,7 +352,7 @@
                     <path d="M10 10l7-4v8l-7 4z" fill="currentColor" stroke="none" opacity="0.35" />
                   </svg>
                 </span>
-                <div>
+                <div class="cardText">
                   <h3 class="cardTitle">Linux (Flatpak)</h3>
                   <p class="cardMeta">x86_64 · Flatpak bundle</p>
                 </div>
@@ -409,7 +408,7 @@
                     />
                   </svg>
                 </span>
-                <div>
+                <div class="cardText">
                   <h3 class="cardTitle">Nix / NixOS</h3>
                   <p class="cardMeta">Linux &amp; macOS · Nix Flake</p>
                 </div>
