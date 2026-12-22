@@ -1,6 +1,6 @@
 [package]
 name = "macclean"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Cross-platform developer build artifact and package cache cleaner"
 license = "MIT"
