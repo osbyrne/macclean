@@ -562,7 +562,7 @@ pub fn directory_size_info(root: &Path) -> DirectorySize {
                 && let Ok(meta) = entry.metadata()
             {
                 #[cfg(unix)]
-                let dev = {
+                let _dev = {
                     use std::os::unix::fs::MetadataExt;
                     if meta.nlink() > 1 && !seen_inodes.insert((meta.dev(), meta.ino())) {
                         continue;
@@ -586,14 +586,16 @@ pub fn directory_size_info(root: &Path) -> DirectorySize {
                             logical_allocated = logical_allocated.saturating_add(alloc);
                         } else if apfs.clone_refcnt > 1 && apfs.clone_id != 0 {
                             let group =
-                                clone_groups.entry((dev, apfs.clone_id)).or_insert_with(|| {
-                                    logical_allocated = logical_allocated.saturating_add(alloc);
-                                    ApfsCloneGroup {
-                                        seen_count: 0,
-                                        refcnt: apfs.clone_refcnt,
-                                        alloc_size: alloc,
-                                    }
-                                });
+                                clone_groups
+                                    .entry((_dev, apfs.clone_id))
+                                    .or_insert_with(|| {
+                                        logical_allocated = logical_allocated.saturating_add(alloc);
+                                        ApfsCloneGroup {
+                                            seen_count: 0,
+                                            refcnt: apfs.clone_refcnt,
+                                            alloc_size: alloc,
+                                        }
+                                    });
                             group.seen_count = group.seen_count.saturating_add(1);
                             group.refcnt = group.refcnt.max(apfs.clone_refcnt);
                         } else {
