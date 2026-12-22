@@ -3,6 +3,8 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    # Last nixpkgs series with Intel Mac support.
+    nixpkgs-intel.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -21,6 +23,7 @@
     {
       self,
       nixpkgs,
+      nixpkgs-intel,
       rust-overlay,
       git-hooks,
       rune,
@@ -38,7 +41,8 @@
         nixpkgs.lib.genAttrs supportedSystems (
           system:
           let
-            pkgs = import nixpkgs {
+            source = if system == "x86_64-darwin" then nixpkgs-intel else nixpkgs;
+            pkgs = import source {
               inherit system;
               overlays = [ rust-overlay.overlays.default ];
             };
@@ -169,6 +173,9 @@
         {
           inherit macclean;
           default = macclean;
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+          default-bin = pkgs.callPackage ./packaging/macos/prebuilt.nix { };
         }
       );
 

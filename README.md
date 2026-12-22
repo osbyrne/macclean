@@ -31,6 +31,7 @@ Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/
   ```sh
   flatpak install --user MacClean-<version>-x86_64.flatpak
   ```
+- **Nix App Store on macOS**: The store prefers `default-bin`, which downloads the signed GitHub release for your architecture and verifies its SHA-256 digest. Run it directly with `nix run github:osbyrne/macclean#default-bin`. The `macclean` output remains available for source builds.
 - **NixOS / Nix**: Run directly or add this flake to your NixOS configuration:
   ```sh
   nix run github:osbyrne/macclean
@@ -127,3 +128,8 @@ the visitor's OS, checks again on page load and when the tab becomes visible,
 and links to all platforms (macOS, Windows, Linux Flatpak, and Nix). If
 that check fails, the built values remain in place. If a platform installer is
 missing, its button opens the latest release page.
+
+
+### Updating the prebuilt macOS package
+
+After publishing a release, update the version and both DMG hashes in `packaging/macos/prebuilt.nix` from the published release assets. Verify both hashes against the downloaded images and run `nix build .#default-bin` followed by `codesign --verify --deep --strict result/Applications/MacClean.app`. The store uses the pinned release until this change lands.
