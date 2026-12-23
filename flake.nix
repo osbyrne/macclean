@@ -13,6 +13,10 @@
       url = "github:cachix/git-hooks.nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    updater = {
+      url = "github:osbyrne/mac-app-updater";
+      flake = false;
+    };
     rune = {
       url = "github:anomalyco/rune/dev";
       flake = false;
@@ -27,6 +31,7 @@
       rust-overlay,
       git-hooks,
       rune,
+      updater,
     }:
     let
       supportedSystems = [
@@ -111,6 +116,7 @@
           cargoLock = {
             lockFile = ./Cargo.lock;
             outputHashes = {
+              "mac-app-updater-0.1.0" = updater.narHash;
               "rune-0.0.1" = rune.narHash;
             };
           };

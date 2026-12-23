@@ -75,7 +75,8 @@
         "nixpkgs": "nixpkgs",
         "nixpkgs-intel": "nixpkgs-intel",
         "rune": "rune",
-        "rust-overlay": "rust-overlay"
+        "rust-overlay": "rust-overlay",
+        "updater": "updater"
       }
     },
     "rune": {
@@ -112,6 +113,22 @@
       "original": {
         "owner": "oxalica",
         "repo": "rust-overlay",
+        "type": "github"
+      }
+    },
+    "updater": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798055877,
+        "narHash": "sha256-OROJ834R+db1kb+9VKEJqmPYHH7ICzrVZE1Fi5/YJxw=",
+        "owner": "osbyrne",
+        "repo": "mac-app-updater",
+        "rev": "7fe327435c944a15a6d8770249287a972021101e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "osbyrne",
+        "repo": "mac-app-updater",
         "type": "github"
       }
     }

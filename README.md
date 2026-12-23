@@ -43,11 +43,15 @@ Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/
   # or use `inputs.macclean.overlays.default` for `pkgs.macclean`.
   ```
 
+### Updating MacClean on macOS
+
+MacClean imports [mac-app-updater](https://github.com/osbyrne/mac-app-updater) through Cargo. Its UI keeps release notes, download progress and cancellation. The library rechecks the approved version, GitHub digest, bundle identity and signing requirements before swapping the app. For ad hoc releases use **Release notes** to download the disk image manually. Keep the Cargo revision and the updater input in `flake.lock` aligned.
+
 ### Updating MacClean with Nix
 
 MacClean leaves installation to Nix. The update dialog checks the running executable against Nix App Store links and active profile entries. It also checks direct GitHub inputs in the lock files under `/etc/nix-darwin`, `/etc/nixos`, and the user’s `nix-darwin` and `home-manager` configuration directories.
 
-- In Nix App Store, open Updates and click Update next to MacClean.
+- Choose **Open Nix App Store** in the update dialog, check for updates and click Update next to MacClean.
 - For a profile, use the installed entry name, for example `nix profile upgrade default-bin`. Launching through a custom profile path lets MacClean include `--profile`.
 - For a declarative flake, run `nix flake update macclean` in the configuration directory, substituting your input name, then rebuild and switch.
 

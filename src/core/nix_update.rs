@@ -105,18 +105,7 @@ fn profile_command(profile: &Path, exe: &Path, custom: bool) -> Option<String> {
 
 fn flake_input(dir: &Path) -> Option<String> {
     let lock = json(&dir.join("flake.lock"))?;
-    let nodes = &lock["nodes"];
-    let inputs = nodes[lock["root"].as_str()?]["inputs"].as_object()?;
-    let mut names = inputs.iter().filter_map(|(name, key)| {
-        let source = &nodes[key.as_str()?]["locked"];
-        (source["type"] == "github"
-            && source["owner"] == "osbyrne"
-            && source["repo"] == "macclean"
-            && safe_name(name))
-        .then_some(name.clone())
-    });
-    let name = names.next()?;
-    names.next().is_none().then_some(name)
+    mac_app_updater::flake_input(&lock, "osbyrne/macclean")
 }
 
 fn store_manages_flake(dir: &Path) -> bool {

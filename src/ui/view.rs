@@ -1904,6 +1904,23 @@ fn build_update_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El
                             .color(p.text_secondary)
                             .wrap(),
                     );
+                if s.nix_update == crate::core::nix_update::NixUpdate::Store {
+                    panel = panel.child(
+                        Button::new("Open Nix App Store")
+                            .variant(ButtonVariant::Outline)
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut AppState| {
+                                if let Err(error) = mac_app_updater::open_store_updates() {
+                                    s.update_status = UpdateStatus::Error {
+                                        release: s.update_release().cloned(),
+                                        message: error.to_string(),
+                                    };
+                                }
+                            })
+                            .build(k)
+                            .key("update-open-store"),
+                    );
+                }
                 if let Some(cmd) = command {
                     let cmd_copy = cmd.clone();
                     panel = panel.child(
@@ -3185,6 +3202,7 @@ mod tests {
             let mut state = AppState::with_config_store(store);
             state.apply_demo_update_scene(InstallChannel::Nix);
             let has_command = matches!(manager, NixUpdate::Profile(_) | NixUpdate::Flake(_));
+            let managed = manager == NixUpdate::Store;
             state.nix_update = manager;
             let env = Env {
                 system_dark: false,
@@ -3194,6 +3212,7 @@ mod tests {
             rt.frame(0.0);
             assert!(rt.find("update-nix-instructions").is_some());
             assert!(rt.find("update-install-btn").is_none());
+            assert_eq!(rt.find("update-open-store").is_some(), managed);
             let copy = rt.find("update-copy-nix-cmd");
             assert_eq!(copy.is_some(), has_command);
             if let Some((x, y)) = copy {

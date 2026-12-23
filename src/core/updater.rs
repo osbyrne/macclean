@@ -177,24 +177,7 @@ pub fn detect_install_channel_from(
     InstallChannel::External
 }
 
-/// Extracts `.../MacClean.app` from `.../MacClean.app/Contents/MacOS/MacClean`.
-pub fn macos_app_bundle_from_exe(exe: &Path) -> Option<PathBuf> {
-    let macos_dir = exe.parent()?;
-    if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
-        return None;
-    }
-    let contents_dir = macos_dir.parent()?;
-    if contents_dir.file_name().and_then(|s| s.to_str()) != Some("Contents") {
-        return None;
-    }
-    let bundle_dir = contents_dir.parent()?;
-    let ext = bundle_dir.extension().and_then(|s| s.to_str())?;
-    if ext.eq_ignore_ascii_case("app") {
-        Some(bundle_dir.to_path_buf())
-    } else {
-        None
-    }
-}
+pub use mac_app_updater::macos_app_bundle_from_exe;
 
 fn flatpak_has_network_permission() -> bool {
     #[cfg(target_os = "linux")]
@@ -578,7 +561,11 @@ pub fn check_for_updates(
         return Err("Flatpak sandbox does not allow network access".into());
     }
 
-    let body = fetch_url_text(LATEST_RELEASE_API_URL, true)?;
+    let body = if cfg!(target_os = "macos") {
+        mac_app_updater::latest_release("osbyrne/macclean").map_err(|e| e.to_string())?
+    } else {
+        fetch_url_text(LATEST_RELEASE_API_URL, true)?
+    };
     parse_release_response(&body, channel, current_ver)
 }
 
@@ -679,7 +666,13 @@ where
     on_progress(UpdateProgress::Installing);
 
     match channel {
-        InstallChannel::MacOsApp => install_macos_dmg(&installer_path, &staging_dir),
+        InstallChannel::MacOsApp => {
+            let result = install_macos_dmg(&installer_path, &release.version);
+            if !matches!(result, Ok(InstallOutcome::OpenedInstaller(_))) {
+                let _ = fs::remove_dir_all(&staging_dir);
+            }
+            result
+        }
         InstallChannel::WindowsMsi => install_windows_msi(&installer_path, &staging_dir),
         _ => {
             let _ = fs::remove_dir_all(&staging_dir);
@@ -870,145 +863,38 @@ where
 }
 
 #[cfg(target_os = "macos")]
-struct DmgMountGuard {
-    mount_dir: PathBuf,
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for DmgMountGuard {
-    fn drop(&mut self) {
-        let _ = Command::new("/usr/bin/hdiutil")
-            .args(["detach", "-quiet", "-force"])
-            .arg(&self.mount_dir)
-            .status();
+fn install_macos_dmg(dmg_path: &Path, version: &str) -> Result<InstallOutcome, String> {
+    let exe = env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|e| e.to_string())?;
+    let app = macos_app_bundle_from_exe(&exe).ok_or("Expected a macOS app bundle")?;
+    if app.starts_with("/nix/store") {
+        return Err("Update this installation through Nix".into());
     }
-}
-
-#[cfg(target_os = "macos")]
-fn install_macos_dmg(dmg_path: &Path, staging_dir: &Path) -> Result<InstallOutcome, String> {
-    let exe = env::current_exe().map_err(|e| format!("Cannot resolve current executable: {e}"))?;
-    let canonical_exe = fs::canonicalize(&exe).unwrap_or(exe);
-    let target_app = macos_app_bundle_from_exe(&canonical_exe)
-        .ok_or_else(|| "Current process is not running from a macOS .app bundle".to_string())?;
-    let target_parent = target_app
-        .parent()
-        .ok_or_else(|| "Cannot determine parent folder of MacClean.app".to_string())?;
-
-    // If the install location is not writable (for example a root-owned /Applications for a
-    // non-admin user), open the verified DMG in Finder instead of failing mid-swap.
-    if !is_dir_writable(target_parent) || !is_dir_writable(&target_app) {
+    if !is_dir_writable(app.parent().ok_or("Missing app directory")?) || !is_dir_writable(&app) {
         Command::new("/usr/bin/open")
             .arg(dmg_path)
             .spawn()
-            .map_err(|e| format!("Failed to open verified DMG: {e}"))?;
-        return Ok(InstallOutcome::OpenedInstaller(dmg_path.to_path_buf()));
+            .map_err(|e| e.to_string())?;
+        return Ok(InstallOutcome::OpenedInstaller(dmg_path.to_owned()));
     }
-
-    let mount_dir = staging_dir.join("mnt");
-    fs::create_dir_all(&mount_dir).map_err(|e| format!("Failed to create DMG mount point: {e}"))?;
-
-    let attach = Command::new("/usr/bin/hdiutil")
-        .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
-        .arg(&mount_dir)
-        .arg(dmg_path)
-        .output()
-        .map_err(|e| format!("Failed to run hdiutil: {e}"))?;
-    if !attach.status.success() {
-        let stderr = String::from_utf8_lossy(&attach.stderr).trim().to_string();
-        return Err(format!("Failed to mount DMG: {stderr}"));
+    mac_app_updater::Updater {
+        repo: "osbyrne/macclean",
+        dmg_pattern: dmg_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid disk image name")?,
+        app: &app,
+        flake: Path::new(""),
     }
-
-    let _mount_guard = DmgMountGuard {
-        mount_dir: mount_dir.clone(),
-    };
-
-    let source_app = mount_dir.join("MacClean.app");
-    let source_bin = source_app.join("Contents/MacOS/MacClean");
-    if !source_bin.is_file() {
-        return Err("Mounted DMG does not contain a valid MacClean.app bundle".into());
-    }
-
-    let staged_app = staging_dir.join("MacClean.app");
-    let ditto = Command::new("/usr/bin/ditto")
-        .arg(&source_app)
-        .arg(&staged_app)
-        .output()
-        .map_err(|e| format!("Failed to copy app bundle from DMG: {e}"))?;
-    if !ditto.status.success() {
-        let stderr = String::from_utf8_lossy(&ditto.stderr).trim().to_string();
-        return Err(format!("Failed to extract MacClean.app: {stderr}"));
-    }
-
-    // Explicitly unmount before spawning the detached swap helper.
-    drop(_mount_guard);
-
-    let script_path = staging_dir.join("apply-update.sh");
-    fs::write(&script_path, macos_swap_script())
-        .map_err(|e| format!("Failed to write macOS update helper: {e}"))?;
-
-    let pid = std::process::id().to_string();
-    Command::new("/bin/sh")
-        .arg(&script_path)
-        .arg(&pid)
-        .arg(&staged_app)
-        .arg(&target_app)
-        .arg(staging_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Failed to launch update helper: {e}"))?;
-
+    .install_downloaded(version, dmg_path)
+    .map_err(|e| format!("{e}. Use Release notes to download the installer manually."))?;
     Ok(InstallOutcome::Restarting)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn install_macos_dmg(_dmg_path: &Path, _staging_dir: &Path) -> Result<InstallOutcome, String> {
+fn install_macos_dmg(_dmg_path: &Path, _version: &str) -> Result<InstallOutcome, String> {
     Err("macOS DMG install is only supported on macOS".into())
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn macos_swap_script() -> &'static str {
-    r#"#!/bin/sh
-set -u
-PID="$1"
-STAGED_APP="$2"
-TARGET_APP="$3"
-STAGING_DIR="$4"
-BACKUP_APP="$STAGING_DIR/MacClean.previous.app"
-
-i=0
-while kill -0 "$PID" 2>/dev/null; do
-  i=$((i + 1))
-  if [ "$i" -ge 150 ]; then
-    break
-  fi
-  sleep 0.1
-done
-
-rm -rf "$BACKUP_APP"
-if [ -e "$TARGET_APP" ]; then
-  if ! mv "$TARGET_APP" "$BACKUP_APP"; then
-    rm -rf "$STAGING_DIR"
-    exit 1
-  fi
-fi
-
-if ! mv "$STAGED_APP" "$TARGET_APP" 2>/dev/null; then
-  if ! /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
-    rm -rf "$TARGET_APP"
-    if [ -e "$BACKUP_APP" ]; then
-      mv "$BACKUP_APP" "$TARGET_APP" || true
-    fi
-    rm -rf "$STAGING_DIR"
-    exit 1
-  fi
-fi
-
-/usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
-/usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1 || true
-rm -rf "$STAGING_DIR"
-"#
 }
 
 #[cfg(target_os = "macos")]
@@ -1613,9 +1499,7 @@ mod tests {
     }
 
     #[test]
-    fn swap_scripts_are_well_formed() {
-        assert!(macos_swap_script().contains("com.apple.quarantine"));
-        assert!(macos_swap_script().contains("/usr/bin/open -n"));
+    fn windows_swap_script_is_well_formed() {
         let win = windows_msi_script(
             4242,
             Path::new(r"C:\Temp\MacClean-0.5.0-x86_64.msi"),
