@@ -148,6 +148,7 @@
               mv "$out/bin/MacClean" "$appDir/Contents/MacOS/MacClean"
               ln -s "../Applications/MacClean.app/Contents/MacOS/MacClean" "$out/bin/MacClean"
 
+              install -m644 update-ed25519.pub "$appDir/Contents/Resources/"
               install -m644 Assets/AppIcon.icns "$appDir/Contents/Resources/AppIcon.icns"
 
               substitute packaging/macos/Info.plist.in "$appDir/Contents/Info.plist" \

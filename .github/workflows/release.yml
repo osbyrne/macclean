@@ -98,6 +98,13 @@ jobs:
           shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256"
           rm -rf "$STAGING_DIR"
 
+      - name: Sign release assets with Ed25519
+        uses: osbyrne/mac-app-updater@82eda239751196b09e1117382311ead626fa555e
+        env:
+          MAC_APP_UPDATE_KEY: ${{ secrets.MAC_APP_UPDATE_KEY }}
+        with:
+          directory: "."
+
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -105,6 +112,7 @@ jobs:
           path: |
             MacClean-*.dmg
             MacClean-*.dmg.sha256
+            MacClean-*.dmg.sig
 
   build-windows:
     name: Build Windows MSI

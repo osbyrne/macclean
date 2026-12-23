@@ -871,14 +871,7 @@ fn install_macos_dmg(dmg_path: &Path, version: &str) -> Result<InstallOutcome, S
     if app.starts_with("/nix/store") {
         return Err("Update this installation through Nix".into());
     }
-    if !is_dir_writable(app.parent().ok_or("Missing app directory")?) || !is_dir_writable(&app) {
-        Command::new("/usr/bin/open")
-            .arg(dmg_path)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        return Ok(InstallOutcome::OpenedInstaller(dmg_path.to_owned()));
-    }
-    mac_app_updater::Updater {
+    let updater = mac_app_updater::Updater {
         repo: "osbyrne/macclean",
         dmg_pattern: dmg_path
             .file_name()
@@ -886,9 +879,20 @@ fn install_macos_dmg(dmg_path: &Path, version: &str) -> Result<InstallOutcome, S
             .ok_or("Invalid disk image name")?,
         app: &app,
         flake: Path::new(""),
+    };
+    if !is_dir_writable(app.parent().ok_or("Missing app directory")?) || !is_dir_writable(&app) {
+        updater
+            .verify_downloaded(version, dmg_path)
+            .map_err(|e| e.to_string())?;
+        Command::new("/usr/bin/open")
+            .arg(dmg_path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(InstallOutcome::OpenedInstaller(dmg_path.to_owned()));
     }
-    .install_downloaded(version, dmg_path)
-    .map_err(|e| format!("{e}. Use Release notes to download the installer manually."))?;
+    updater
+        .install_downloaded(version, dmg_path)
+        .map_err(|e| format!("{e}. Use Release notes to download the installer manually."))?;
     Ok(InstallOutcome::Restarting)
 }
 

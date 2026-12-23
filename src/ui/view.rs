@@ -1873,9 +1873,14 @@ fn build_update_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El
                         None => a.name.clone(),
                     })
                     .unwrap_or_else(|| "installer".into());
+                let verification = if s.install_channel == InstallChannel::MacOsApp {
+                    "Ed25519 signature and SHA-256 checksum"
+                } else {
+                    "SHA-256 checksum"
+                };
                 body = body.child(
                     text(format!(
-                        "MacClean will download {asset_summary}, verify its SHA-256 checksum, and install the update."
+                        "MacClean will download {asset_summary}, verify its {verification}, and install the update."
                     ))
                     .font(sans(12.0, 400.0))
                     .color(p.text_secondary)

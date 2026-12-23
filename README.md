@@ -45,7 +45,7 @@ Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/
 
 ### Updating MacClean on macOS
 
-MacClean imports [mac-app-updater](https://github.com/osbyrne/mac-app-updater) through Cargo. Its UI keeps release notes, download progress and cancellation. The library rechecks the approved version, GitHub digest, bundle identity and signing requirements before swapping the app. For ad hoc releases use **Release notes** to download the disk image manually. Keep the Cargo revision and the updater input in `flake.lock` aligned.
+MacClean imports [mac-app-updater](https://github.com/osbyrne/mac-app-updater) through Cargo. Its UI keeps release notes, download progress and cancellation. The library verifies the GitHub SHA-256 digest and detached Ed25519 signature before mounting an image. It also checks the approved version, bundle identity and macOS code integrity. The macOS release job signs both architecture-specific disk images using the repository’s `MAC_APP_UPDATE_KEY` secret and publishes each `.dmg.sig` beside its DMG. The trusted public key is copied from `update-ed25519.pub` into the app. Older builds without this trust key need a one-time manual upgrade. Keep the Cargo revision and the updater input in `flake.lock` aligned.
 
 ### Updating MacClean with Nix
 
