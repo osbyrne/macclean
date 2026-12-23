@@ -146,7 +146,7 @@ jobs:
           $version = $env:TAG -replace '^v', ''
           $msiVersion = $version -replace '-.*$', ''
           if ($msiVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
-            $msiVersion = '0.6.1'
+            $msiVersion = '0.6.2'
           }
           $msiName = "MacClean-$version-x86_64.msi"
 
@@ -311,3 +311,21 @@ jobs:
             --title "$TAG" \
             --notes-file release-notes.md \
             --generate-notes
+
+      - name: Pin verified release images on trunk
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          git fetch origin trunk
+          git switch --detach FETCH_HEAD
+          gh release download "$TAG" --pattern '*.dmg' --dir published
+          cp dist/*.dmg.sha256 published/
+          python3 scripts/pin-macos-release.py "$TAG" published
+          git add packaging/macos/prebuilt.nix
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "Pin MacClean $TAG prebuilt images for Nix"
+            git push origin HEAD:trunk
+          fi

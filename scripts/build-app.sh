@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="MacClean"
 BUNDLE_ID="com.osbyrne.MacClean"
-APP_VERSION="${VERSION:-0.6.1}"
+APP_VERSION="${VERSION:-0.6.2}"
 APP_DIR="$ROOT_DIR/$APP_NAME.app"
 INSTALL_DIR="/Applications/$APP_NAME.app"
 TARGET_TRIPLE="${TARGET:-}"

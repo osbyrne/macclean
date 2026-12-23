@@ -132,4 +132,4 @@ missing, its button opens the latest release page.
 
 ### Updating the prebuilt macOS package
 
-After publishing a release, update the version and both DMG hashes in `packaging/macos/prebuilt.nix` from the published release assets. Verify both hashes against the downloaded images and run `nix build .#default-bin` followed by `codesign --verify --deep --strict result/Applications/MacClean.app`. The store uses the pinned release until this change lands.
+The release workflow downloads both published DMGs, checks them against the build checksums, and commits the version and hashes to `packaging/macos/prebuilt.nix` on trunk. Nix App Store picks up the new version on its next update check. To retry locally, download both images and their checksum files and run `python3 scripts/pin-macos-release.py vX.Y.Z <download-directory>` with Python 3.11 or newer.
