@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "macclean"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "directories",
  "mac-app-updater",

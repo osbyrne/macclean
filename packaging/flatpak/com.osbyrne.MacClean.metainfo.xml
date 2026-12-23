@@ -25,6 +25,11 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.7.0" date="2026-12-23">
+      <description>
+        <p>MacClean now verifies macOS updates with Ed25519 signatures and opens Nix App Store for managed updates.</p>
+      </description>
+    </release>
     <release version="0.6.2" date="2026-12-23">
       <description>
         <p>Automated verification and publication of prebuilt macOS updates for Nix App Store.</p>
