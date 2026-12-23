@@ -43,6 +43,16 @@ Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/
   # or use `inputs.macclean.overlays.default` for `pkgs.macclean`.
   ```
 
+### Updating MacClean with Nix
+
+MacClean leaves installation to Nix. The update dialog checks the running executable against Nix App Store links and active profile entries. It also checks direct GitHub inputs in the lock files under `/etc/nix-darwin`, `/etc/nixos`, and the user’s `nix-darwin` and `home-manager` configuration directories.
+
+- In Nix App Store, open Updates and click Update next to MacClean.
+- For a profile, use the installed entry name, for example `nix profile upgrade default-bin`. Launching through a custom profile path lets MacClean include `--profile`.
+- For a declarative flake, run `nix flake update macclean` in the configuration directory, substituting your input name, then rebuild and switch.
+
+If the same store output belongs to multiple installations or the configuration lives elsewhere, MacClean can show general guidance without a copyable command.
+
 ## Development
 
 The Rune framework revision and Rust toolchain are pinned with Nix in `flake.nix` and `flake.lock`.

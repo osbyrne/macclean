@@ -130,6 +130,7 @@ pub struct AppState {
     pub install_channel: InstallChannel,
     pub update_status: UpdateStatus,
     pub update_cancel: Option<Arc<AtomicBool>>,
+    pub nix_update: crate::core::nix_update::NixUpdate,
     pub update_copied_command: bool,
 
     pub repo_sort: RepoSort,
@@ -170,6 +171,7 @@ impl Default for AppState {
             install_channel: detect_install_channel(),
             update_status: UpdateStatus::Idle,
             update_cancel: None,
+            nix_update: Default::default(),
             update_copied_command: false,
             repo_sort: RepoSort::default(),
             focused_repo_id: None,
@@ -209,6 +211,7 @@ impl AppState {
             install_channel: detect_install_channel(),
             update_status: UpdateStatus::Idle,
             update_cancel: None,
+            nix_update: Default::default(),
             update_copied_command: false,
             repo_sort: RepoSort::default(),
             focused_repo_id: None,
@@ -868,6 +871,13 @@ impl AppState {
         self.sync_custom_cron();
         self.notification_feedback = None;
         self.active_modal = None;
+    }
+
+    pub fn open_update_modal(&mut self) {
+        if self.install_channel == InstallChannel::Nix {
+            self.nix_update = crate::core::nix_update::NixUpdate::detect();
+        }
+        self.active_modal = Some(ActiveModal::Update);
     }
 
     pub fn close_update_modal(&mut self) {

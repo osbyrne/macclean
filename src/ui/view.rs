@@ -14,9 +14,7 @@ use crate::core::models::{
     CleanMode, NotificationSchedule, RepoGroup, SystemCleanupItem, format_bytes,
 };
 use crate::core::scheduler::scheduler_backend_name;
-use crate::core::updater::{
-    InstallChannel, NIX_RUN_COMMAND, NIX_UPDATE_COMMAND, RELEASES_LATEST_URL, current_version,
-};
+use crate::core::updater::{InstallChannel, RELEASES_LATEST_URL, current_version};
 use crate::ui::icons;
 use crate::ui::state::{ActiveModal, AppState, ThresholdField, TriState, UpdateStatus};
 
@@ -389,7 +387,7 @@ fn toolbar_update_button(s: &AppState, p: &Palette, k: &Kit) -> Option<El> {
                     .fill(p.accent.alpha(0.14))
                     .border(1.0, p.accent.alpha(0.38))
                     .hover(p.accent.alpha(0.22))
-                    .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::Update))
+                    .on_press(|s: &mut AppState| s.open_update_modal())
                     .child(icon(&icons::ARROW_UP_CIRCLE, 13.5).color(p.accent))
                     .child(text(label).font(sans(12.0, 600.0)).color(p.accent)),
             )
@@ -417,7 +415,7 @@ fn toolbar_update_button(s: &AppState, p: &Palette, k: &Kit) -> Option<El> {
                     .fill(p.card_bg)
                     .border(1.0, p.card_border)
                     .hover(p.row_hover)
-                    .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::Update))
+                    .on_press(|s: &mut AppState| s.open_update_modal())
                     .child(Spinner::new().size(12.0).color(p.accent).build(k))
                     .child(text(label).font(sans(12.0, 500.0)).color(p.text)),
             )
@@ -436,7 +434,7 @@ fn toolbar_update_button(s: &AppState, p: &Palette, k: &Kit) -> Option<El> {
                 .fill(p.green.alpha(0.14))
                 .border(1.0, p.green.alpha(0.38))
                 .hover(p.green.alpha(0.22))
-                .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::Update))
+                .on_press(|s: &mut AppState| s.open_update_modal())
                 .child(icon(&icons::CHECK_CIRCLE, 13.5).color(p.green))
                 .child(
                     text("Installer ready")
@@ -1889,62 +1887,52 @@ fn build_update_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<El
                 } else {
                     "Copy"
                 };
-                body = body.child(
-                    col()
-                        .key("update-nix-instructions")
-                        .w_full()
-                        .px(12.0)
-                        .py(10.0)
-                        .radius(8.0)
-                        .fill(p.bg)
-                        .border(1.0, p.card_border)
-                        .gap(8.0)
-                        .child(
-                            text("Managed by Nix")
-                                .font(sans(12.5, 600.0))
-                                .color(p.text),
-                        )
-                        .child(
-                            text("This binary runs from the read-only Nix store, so in-app self-updates are disabled. Update your flake input and rebuild:")
-                                .font(sans(12.0, 400.0))
-                                .color(p.text_secondary)
-                                .wrap(),
-                        )
-                        .child(
-                            row()
-                                .w_full()
-                                .px(10.0)
-                                .py(6.0)
-                                .center_y()
-                                .justify_between()
-                                .gap(8.0)
-                                .radius(6.0)
-                                .fill(p.card_bg)
-                                .border(1.0, p.card_border)
-                                .child(
-                                    text(NIX_UPDATE_COMMAND)
-                                        .font(mono(12.0, 500.0))
-                                        .color(p.text),
-                                )
-                                .child(
-                                    Button::new(copy_label)
-                                        .variant(ButtonVariant::Outline)
-                                        .control_size(ControlSize::Small)
-                                        .leading_with(|ink| icon(&icons::COPY, 12.0).color(ink))
-                                        .on_press(|s: &mut AppState, tx: &mut Tx| {
-                                            tx.copy(NIX_UPDATE_COMMAND);
-                                            s.update_copied_command = true;
-                                        })
-                                        .build(k)
-                                        .key("update-copy-nix-cmd"),
-                                ),
-                        )
-                        .child(
-                            text(format!("Or run directly: {NIX_RUN_COMMAND}"))
-                                .font(mono(11.0, 400.0))
-                                .color(p.text_muted),
-                        ),
-                );
+                let (heading, instructions, command) = s.nix_update.instructions();
+                let mut panel = col()
+                    .key("update-nix-instructions")
+                    .w_full()
+                    .px(12.0)
+                    .py(10.0)
+                    .radius(8.0)
+                    .fill(p.bg)
+                    .border(1.0, p.card_border)
+                    .gap(8.0)
+                    .child(text(heading).font(sans(12.5, 600.0)).color(p.text))
+                    .child(
+                        text(instructions)
+                            .font(sans(12.0, 400.0))
+                            .color(p.text_secondary)
+                            .wrap(),
+                    );
+                if let Some(cmd) = command {
+                    let cmd_copy = cmd.clone();
+                    panel = panel.child(
+                        row()
+                            .w_full()
+                            .px(10.0)
+                            .py(6.0)
+                            .center_y()
+                            .justify_between()
+                            .gap(8.0)
+                            .radius(6.0)
+                            .fill(p.card_bg)
+                            .border(1.0, p.card_border)
+                            .child(text(cmd).wrap().font(mono(12.0, 500.0)).color(p.text))
+                            .child(
+                                Button::new(copy_label)
+                                    .variant(ButtonVariant::Outline)
+                                    .control_size(ControlSize::Small)
+                                    .leading_with(|ink| icon(&icons::COPY, 12.0).color(ink))
+                                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                                        tx.copy(cmd_copy.clone());
+                                        s.update_copied_command = true;
+                                    })
+                                    .build(k)
+                                    .key("update-copy-nix-cmd"),
+                            ),
+                    );
+                }
+                body = body.child(panel);
             } else if s.install_channel == InstallChannel::Flatpak {
                 let bundle = rel
                     .asset
@@ -2731,7 +2719,7 @@ fn build_settings_dialog(s: &AppState, p: &Palette, k: &Kit, overlays: &mut Vec<
             Button::new("View update")
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
-                .on_press(|s: &mut AppState| s.active_modal = Some(ActiveModal::Update))
+                .on_press(|s: &mut AppState| s.open_update_modal())
                 .build(k)
                 .key("btn-settings-view-update"),
         );
@@ -3184,7 +3172,41 @@ mod tests {
     }
 
     #[test]
-    fn headless_nix_update_is_notify_only_with_copy_and_release_link() {
+    fn nix_copy_button_only_appears_for_known_commands() {
+        use crate::core::nix_update::NixUpdate;
+        for manager in [
+            NixUpdate::Store,
+            NixUpdate::Unknown,
+            NixUpdate::Profile("nix profile upgrade default-bin".into()),
+            NixUpdate::Flake("cleaner".into()),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = crate::core::config::ConfigStore::with_path(tmp.path().join("config.json"));
+            let mut state = AppState::with_config_store(store);
+            state.apply_demo_update_scene(InstallChannel::Nix);
+            let has_command = matches!(manager, NixUpdate::Profile(_) | NixUpdate::Flake(_));
+            state.nix_update = manager;
+            let env = Env {
+                system_dark: false,
+                scale: 2.0,
+            };
+            let mut rt = Runtime::new(state, view, (960.0, 640.0), env);
+            rt.frame(0.0);
+            assert!(rt.find("update-nix-instructions").is_some());
+            assert!(rt.find("update-install-btn").is_none());
+            let copy = rt.find("update-copy-nix-cmd");
+            assert_eq!(copy.is_some(), has_command);
+            if let Some((x, y)) = copy {
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(1.0 / 60.0);
+                assert!(rt.state.update_copied_command);
+            }
+        }
+    }
+
+    #[test]
+    fn headless_nix_update_is_notify_only_with_release_link() {
         let tmp = tempfile::tempdir().unwrap();
         let store = crate::core::config::ConfigStore::with_path(tmp.path().join("config.json"));
         let mut state = AppState::with_config_store(store);
@@ -3210,15 +3232,6 @@ mod tests {
         // Nix shows declarative update instructions and NEVER shows in-app install.
         assert!(rt.find("update-nix-instructions").is_some());
         assert!(rt.find("update-install-btn").is_none());
-
-        // Copying the nix flake update command works.
-        let (cx, cy) = rt
-            .find("update-copy-nix-cmd")
-            .expect("copy nix command button");
-        rt.pointer_down(cx, cy);
-        rt.pointer_up(cx, cy);
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.update_copied_command);
 
         // Opening the release page dispatches the GitHub URL.
         let (ox, oy) = rt

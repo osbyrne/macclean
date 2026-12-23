@@ -15,8 +15,6 @@ pub const GITHUB_REPO_URL: &str = "https://github.com/osbyrne/macclean";
 pub const LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/osbyrne/macclean/releases/latest";
 pub const RELEASES_LATEST_URL: &str = "https://github.com/osbyrne/macclean/releases/latest";
-pub const NIX_UPDATE_COMMAND: &str = "nix flake update macclean";
-pub const NIX_RUN_COMMAND: &str = "nix run github:osbyrne/macclean";
 pub const AUTO_CHECK_INTERVAL_SECS: u64 = 6 * 3_600;
 
 /// How MacClean was installed, used to decide whether in-app self-updates are safe.
