@@ -10,14 +10,14 @@ let
 in
 stdenvNoCC.mkDerivation rec {
   pname = "macclean";
-  version = "0.6.2";
+  version = "0.7.0";
   src = fetchurl {
     url = "https://github.com/osbyrne/macclean/releases/download/v${version}/MacClean-${version}${suffix}.dmg";
     sha256 =
       if intel then
-        "27894c9d37eefbc1f12b65b1be1474e931f7a027ecd95602a1b5d26d4ec26369"
+        "f3b7aa964c91f580a8f76193ac01c2e33a51a487f95eff9ab19f05b47d513889"
       else
-        "b4e310fcc478e97a86790f4934a1a669582655e44345b6d3ee1fd80cc02461e0";
+        "75021533cc43f1bd178975a38ecce4f73f5172be475f9626875b729ce65d7b09";
   };
 
   # Release images use APFS. Extract only the signed app, skipping the Applications link.
