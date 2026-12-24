@@ -250,17 +250,17 @@ export const styles = stylex.create({
     },
   },
   icon: {
-    width: {
-      default: "37px",
+    height: {
+      default: "36px",
       [mobile]: "30px",
       [narrow]: "28px",
     },
-    height: "auto",
-    borderRadius: {
-      default: "10px",
-      [mobile]: "8px",
+    width: "auto",
+    display: "block",
+    filter: {
+      default: "drop-shadow(0 3px 6px #20235228)",
+      [dark]: "drop-shadow(0 3px 8px #00000055)",
     },
-    boxShadow: "0 3px 7px #20235222",
     boxSizing: "border-box",
   },
   navLink: {
