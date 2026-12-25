@@ -6,10 +6,10 @@
 }:
 stdenvNoCC.mkDerivation rec {
   pname = "macclean";
-  version = "0.7.0";
+  version = "0.8.0";
   src = fetchurl {
     url = "https://github.com/osbyrne/macclean/releases/download/v${version}/MacClean-${version}.dmg";
-    sha256 = "75021533cc43f1bd178975a38ecce4f73f5172be475f9626875b729ce65d7b09";
+    sha256 = "3583d65f15e40197af6ea0689ba1338bc1313249b39df8a36428c449acd0c7fa";
   };
 
   # Release images use APFS. Extract only the signed app, skipping the Applications link.
