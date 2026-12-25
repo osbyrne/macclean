@@ -26,6 +26,11 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.8.1" date="2026-12-25">
+      <description>
+        <p>Fixed Windows MSI installer harvesting so the full self-contained WinUI 3 app and Blood core are bundled.</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-25">
       <description>
         <p>Rewrote MacClean onto a shared Blood core with native SwiftUI (macOS Apple Silicon), Rust GTK4 + libadwaita (Linux), and WinUI 3 (Windows) interfaces, plus opt-in automatic Cargo build cleanup.</p>

@@ -1,6 +1,6 @@
 [package]
 name = "macclean-linux"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 description = "Native GTK4 + libadwaita Linux interface for MacClean"
 license = "MIT"

@@ -143,19 +143,33 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $version = $env:TAG -replace '^v', ''
           $msiVersion = $version -replace '-.*$', ''
           if ($msiVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
-            $msiVersion = '0.8.0'
+            $msiVersion = '0.8.1'
           }
           $msiName = "MacClean-$version-x86_64.msi"
+          $publishDir = (Resolve-Path "windows-dist").Path
+          $iconPath = (Resolve-Path "Assets\AppIcon.ico").Path
+
+          if (-not (Test-Path "$publishDir\MacClean.exe") -or -not (Test-Path "$publishDir\macclean-core.exe")) {
+            throw "Published Windows binaries missing in $publishDir"
+          }
 
           wix build packaging\windows\macclean.wxs `
             -arch x64 `
+            -wx `
             -d "Version=$msiVersion" `
-            -d "PublishDir=windows-dist" `
-            -d "IconPath=Assets\AppIcon.ico" `
+            -d "PublishDir=$publishDir" `
+            -d "IconPath=$iconPath" `
             -o "$msiName"
+
+          $msiSize = (Get-Item "$msiName").Length
+          if ($msiSize -lt 5MB) {
+            throw "MSI looks unexpectedly small ($msiSize bytes); harvested files may be missing."
+          }
 
           $hash = (Get-FileHash -Algorithm SHA256 "$msiName").Hash.ToLower()
           "$hash  $msiName" | Out-File -FilePath "$msiName.sha256" -Encoding ascii
