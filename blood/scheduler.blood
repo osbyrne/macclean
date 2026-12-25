@@ -1,0 +1,403 @@
+namespace macclean
+
+pub const LAUNCHD_LABEL: str = "com.osbyrne.macclean.check"
+pub const LOW_DISK_COOLDOWN_SECS: u64 = 86400u64
+pub const DAILY_INTERVAL_SECS: u64 = 82800u64
+pub const WEEKLY_INTERVAL_SECS: u64 = 601200u64
+pub const CUSTOM_CRON_COOLDOWN_SECS: u64 = 3300u64
+
+@derive(Copy, Eq)
+pub struct DateTimeParts {
+    pub minute: u64
+    pub hour: u64
+    pub day: u64
+    pub month: u64
+    pub weekday: u64
+}
+
+@derive(Eq)
+pub struct CronField {
+    pub allowed: Vec<bool>
+    pub min: u64
+}
+
+fn parse_cron_field(spec: str, min: u64, max: u64, allow_seven_as_sunday: bool) -> CronField fails { OpError } {
+    let len = max - min + 1u64
+    let allowed: Vec<bool> = []
+    for _ in 0..len {
+        allowed.push(false)
+    }
+    let trimmed = spec.trim()
+    if trimmed.is_empty() {
+        fail OpError { message: "empty cron field" }
+    }
+
+    let parts = trimmed.split(",")
+    for raw_part in parts {
+        let part = raw_part.trim()
+        if part.is_empty() {
+            fail OpError { message: "empty list element in cron field" }
+        }
+        let slash_parts = part.split("/")
+        if slash_parts.len() > 2u64 {
+            fail OpError { message: "invalid cron step '$part'" }
+        }
+        let range_part = slash_parts[0]
+        let step = if slash_parts.len() == 2u64 {
+            let s = try { std.num.parse_u64(slash_parts[1])? } catch {
+                _ => fail OpError { message: "invalid cron step '${slash_parts[1]}'" }
+            }
+            if s == 0u64 { fail OpError { message: "cron step must be >= 1" } }
+            s
+        } else {
+            1u64
+        }
+
+        let start: u64 = 0
+        let end: u64 = 0
+        if range_part == "*" {
+            start = min
+            end = max
+        } else if range_part.contains("-") {
+            let bounds = range_part.split("-")
+            if bounds.len() != 2u64 {
+                fail OpError { message: "invalid cron range '$range_part'" }
+            }
+            let sa = try { std.num.parse_u64(bounds[0])? } catch {
+                _ => fail OpError { message: "invalid cron range start '${bounds[0]}'" }
+            }
+            let sb = try { std.num.parse_u64(bounds[1])? } catch {
+                _ => fail OpError { message: "invalid cron range end '${bounds[1]}'" }
+            }
+            if allow_seven_as_sunday {
+                if sa == 7u64 { sa = 0u64 }
+                if sb == 7u64 { sb = 0u64 }
+            }
+            if sa < min || sb > max || sa > sb {
+                fail OpError { message: "cron range '$range_part' out of bounds $min..=$max" }
+            }
+            start = sa
+            end = sb
+        } else {
+            let val = try { std.num.parse_u64(range_part)? } catch {
+                _ => fail OpError { message: "invalid cron value '$range_part'" }
+            }
+            if allow_seven_as_sunday && val == 7u64 { val = 0u64 }
+            if val < min || val > max {
+                fail OpError { message: "cron value '$val' out of bounds $min..=$max" }
+            }
+            start = val
+            end = if slash_parts.len() == 2u64 { max } else { val }
+        }
+
+        let cur = start
+        while cur <= end {
+            allowed[cur - min] = true
+            cur += step
+        }
+    }
+
+    let any = false
+    for b in allowed {
+        if b { any = true; break }
+    }
+    if !any {
+        fail OpError { message: "cron field matches no values" }
+    }
+    CronField { allowed, min }
+}
+
+fn cron_field_matches(f: CronField, value: u64) -> bool {
+    if value < f.min { return false }
+    let idx = value - f.min
+    if idx >= f.allowed.len() { return false }
+    f.allowed[idx]
+}
+
+@derive(Eq)
+pub struct CronExpr {
+    pub minute: CronField
+    pub hour: CronField
+    pub day: CronField
+    pub month: CronField
+    pub weekday: CronField
+}
+
+pub fn parse_cron(expr: str) -> CronExpr fails { OpError } {
+    let raw_fields = expr.trim().split(" ")
+    let fields: Vec<str> = []
+    for f in raw_fields {
+        let t = f.trim()
+        if !t.is_empty() { fields.push(t) }
+    }
+    if fields.len() != 5u64 {
+        fail OpError { message: "expected 5 cron fields (min hour day month weekday), got ${fields.len()}" }
+    }
+    CronExpr {
+        minute: parse_cron_field(fields[0], 0u64, 59u64, false)?
+        hour: parse_cron_field(fields[1], 0u64, 23u64, false)?
+        day: parse_cron_field(fields[2], 1u64, 31u64, false)?
+        month: parse_cron_field(fields[3], 1u64, 12u64, false)?
+        weekday: parse_cron_field(fields[4], 0u64, 6u64, true)?
+    }
+}
+
+pub fn validate_cron(expr: str) fails { OpError } {
+    let _ = parse_cron(expr)?
+}
+
+pub fn cron_matches(c: CronExpr, dt: DateTimeParts) -> bool {
+    cron_field_matches(c.minute, dt.minute)
+        && cron_field_matches(c.hour, dt.hour)
+        && cron_field_matches(c.day, dt.day)
+        && cron_field_matches(c.month, dt.month)
+        && cron_field_matches(c.weekday, dt.weekday)
+}
+
+pub fn utc_datetime_parts(unix_secs: u64) -> DateTimeParts {
+    let secs_of_day = unix_secs % 86400u64
+    let hour = secs_of_day / 3600u64
+    let minute = (secs_of_day % 3600u64) / 60u64
+
+    let z = (unix_secs / 86400u64).to_i64() + 719468i64
+    let era = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
+    let doe = (z - era * 146097i64).to_u64()
+    let yoe = (doe - doe / 1460u64 + doe / 36524u64 - doe / 146096u64) / 365u64
+    let doy = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
+    let mp = (5u64 * doy + 2u64) / 153u64
+    let day = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
+    let month = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
+    let weekday = ((unix_secs / 86400u64) + 4u64) % 7u64
+    DateTimeParts { minute, hour, day, month, weekday }
+}
+
+pub fn local_datetime_parts(unix_secs: u64) -> DateTimeParts needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: unix_secs.to_i64() * 1000000000i64 }
+    let offset = try { std.sys.Clock.zone_offset(ts)? } catch { _ => 0i64 }
+    let adjusted = unix_secs.to_i64() + offset
+    utc_datetime_parts(if adjusted < 0i64 { 0u64 } else { adjusted.to_u64() })
+}
+
+pub fn cron_matches_recent_window(c: CronExpr, now_secs: u64, window_minutes: u64) -> bool needs { std.sys.Clock } {
+    let count = if window_minutes < 1u64 { 1u64 } else { window_minutes }
+    for offset in 0..count {
+        let delta = offset * 60u64
+        let sample = if now_secs > delta { now_secs - delta } else { 0u64 }
+        if cron_matches(c, local_datetime_parts(sample)) {
+            return true
+        }
+    }
+    false
+}
+
+@derive(Eq)
+pub struct NotifyState {
+    pub last_checked_secs: Option<u64> = .None
+    pub last_low_disk_notified_secs: Option<u64> = .None
+    pub last_scheduled_notified_secs: Option<u64> = .None
+    pub last_auto_cargo_clean_secs: Option<u64> = .None
+}
+
+pub fn default_notify_state_path() -> str needs { std.sys.Env } {
+    std.path.join(config_dir_path(), "notify_state.json")
+}
+
+pub fn load_notify_state(path: str) -> NotifyState needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return NotifyState {} }
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    NotifyState {
+        last_checked_secs: jopt_u64(v, "lastCheckedSecs")
+        last_low_disk_notified_secs: jopt_u64(v, "lastLowDiskNotifiedSecs")
+        last_scheduled_notified_secs: jopt_u64(v, "lastScheduledNotifiedSecs")
+        last_auto_cargo_clean_secs: jopt_u64(v, "lastAutoCargoCleanSecs")
+    }
+}
+
+pub fn save_notify_state(path: str, st: NotifyState) needs { std.sys.Fs } {
+    let dir = try { std.path.parent(path)? } catch { _ => "" }
+    if !dir.is_empty() {
+        let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
+    }
+    let fields: Vec<str> = [
+        jopt_u64_field("lastCheckedSecs", st.last_checked_secs),
+        jopt_u64_field("lastLowDiskNotifiedSecs", st.last_low_disk_notified_secs),
+        jopt_u64_field("lastScheduledNotifiedSecs", st.last_scheduled_notified_secs),
+        jopt_u64_field("lastAutoCargoCleanSecs", st.last_auto_cargo_clean_secs),
+    ]
+    let compact = "{${std.text.join(fields, ",")}}"
+    let pretty = std.json.format_pretty(compact) ?? compact
+    let bytes = std.bytes.of_str(pretty)
+    let _ = try { std.sys.Fs.write_atomic(path, bytes.view_of())? } catch { _ => () }
+}
+
+@derive(Copy, Eq)
+pub enum TriggerKind {
+    LowDisk
+    Scheduled
+}
+
+@derive(Eq)
+pub struct NotificationPayload {
+    pub kind: TriggerKind
+    pub title: str
+    pub body: str
+}
+
+pub fn decide_notification(
+    cfg: NotificationConfig,
+    state: NotifyState,
+    disk_space: Option<DiskSpace>,
+    reclaimable_bytes: u64,
+    stale_repo_count: u64,
+    now_secs: u64,
+    force: bool,
+) -> Option<NotificationPayload> needs { std.sys.Clock } {
+    if !cfg.enabled && !force { return .None }
+
+    if disk_space is .Some(ds) {
+        if cfg.low_disk_threshold_gb > 0u64 && ds.available_bytes < low_disk_threshold_bytes(cfg) {
+            let cooled = force || match state.last_low_disk_notified_secs {
+                .None => true
+                .Some(last) => now_secs > last && (now_secs - last) >= LOW_DISK_COOLDOWN_SECS
+            }
+            if cooled {
+                let body = if reclaimable_bytes > 0u64 {
+                    "Only ${format_bytes(ds.available_bytes)} free (below ${cfg.low_disk_threshold_gb} GB). ${format_bytes(reclaimable_bytes)} of stale artifacts ready to clean across $stale_repo_count repo(s)."
+                } else {
+                    "Only ${format_bytes(ds.available_bytes)} free (below ${cfg.low_disk_threshold_gb} GB threshold). Open MacClean to inspect caches."
+                }
+                return .Some(NotificationPayload {
+                    kind: .LowDisk
+                    title: "MacClean: Low Disk Space"
+                    body
+                })
+            }
+        }
+    }
+
+    let due = match cfg.schedule {
+        .Off => false
+        .Daily => force || match state.last_scheduled_notified_secs {
+            .None => true
+            .Some(last) => now_secs > last && (now_secs - last) >= DAILY_INTERVAL_SECS
+        }
+        .Weekly => force || match state.last_scheduled_notified_secs {
+            .None => true
+            .Some(last) => now_secs > last && (now_secs - last) >= WEEKLY_INTERVAL_SECS
+        }
+        .Custom => {
+            if force {
+                true
+            } else {
+                let cooled = match state.last_scheduled_notified_secs {
+                    .None => true
+                    .Some(last) => now_secs > last && (now_secs - last) >= CUSTOM_CRON_COOLDOWN_SECS
+                }
+                if !cooled {
+                    false
+                } else {
+                    match try { parse_cron(cfg.custom_cron)? } catch { _ => return .None } {
+                        expr => cron_matches_recent_window(expr, now_secs, 15u64)
+                    }
+                }
+            }
+        }
+    }
+
+    if !due { return .None }
+    let min_bytes = min_reclaimable_bytes(cfg)
+    if reclaimable_bytes == 0u64 || (!force && reclaimable_bytes < min_bytes) {
+        return .None
+    }
+
+    .Some(NotificationPayload {
+        kind: .Scheduled
+        title: "MacClean: ${format_bytes(reclaimable_bytes)} Ready to Clean"
+        body: "Found ${format_bytes(reclaimable_bytes)} of stale build artifacts across $stale_repo_count repo(s)."
+    })
+}
+
+pub fn scheduler_backend_name() -> str {
+    if std.os.macos() { return "launchd" }
+    if std.os.linux() { return "systemd" }
+    if std.os.windows() { return "Task Scheduler" }
+    "Background"
+}
+
+fn launchd_plist_path() -> str needs { std.sys.Env } {
+    std.path.join(home_dir(), "Library/LaunchAgents/$LAUNCHD_LABEL.plist")
+}
+
+fn systemd_unit_dir() -> str needs { std.sys.Env } {
+    std.path.join(home_dir(), ".config/systemd/user")
+}
+
+pub fn sync_scheduler(enabled: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
+    let exe = self_executable_path()
+    if std.os.macos() {
+        let plist = launchd_plist_path()
+        if !enabled {
+            let _ = try { run_capturing("/bin/launchctl", ["unload", plist.clone()], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
+            let _ = try { std.sys.Fs.remove(plist)? } catch { _ => () }
+            return
+        }
+        let dir = try { std.path.parent(plist)? } catch { _ => "" }
+        if !dir.is_empty() {
+            let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
+        }
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>$LAUNCHD_LABEL</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>$exe</string>\n    <string>check</string>\n  </array>\n  <key>StartInterval</key>\n  <integer>900</integer>\n  <key>RunAtLoad</key>\n  <false/>\n</dict>\n</plist>\n"
+        let bytes = std.bytes.of_str(xml)
+        try { std.sys.Fs.write_atomic(plist, bytes.view_of())? } catch {
+            e => fail OpError { message: "Failed to write LaunchAgent plist: ${io_err_msg(e)}" }
+        }
+        let _ = try { run_capturing("/bin/launchctl", ["unload", plist.clone()], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
+        let res = run_capturing("/bin/launchctl", ["load", plist.clone()], "")?
+        if res.exit_code != 0u8 {
+            fail OpError { message: "launchctl load failed: ${res.stderr.trim()}" }
+        }
+        return
+    }
+
+    if std.os.linux() {
+        let dir = systemd_unit_dir()
+        let svc = std.path.join(dir, "macclean-check.service")
+        let tmr = std.path.join(dir, "macclean-check.timer")
+        if !enabled {
+            let _ = try { run_capturing("systemctl", ["--user", "disable", "--now", "macclean-check.timer"], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
+            let _ = try { std.sys.Fs.remove(svc)? } catch { _ => () }
+            let _ = try { std.sys.Fs.remove(tmr)? } catch { _ => () }
+            let _ = try { run_capturing("systemctl", ["--user", "daemon-reload"], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
+            return
+        }
+        try { std.sys.Fs.make_dir_all(dir)? } catch {
+            e => fail OpError { message: "Failed to create systemd user dir: ${io_err_msg(e)}" }
+        }
+        let svc_text = "[Unit]\nDescription=MacClean background check\n\n[Service]\nType=oneshot\nExecStart=\"$exe\" check\n"
+        let tmr_text = "[Unit]\nDescription=Run MacClean background check every 15 minutes\n\n[Timer]\nOnBootSec=5m\nOnUnitActiveSec=15m\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
+        let svc_bytes = std.bytes.of_str(svc_text)
+        let tmr_bytes = std.bytes.of_str(tmr_text)
+        try {
+            std.sys.Fs.write_atomic(svc, svc_bytes.view_of())?
+            std.sys.Fs.write_atomic(tmr, tmr_bytes.view_of())?
+        } catch {
+            e => fail OpError { message: "Failed to write systemd units: ${io_err_msg(e)}" }
+        }
+        let _ = try { run_capturing("systemctl", ["--user", "daemon-reload"], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
+        let res = run_capturing("systemctl", ["--user", "enable", "--now", "macclean-check.timer"], "")?
+        if res.exit_code != 0u8 {
+            fail OpError { message: "systemctl enable failed: ${res.stderr.trim()}" }
+        }
+        return
+    }
+
+    if std.os.windows() {
+        if !enabled {
+            let _ = try { run_capturing("schtasks.exe", ["/Delete", "/TN", "MacCleanCheck", "/F"], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
+            return
+        }
+        let res = run_capturing("schtasks.exe", ["/Create", "/SC", "MINUTE", "/MO", "15", "/TN", "MacCleanCheck", "/TR", "\"$exe\" check", "/F"], "")?
+        if res.exit_code != 0u8 {
+            fail OpError { message: "schtasks failed: ${res.stderr.trim()}" }
+        }
+    }
+}

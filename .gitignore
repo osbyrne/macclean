@@ -3,10 +3,15 @@
 /.pre-commit-config.yaml
 /target
 /.build
+/blood/.blood
+/linux/target
 /result
 /result-*
 /flatpak-build
 /flatpak-repo
+/windows/bin
+/windows/obj
+/windows-dist
 *.app
 *.dmg
 *.msi

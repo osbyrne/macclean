@@ -1,0 +1,186 @@
+namespace macclean
+
+test "format bytes uses decimal SI units" {
+    assert format_bytes(0u64) == "0 B"
+    assert format_bytes(512u64) == "512 B"
+    assert format_bytes(1500u64) == "1.5 KB"
+    assert format_bytes(25400000u64) == "25.4 MB"
+    assert format_bytes(1250000000u64) == "1.25 GB"
+}
+
+test "auto clean cargo interval logic" {
+    let disabled = AutoCleanConfig {}
+    assert !auto_clean_cargo_is_due(disabled, .None, 1000000u64)
+
+    let enabled = AutoCleanConfig { cargo_enabled: true, cargo_interval_days: 7u64 }
+    assert auto_clean_cargo_is_due(enabled, .None, 1000000u64)
+    assert !auto_clean_cargo_is_due(enabled, .Some(1000000u64), 1000000u64 + 6u64 * 86400u64)
+    assert auto_clean_cargo_is_due(enabled, .Some(1000000u64), 1000000u64 + 7u64 * 86400u64)
+}
+
+test "config round trips to disk" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("macclean-cfg-")?
+        let dir = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+
+        let path = std.path.join(dir, "config.json")
+        let cfg = AppConfig {
+            watched_folders: ["/tmp/code"]
+            thresholds: ScanThresholds {
+                js_days: 5u64
+                rust_days: 20u64
+                android_days: 10u64
+                swift_days: 12u64
+                python_days: 15u64
+                nix_gc_days: 30u64
+            }
+            pinned_repo_paths: ["/tmp/code/pinned"]
+            clean_mode: .DeletePermanently
+            show_stale_only: false
+            notifications: NotificationConfig {
+                enabled: true
+                low_disk_threshold_gb: 30u64
+                schedule: .Daily
+                custom_cron: "0 8 * * 1"
+                min_reclaimable_gb: 5u64
+            }
+            auto_clean: AutoCleanConfig {
+                cargo_enabled: true
+                cargo_interval_days: 14u64
+            }
+            updates: UpdateConfig {
+                auto_check: false
+                last_checked_secs: .Some(1790000000u64)
+                skipped_version: .Some("0.8.0")
+            }
+        }
+        save_config_at(path, cfg)?
+        let loaded = load_config_at(path)
+        assert loaded == cfg
+    }
+}
+
+test "cron parser validates and matches expressions" {
+    let expr = parse_cron("30 9 * * 1")?
+    let mon = DateTimeParts { minute: 30u64, hour: 9u64, day: 15u64, month: 6u64, weekday: 1u64 }
+    let tue = DateTimeParts { minute: 30u64, hour: 9u64, day: 16u64, month: 6u64, weekday: 2u64 }
+    assert cron_matches(expr, mon)
+    assert !cron_matches(expr, tue)
+
+    let bad = try {
+        validate_cron("invalid cron")?
+        false
+    } catch {
+        _ => true
+    }
+    assert bad
+}
+
+test "semver comparison and channel detection" {
+    assert is_newer_version("0.7.0", "0.7.1")
+    assert is_newer_version("0.7.0", "0.8.0")
+    assert is_newer_version("0.7.0-rc.1", "0.7.0")
+    assert !is_newer_version("0.7.0", "0.7.0")
+    assert !is_newer_version("0.8.0", "0.7.9")
+
+    assert detect_install_channel_from("/nix/store/abc-macclean/bin/macclean-core", false, .MacOs) == .Nix
+    assert detect_install_channel_from("/Applications/MacClean.app/Contents/MacOS/macclean-core", false, .MacOs) == .MacOsApp
+    assert detect_install_channel_from("/app/bin/macclean-core", true, .Linux) == .Flatpak
+    assert detect_install_channel_from("C:\\Program Files\\MacClean\\macclean-core.exe", false, .Windows) == .WindowsMsi
+}
+
+test "flake input extraction from lock json" {
+    let lock_str = "{\"root\":\"root\",\"nodes\":{\"root\":{\"inputs\":{\"cleanup\":\"macclean_2\"}},\"macclean_2\":{\"locked\":{\"type\":\"github\",\"owner\":\"osbyrne\",\"repo\":\"macclean\"}}}}"
+    let lock = std.json.Value.parse(lock_str)?
+    assert flake_input_for_repo(lock, "osbyrne", "macclean") == .Some("cleanup")
+}
+
+test "scanner finds artifacts and respects noclean" {
+    provide { std.sys.Host, MacBridgeSys } {
+        let tmp = std.r#test.TempDir.with_prefix("macclean-scan-")?
+        let dir = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+
+        let repo_a = std.path.join(dir, "web-app")
+        let nm = std.path.join(repo_a, "node_modules")
+        std.sys.Fs.make_dir_all(std.path.join(repo_a, ".git"))?
+        std.sys.Fs.make_dir_all(nm)?
+        let pkg = std.bytes.of_str("{}")
+        std.sys.Fs.write_atomic(std.path.join(repo_a, "package.json"), pkg.view_of())?
+        let dep = std.bytes.of_str("module.exports = 42;\n")
+        std.sys.Fs.write_atomic(std.path.join(nm, "index.js"), dep.view_of())?
+
+        let now = now_unix_secs()
+        let found = scan_repos([dir.clone()], ScanThresholds {}, [], now + 10u64 * 86400u64, "")
+        assert found.len() == 1u64
+        assert found[0].display_name == "web-app"
+        assert found[0].artifacts.len() == 1u64
+        assert found[0].artifacts[0].relative_path == "node_modules"
+        assert found[0].artifacts[0].is_stale
+
+        exclude_repo(repo_a)?
+        let after = scan_repos([dir], ScanThresholds {}, [], now + 10u64 * 86400u64, "")
+        assert after.is_empty()
+    }
+}
+
+test "autoclean targets only stale unpinned rust artifacts" {
+    let stale_rust = RepoGroup {
+        id: "/tmp/rust"
+        root_path: "/tmp/rust"
+        display_name: "rust"
+        parent_path: "/tmp"
+        last_activity_secs: 0u64
+        days_since_activity: 40u64
+        is_pinned: false
+        artifacts: [ArtifactItem {
+            id: "/tmp/rust/target"
+            path: "/tmp/rust/target"
+            relative_path: "target"
+            kind: .Rust
+            size_bytes: 4096u64
+            is_stale: true
+            is_selected: true
+        }]
+    }
+    let pinned_rust = RepoGroup {
+        id: "/tmp/pinned"
+        root_path: "/tmp/pinned"
+        display_name: "pinned"
+        parent_path: "/tmp"
+        last_activity_secs: 0u64
+        days_since_activity: 40u64
+        is_pinned: true
+        artifacts: [ArtifactItem {
+            id: "/tmp/pinned/target"
+            path: "/tmp/pinned/target"
+            relative_path: "target"
+            kind: .Rust
+            size_bytes: 4096u64
+            is_stale: true
+            is_selected: false
+        }]
+    }
+    let js_repo = RepoGroup {
+        id: "/tmp/js"
+        root_path: "/tmp/js"
+        display_name: "js"
+        parent_path: "/tmp"
+        last_activity_secs: 0u64
+        days_since_activity: 40u64
+        is_pinned: false
+        artifacts: [ArtifactItem {
+            id: "/tmp/js/node_modules"
+            path: "/tmp/js/node_modules"
+            relative_path: "node_modules"
+            kind: .Javascript
+            size_bytes: 4096u64
+            is_stale: true
+            is_selected: true
+        }]
+    }
+    let targets = cargo_auto_clean_targets([stale_rust, pinned_rust, js_repo])
+    assert targets.len() == 1u64
+    assert targets[0].path == "/tmp/rust/target"
+}

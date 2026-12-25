@@ -1,0 +1,148 @@
+namespace macclean
+
+pub const COMMON_CODE_DIRS: [str; 7] = [
+    "code",
+    "Developer",
+    "Projects",
+    "dev",
+    "src",
+    "workspace",
+    "repos",
+]
+
+pub fn suggested_watched_folders() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let home = home_dir()
+    let found: Vec<str> = []
+    for name in COMMON_CODE_DIRS {
+        let candidate = std.path.join(home, name)
+        if is_directory(candidate) {
+            let resolved = try { std.sys.Fs.resolve(candidate)? } catch { _ => candidate.clone() }
+            if !vec_contains_str(found, resolved) {
+                found.push(resolved)
+            }
+        }
+    }
+    found
+}
+
+pub fn default_app_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } {
+    AppConfig {
+        watched_folders: suggested_watched_folders()
+    }
+}
+
+pub fn encode_config_json_compact(c: AppConfig) -> str {
+    let thresholds = "{${ju64_field("jsDays", c.thresholds.js_days)},${ju64_field("rustDays", c.thresholds.rust_days)},${ju64_field("androidDays", c.thresholds.android_days)},${ju64_field("swiftDays", c.thresholds.swift_days)},${ju64_field("pythonDays", c.thresholds.python_days)},${ju64_field("nixGCDays", c.thresholds.nix_gc_days)}}"
+    let notifications = "{${jbool_field("enabled", c.notifications.enabled)},${ju64_field("lowDiskThresholdGb", c.notifications.low_disk_threshold_gb)},${jstr_field("schedule", notification_schedule_json(c.notifications.schedule))},${jstr_field("customCron", c.notifications.custom_cron)},${ju64_field("minReclaimableGb", c.notifications.min_reclaimable_gb)}}"
+    let auto_clean = "{${jbool_field("cargoEnabled", c.auto_clean.cargo_enabled)},${ju64_field("cargoIntervalDays", c.auto_clean.cargo_interval_days)}}"
+    let updates = "{${jbool_field("autoCheck", c.updates.auto_check)},${jopt_u64_field("lastCheckedSecs", c.updates.last_checked_secs)},${jopt_str_field("skippedVersion", c.updates.skipped_version)}}"
+    let fields: Vec<str> = [
+        "\"watchedFolders\":${encode_str_vec_json(c.watched_folders)}",
+        "\"thresholds\":$thresholds",
+        "\"pinnedRepoPaths\":${encode_str_vec_json(c.pinned_repo_paths)}",
+        jstr_field("cleanMode", clean_mode_json(c.clean_mode)),
+        jbool_field("showStaleOnly", c.show_stale_only),
+        "\"notifications\":$notifications",
+        "\"autoClean\":$auto_clean",
+        "\"updates\":$updates",
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+pub fn decode_config_value(v: std.json.Value, fallback_folders: Vec<str>) -> AppConfig {
+    let cfg = AppConfig {
+        watched_folders: fallback_folders.clone()
+    }
+    if !(v is .Object { .. }) {
+        return cfg
+    }
+
+    if !(jget(v, "watchedFolders") is .Null) {
+        cfg.watched_folders = jstr_list(v, "watchedFolders")
+    }
+
+    let t = jget(v, "thresholds")
+    if t is .Object { .. } {
+        let nix_days = ju64(t, "nixGCDays", ju64(t, "nixGcDays", 14u64))
+        cfg.thresholds = ScanThresholds {
+            js_days: ju64(t, "jsDays", 7u64)
+            rust_days: ju64(t, "rustDays", 30u64)
+            android_days: ju64(t, "androidDays", 14u64)
+            swift_days: ju64(t, "swiftDays", 14u64)
+            python_days: ju64(t, "pythonDays", 14u64)
+            nix_gc_days: nix_days
+        }
+    }
+
+    cfg.pinned_repo_paths = jstr_list(v, "pinnedRepoPaths")
+    let cm = jstr(v, "cleanMode")
+    if !cm.is_empty() {
+        cfg.clean_mode = parse_clean_mode(cm)
+    }
+    cfg.show_stale_only = jbool(v, "showStaleOnly", true)
+
+    let n = jget(v, "notifications")
+    if n is .Object { .. } {
+        let cron_str = jstr(n, "customCron")
+        cfg.notifications = NotificationConfig {
+            enabled: jbool(n, "enabled", false)
+            low_disk_threshold_gb: ju64(n, "lowDiskThresholdGb", 20u64)
+            schedule: parse_notification_schedule(jstr(n, "schedule"))
+            custom_cron: if cron_str.is_empty() { "0 9 * * 1" } else { cron_str }
+            min_reclaimable_gb: ju64(n, "minReclaimableGb", 1u64)
+        }
+    }
+
+    let ac = jget(v, "autoClean")
+    if ac is .Object { .. } {
+        cfg.auto_clean = AutoCleanConfig {
+            cargo_enabled: jbool(ac, "cargoEnabled", false)
+            cargo_interval_days: ju64(ac, "cargoIntervalDays", 7u64)
+        }
+    }
+
+    let u = jget(v, "updates")
+    if u is .Object { .. } {
+        cfg.updates = UpdateConfig {
+            auto_check: jbool(u, "autoCheck", true)
+            last_checked_secs: jopt_u64(u, "lastCheckedSecs")
+            skipped_version: jopt_str(u, "skippedVersion")
+        }
+    }
+
+    cfg
+}
+
+pub fn load_config_at(path: str) -> AppConfig needs { std.sys.Env, std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        _ => return default_app_config()
+    }
+    let parsed = std.json.Value.parse(text) ?? std.json.Value.Null
+    if !(parsed is .Object { .. }) {
+        return default_app_config()
+    }
+    decode_config_value(parsed, [])
+}
+
+pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } {
+    load_config_at(default_config_path())
+}
+
+pub fn save_config_at(path: str, cfg: AppConfig) needs { std.sys.Fs } fails { OpError } {
+    let dir = try { std.path.parent(path)? } catch { _ => "" }
+    if !dir.is_empty() {
+        try { std.sys.Fs.make_dir_all(dir)? } catch {
+            e => fail OpError { message: "Failed to create config directory: ${io_err_msg(e)}" }
+        }
+    }
+    let compact = encode_config_json_compact(cfg)
+    let pretty = std.json.format_pretty(compact) ?? compact
+    let bytes = std.bytes.of_str(pretty)
+    try { std.sys.Fs.write_atomic(path, bytes.view_of())? } catch {
+        e => fail OpError { message: "Failed to save config: ${io_err_msg(e)}" }
+    }
+}
+
+pub fn save_config(cfg: AppConfig) needs { std.sys.Env, std.sys.Fs } fails { OpError } {
+    save_config_at(default_config_path(), cfg)?
+}

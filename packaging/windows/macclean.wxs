@@ -14,14 +14,7 @@
     <Property Id="ARPHELPLINK" Value="https://github.com/osbyrne/macclean" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="MacClean">
-        <Component Id="MainExecutable" Guid="B5D1C42E-7A34-4B68-8F91-3C1E7A5D9B02">
-          <File
-            Id="MacCleanExe"
-            Source="$(var.BinPath)"
-            KeyPath="yes" />
-        </Component>
-      </Directory>
+      <Directory Id="INSTALLFOLDER" Name="MacClean" />
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
@@ -47,7 +40,7 @@
     </StandardDirectory>
 
     <Feature Id="MainApplication" Title="MacClean" Level="1">
-      <ComponentRef Id="MainExecutable" />
+      <Files Include="$(var.PublishDir)\**" Directory="INSTALLFOLDER" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
   </Package>

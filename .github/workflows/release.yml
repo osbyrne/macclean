@@ -10,45 +10,36 @@ permissions:
   contents: write
 
 env:
+  BLOOD_VERSION: "0.0.22"
   CARGO_TERM_COLOR: always
 
 jobs:
-  check-rune-pin:
-    name: Verify Nix Rune Pin
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Verify Cargo.toml matches flake.lock Rune revision
-        run: |
-          REV="$(jq -r '.nodes.rune.locked.rev' flake.lock)"
-          echo "Nix-pinned Rune rev: $REV"
-          grep -Fq "rev = \"$REV\"" Cargo.toml
-
   build-macos:
-    name: Build macOS DMGs (arm64 & x86_64)
-    needs: check-rune-pin
-    runs-on: macos-latest
+    name: Build macOS DMG (Apple Silicon arm64)
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchain (for libmac_app_updater.dylib)
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
-          components: clippy, rustfmt
-          targets: x86_64-apple-darwin
 
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Download Blood toolchain (macos-arm64)
+        run: |
+          mkdir -p target/blood
+          ARCHIVE="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}" -o "target/${ARCHIVE}"
+          echo "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  target/${ARCHIVE}" | shasum -a 256 -c -
+          tar -xzf "target/${ARCHIVE}" -C target/blood
+          echo "$PWD/target/blood" >> "$GITHUB_PATH"
 
-      - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Run tests
-        run: cargo test --locked
+      - name: Check & test Blood core
+        run: |
+          cd blood
+          blood check
+          blood test
 
       - name: Build macOS Apple Silicon DMG
         env:
@@ -57,32 +48,9 @@ jobs:
           VERSION="${TAG#v}"
           VERSION="$VERSION" ./scripts/build-app.sh
           lipo -archs "MacClean.app/Contents/MacOS/MacClean" | grep -qw arm64
+          lipo -archs "MacClean.app/Contents/MacOS/macclean-core" | grep -qw arm64
 
           DMG_NAME="MacClean-${VERSION}.dmg"
-          STAGING_DIR="$(mktemp -d)"
-
-          cp -R "MacClean.app" "$STAGING_DIR/"
-          ln -s /Applications "$STAGING_DIR/Applications"
-
-          hdiutil create \
-            -volname "MacClean" \
-            -srcfolder "$STAGING_DIR" \
-            -ov \
-            -format UDZO \
-            "$DMG_NAME"
-
-          shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256"
-          rm -rf "$STAGING_DIR"
-
-      - name: Build macOS Intel (x86_64) DMG
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          VERSION="${TAG#v}"
-          VERSION="$VERSION" TARGET="x86_64-apple-darwin" ./scripts/build-app.sh
-          lipo -archs "MacClean.app/Contents/MacOS/MacClean" | grep -qw x86_64
-
-          DMG_NAME="MacClean-${VERSION}-x86_64.dmg"
           STAGING_DIR="$(mktemp -d)"
 
           cp -R "MacClean.app" "$STAGING_DIR/"
@@ -115,30 +83,48 @@ jobs:
             MacClean-*.dmg.sig
 
   build-windows:
-    name: Build Windows MSI
-    needs: check-rune-pin
+    name: Build Windows MSI (Blood core + WinUI 3)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
         with:
-          toolchain: 1.99.1
-          components: clippy, rustfmt
+          dotnet-version: 8.0.x
 
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Download Blood toolchain (windows-x86_64)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path target\blood | Out-Null
+          $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/$archive" -OutFile "target\$archive"
+          $hash = (Get-FileHash -Algorithm SHA256 "target\$archive").Hash.ToLower()
+          if ($hash -ne "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff") {
+            throw "Blood checksum mismatch: $hash"
+          }
+          Expand-Archive -Path "target\$archive" -DestinationPath target\blood -Force
+          echo "$PWD\target\blood" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Check, test, and build Blood core
+        shell: pwsh
+        run: |
+          Push-Location blood
+          blood check
+          blood test
+          blood build macclean.main -o ..\target\macclean-core.exe
+          Pop-Location
 
-      - name: Run tests
-        run: cargo test --locked
-
-      - name: Build release executable
-        run: cargo build --release --locked
+      - name: Publish WinUI 3 app
+        shell: pwsh
+        run: |
+          dotnet publish windows\MacClean.WinUI.csproj `
+            -c Release `
+            -r win-x64 `
+            -p:Platform=x64 `
+            -o windows-dist
+          Copy-Item target\macclean-core.exe windows-dist\macclean-core.exe
 
       - name: Install WiX Toolset CLI
         shell: pwsh
@@ -154,14 +140,14 @@ jobs:
           $version = $env:TAG -replace '^v', ''
           $msiVersion = $version -replace '-.*$', ''
           if ($msiVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
-            $msiVersion = '0.7.0'
+            $msiVersion = '0.8.0'
           }
           $msiName = "MacClean-$version-x86_64.msi"
 
           wix build packaging\windows\macclean.wxs `
             -arch x64 `
             -d "Version=$msiVersion" `
-            -d "BinPath=target\release\MacClean.exe" `
+            -d "PublishDir=windows-dist" `
             -d "IconPath=Assets\AppIcon.ico" `
             -o "$msiName"
 
@@ -177,26 +163,42 @@ jobs:
             MacClean-*.msi.sha256
 
   build-flatpak:
-    name: Build Linux Flatpak
-    needs: check-rune-pin
+    name: Build Linux Flatpak (Blood core + Rust GTK4/libadwaita)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Install Linux build and Flatpak dependencies
+      - name: Install Linux GTK4, libadwaita, Clang, and Flatpak dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             flatpak \
             flatpak-builder \
-            libxkbcommon0 \
-            libxkbcommon-x11-0 \
-            libwayland-client0 \
-            mesa-vulkan-drivers \
-            pkg-config
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            pkg-config \
+            clang
 
-      - name: Install Rust toolchain
+      - name: Download Blood toolchain (linux-x86_64)
+        run: |
+          mkdir -p target/blood
+          ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}" -o "target/${ARCHIVE}"
+          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  target/${ARCHIVE}" | sha256sum -c -
+          tar -xzf "target/${ARCHIVE}" -C target/blood
+          echo "$PWD/target/blood" >> "$GITHUB_PATH"
+
+      - name: Check, test, and build Blood core
+        env:
+          BLOOD_CC: clang
+        run: |
+          cd blood
+          blood check
+          blood test
+          blood build macclean.main -o ../target/macclean-core
+
+      - name: Install Rust toolchain for Linux GTK4 UI
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -204,18 +206,16 @@ jobs:
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Run tests
-        run: cargo test --locked
-
-      - name: Build release binary
-        run: cargo build --release --locked
+      - name: Build Linux GTK4 + libadwaita release binary
+        working-directory: linux
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+          cargo build --release --locked
 
       - name: Build Flatpak bundle
         env:
@@ -226,8 +226,8 @@ jobs:
 
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub \
-            org.freedesktop.Platform//24.08 \
-            org.freedesktop.Sdk//24.08
+            org.gnome.Platform//48 \
+            org.gnome.Sdk//48
 
           flatpak-builder \
             --user \
@@ -253,7 +253,6 @@ jobs:
 
   verify-nix:
     name: Verify NixOS / Nix Flake Build
-    needs: check-rune-pin
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -302,7 +301,6 @@ jobs:
           ## Install
 
           - **macOS (Apple Silicon)**: Download \`MacClean-${TAG#v}.dmg\` and drag **MacClean** to Applications.
-          - **macOS (Intel x86_64)**: Download \`MacClean-${TAG#v}-x86_64.dmg\` and drag **MacClean** to Applications.
           - **Windows**: Download and run \`MacClean-${TAG#v}-x86_64.msi\`.
           - **Linux (Flatpak)**: Download \`MacClean-${TAG#v}-x86_64.flatpak\` and run:
             \`\`\`sh
@@ -320,7 +318,7 @@ jobs:
             --notes-file release-notes.md \
             --generate-notes
 
-      - name: Pin verified release images on trunk
+      - name: Pin verified release image on trunk
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
@@ -334,6 +332,6 @@ jobs:
           if ! git diff --cached --quiet; then
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git commit -m "Pin MacClean $TAG prebuilt images for Nix"
+            git commit -m "Pin MacClean $TAG prebuilt image for Nix"
             git push origin HEAD:trunk
           fi

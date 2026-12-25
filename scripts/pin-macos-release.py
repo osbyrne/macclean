@@ -1,4 +1,4 @@
-"""Pin both published MacClean images after verifying their build checksums."""
+"""Pin the published Apple Silicon MacClean image after verifying its build checksum."""
 
 import hashlib
 import re
@@ -15,19 +15,16 @@ previous, = re.findall(r'  version = "(\d+\.\d+\.\d+)";', source)
 if tuple(map(int, previous.split("."))) > tuple(map(int, version.split("."))):
     sys.exit("Refusing to downgrade the prebuilt release")
 
-hashes = []
-for suffix in ("-x86_64", ""):
-    image = Path(directory) / f"MacClean-{version}{suffix}.dmg"
-    with image.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if Path(f"{image}.sha256").read_text().split() != [digest, image.name]:
-        sys.exit(f"Checksum mismatch for {image.name}")
-    hashes.append(digest)
+image = Path(directory) / f"MacClean-{version}.dmg"
+with image.open("rb") as stream:
+    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+if Path(f"{image}.sha256").read_text().split() != [digest, image.name]:
+    sys.exit(f"Checksum mismatch for {image.name}")
 
 updated = source.replace(f'version = "{previous}"', f'version = "{version}"')
 updated, count = re.subn(
-    r'(if intel then\s+")[0-9a-f]{64}("\s+else\s+")[0-9a-f]{64}"',
-    lambda m: f'{m[1]}{hashes[0]}{m[2]}{hashes[1]}"',
+    r'(sha256 = ")[0-9a-f]{64}(")',
+    lambda m: f'{m[1]}{digest}{m[2]}',
     updated,
 )
 if count != 1:

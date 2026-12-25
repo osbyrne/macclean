@@ -1,0 +1,14 @@
+Package {
+    name: "macclean"
+    version: "0.8.0"
+    caps: [.Process, .Stdio, .Env, .Fs, .Clock]
+    entry: "macclean.main"
+    ffi: Ffi {
+        symbols: ["mc_mac_*"]
+        macos: Link {
+            c_sources: ["mac/macos_bridge.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["Foundation", "UserNotifications"]
+        }
+    }
+}

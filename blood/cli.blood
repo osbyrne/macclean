@@ -1,0 +1,394 @@
+namespace macclean
+
+fn stdout_println(s: str) needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str("$s\n")
+    let _ = try { std.sys.Stdio.write_out(bytes.view_of())? } catch { _ => () }
+}
+
+pub fn print_help() needs { std.sys.Stdio } {
+    stdout_println("MacClean $APP_VERSION - Developer build artifact & package cache cleaner
+
+USAGE:
+    MacClean                          Launch the native GUI
+    MacClean scan [OPTIONS]           Scan repositories and package caches
+    MacClean clean [OPTIONS]          Clean stale artifacts (dry-run unless --yes)
+    MacClean autoclean [OPTIONS]      Move stale Cargo target/ dirs to Trash
+    MacClean check [OPTIONS]          Evaluate proactive alert rules & notify
+
+SCAN OPTIONS:
+    -a, --all                         Include fresh/non-stale repositories
+        --json                        Output machine-readable JSON
+    -r, --root <DIR>                  Scan specific root folder(s) (repeatable)
+
+CLEAN OPTIONS:
+    -n, --dry-run                     Preview what would be cleaned without deleting
+    -y, --yes                         Execute the cleanup (required to delete/trash)
+    -a, --all                         Include fresh/non-stale artifacts (non-pinned)
+        --system                      Also clean detected system package caches
+        --permanent                   Delete permanently instead of moving to Trash
+    -r, --root <DIR>                  Scan specific root folder(s) (repeatable)
+
+AUTOCLEAN OPTIONS:
+        --json                        Output a machine-readable report
+    -n, --dry-run                     Preview without moving anything
+    -y, --yes                         Move eligible Cargo target/ dirs to Trash
+    -r, --root <DIR>                  Scan specific root folder(s) (repeatable)
+
+CHECK OPTIONS:
+    -f, --force                       Run check even if disabled or within cooldown
+    -n, --dry-run                     Evaluate rules without sending a notification
+
+OTHER:
+    -h, --help                        Show this help message
+    -V, --version                     Show version")
+}
+
+fn cli_scan(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+    let include_all = false
+    let as_json = false
+    let roots: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--all" || a == "-a" {
+            include_all = true
+        } else if a == "--json" {
+            as_json = true
+        } else if a == "--root" || a == "-r" {
+            i += 1u64
+            if i >= args.len() {
+                std.sys.Stdio.eprintln("error: Missing directory path after --root")
+                return 2u8
+            }
+            roots.push(args[i].clone())
+        } else if a == "-h" || a == "--help" {
+            print_help()
+            return 0u8
+        } else {
+            std.sys.Stdio.eprintln("error: Unknown flag for scan: $a")
+            return 2u8
+        }
+        i += 1u64
+    }
+
+    let cfg = load_config()
+    let scan_roots = if roots.is_empty() { cfg.watched_folders.clone() } else { roots }
+    let now_secs = now_unix_secs()
+    let repos = scan_repos(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "")
+    let system_items = detect_system_items(cfg.thresholds.nix_gc_days)
+    let visible: Vec<RepoGroup> = []
+    for r in repos {
+        if include_all || repo_has_stale_artifacts(r) {
+            visible.push(r.clone())
+        }
+    }
+    let probe = if scan_roots.is_empty() { home_dir() } else { scan_roots[0].clone() }
+    let ds = disk_space_for_path(probe)
+
+    if as_json {
+        let total_repo: u64 = 0
+        let repo_parts: Vec<str> = []
+        for r in visible {
+            total_repo += repo_total_size_bytes(r)
+            repo_parts.push(encode_repo_json(r))
+        }
+        let total_sys: u64 = 0
+        let sys_parts: Vec<str> = []
+        for item in system_items {
+            if item.is_available {
+                total_sys += item.estimated_size_bytes ?? 0u64
+                sys_parts.push(encode_system_item_json(item))
+            }
+        }
+        let ds_json = match ds {
+            .Some(d) => encode_disk_space_json(d)
+            .None => "null"
+        }
+        let compact = "{\"repos\":[${std.text.join(repo_parts, ",")}],\"systemItems\":[${std.text.join(sys_parts, ",")}],${ju64_field("totalRepoBytes", total_repo)},${ju64_field("totalSystemBytes", total_sys)},\"diskSpace\":$ds_json}"
+        stdout_println(std.json.format_pretty(compact) ?? compact)
+        return 0u8
+    }
+
+    if visible.is_empty() {
+        stdout_println("No matching repositories found.")
+    } else {
+        stdout_println("Repositories (${visible.len()}):")
+        for r in visible {
+            let pin = if r.is_pinned { " [pinned]" } else { "" }
+            stdout_println("  ${format_bytes(repo_total_size_bytes(r))}  ${r.days_since_activity}d  ${r.display_name}$pin (${abbreviate_home(r.parent_path)})")
+            for a in r.artifacts {
+                let st = if a.is_stale { "stale" } else { "recent" }
+                stdout_println("      ${format_bytes(a.size_bytes)}  ${a.relative_path} [${artifact_kind_display_name(a.kind)} / $st]")
+            }
+        }
+    }
+    if !system_items.is_empty() {
+        stdout_println("\nSystem & Package Managers (${system_items.len()}):")
+        for item in system_items {
+            let sz = match item.estimated_size_bytes {
+                .Some(n) => format_bytes(n)
+                .None => "CLI task"
+            }
+            stdout_println("  $sz  ${item.title} (${item.command_description})")
+        }
+    }
+    if ds is .Some(d) {
+        stdout_println("\nDisk space: ${format_bytes(d.available_bytes)} available of ${format_bytes(d.total_bytes)}")
+    }
+    0u8
+}
+
+fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+    let include_all = false
+    let include_system = false
+    let permanent = false
+    let dry_run = false
+    let yes = false
+    let roots: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--all" || a == "-a" { include_all = true }
+        else if a == "--system" { include_system = true }
+        else if a == "--permanent" { permanent = true }
+        else if a == "--dry-run" || a == "-n" { dry_run = true }
+        else if a == "--yes" || a == "-y" { yes = true }
+        else if a == "--root" || a == "-r" {
+            i += 1u64
+            if i >= args.len() {
+                std.sys.Stdio.eprintln("error: Missing directory path after --root")
+                return 2u8
+            }
+            roots.push(args[i].clone())
+        } else if a == "-h" || a == "--help" {
+            print_help()
+            return 0u8
+        } else {
+            std.sys.Stdio.eprintln("error: Unknown flag for clean: $a")
+            return 2u8
+        }
+        i += 1u64
+    }
+
+    let cfg = load_config()
+    let scan_roots = if roots.is_empty() { cfg.watched_folders.clone() } else { roots }
+    let now_secs = now_unix_secs()
+    let repos = scan_repos(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "")
+    let sys_items = if include_system { detect_system_items(cfg.thresholds.nix_gc_days) } else { [] }
+    let mode: CleanMode = if permanent { .DeletePermanently } else { .MoveToTrash }
+
+    let targets: Vec<ArtifactItem> = []
+    for r in repos {
+        if r.is_pinned { continue }
+        for a in r.artifacts {
+            if include_all || a.is_stale {
+                targets.push(a.clone())
+            }
+        }
+    }
+    let sys_targets: Vec<SystemCleanupItem> = []
+    for item in sys_items {
+        if item.is_available && !item.is_cli_task {
+            sys_targets.push(item.clone())
+        }
+    }
+
+    if targets.is_empty() && sys_targets.is_empty() {
+        stdout_println("Nothing to clean.")
+        return 0u8
+    }
+
+    let preview_only = dry_run || !yes
+    if preview_only {
+        stdout_println("Dry run (${clean_mode_display_name(mode)}, ${targets.len() + sys_targets.len()} target(s)):")
+        for a in targets {
+            stdout_println("  ${format_bytes(a.size_bytes)}  ${abbreviate_home(a.path)}")
+        }
+        for s in sys_targets {
+            stdout_println("  ${format_bytes(s.estimated_size_bytes ?? 0u64)}  ${s.title}")
+        }
+        if !dry_run && !yes {
+            stdout_println("\nPass --yes to execute this cleanup.")
+        }
+        return 0u8
+    }
+
+    let failures: u64 = 0
+    for a in targets {
+        let o = delete_directory(a.path, mode, a.size_bytes)
+        let tag = if o.succeeded { "ok" } else { "err" }
+        stdout_println("  [$tag] ${abbreviate_home(o.target)} - ${o.detail}")
+        if !o.succeeded { failures += 1u64 }
+    }
+    for s in sys_targets {
+        let o = run_system_cleanup(s, mode, cfg.thresholds.nix_gc_days)
+        let tag = if o.succeeded { "ok" } else { "err" }
+        stdout_println("  [$tag] ${o.target} - ${o.detail}")
+        if !o.succeeded { failures += 1u64 }
+    }
+    if failures > 0u64 { 1u8 } else { 0u8 }
+}
+
+fn cli_autoclean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+    let as_json = false
+    let dry_run = false
+    let yes = false
+    let roots: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--json" { as_json = true }
+        else if a == "--dry-run" || a == "-n" { dry_run = true }
+        else if a == "--yes" || a == "-y" { yes = true }
+        else if a == "--root" || a == "-r" {
+            i += 1u64
+            if i >= args.len() {
+                std.sys.Stdio.eprintln("error: Missing directory path after --root")
+                return 2u8
+            }
+            roots.push(args[i].clone())
+        } else if a == "-h" || a == "--help" {
+            print_help()
+            return 0u8
+        } else {
+            std.sys.Stdio.eprintln("error: Unknown flag for autoclean: $a")
+            return 2u8
+        }
+        i += 1u64
+    }
+
+    let cfg = load_config()
+    let scan_roots = if roots.is_empty() { cfg.watched_folders.clone() } else { roots }
+    let now_secs = now_unix_secs()
+    let repos = scan_repos(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "")
+    let preview_only = dry_run || !yes
+    let report = clean_cargo_stale(repos, preview_only)
+    if !preview_only {
+        let st_path = default_notify_state_path()
+        let st = load_notify_state(st_path)
+        st.last_auto_cargo_clean_secs = .Some(now_secs)
+        save_notify_state(st_path, st)
+    }
+
+    if as_json {
+        let compact = encode_auto_clean_report_json(report)
+        stdout_println(std.json.format_pretty(compact) ?? compact)
+    } else if preview_only {
+        stdout_println("Dry run (${report.targets.len()} stale Cargo build folder(s), ${format_bytes(auto_clean_candidate_bytes(report))} to Trash):")
+        for t in report.targets {
+            stdout_println("  ${format_bytes(t.size_bytes)}  ${abbreviate_home(t.path)}")
+        }
+        if report.targets.is_empty() {
+            stdout_println("  Nothing to clean.")
+        } else if !dry_run {
+            stdout_println("\nPass --yes to move these folders to Trash.")
+        }
+    } else {
+        stdout_println(auto_clean_summary(report))
+    }
+    if report.failed_count > 0u64 { 1u8 } else { 0u8 }
+}
+
+fn cli_check(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+    let force = false
+    let dry_run = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--force" || a == "-f" { force = true }
+        else if a == "--dry-run" || a == "-n" { dry_run = true }
+        else if a == "-h" || a == "--help" { print_help(); return 0u8 }
+        else {
+            std.sys.Stdio.eprintln("error: Unknown flag for check: $a")
+            return 2u8
+        }
+        i += 1u64
+    }
+
+    let cfg = load_config()
+    if !cfg.notifications.enabled && !cfg.auto_clean.cargo_enabled && !force {
+        stdout_println("Proactive background checks and automatic Cargo cleanup are disabled (pass --force to run anyway).")
+        return 0u8
+    }
+
+    let now_secs = now_unix_secs()
+    let st_path = default_notify_state_path()
+    let st = load_notify_state(st_path)
+    let repos = scan_repos(cfg.watched_folders, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "")
+
+    // Run opt-in automatic Cargo cleanup if due
+    if auto_clean_cargo_is_due(cfg.auto_clean, st.last_auto_cargo_clean_secs, now_secs) {
+        let report = clean_cargo_stale(repos, dry_run)
+        stdout_println("Cargo auto-clean: ${auto_clean_summary(report)}")
+        if !dry_run {
+            st.last_auto_cargo_clean_secs = .Some(now_secs)
+        }
+    }
+
+    let reclaimable: u64 = 0
+    let stale_repos: u64 = 0
+    for r in repos {
+        if r.is_pinned { continue }
+        let any_stale = false
+        for a in r.artifacts {
+            if a.is_stale {
+                reclaimable += a.size_bytes
+                any_stale = true
+            }
+        }
+        if any_stale { stale_repos += 1u64 }
+    }
+
+    let probe = if cfg.watched_folders.is_empty() { home_dir() } else { cfg.watched_folders[0].clone() }
+    let ds = disk_space_for_path(probe)
+    let notif = decide_notification(cfg.notifications, st, ds, reclaimable, stale_repos, now_secs, force)
+    st.last_checked_secs = .Some(now_secs)
+
+    if notif is .Some(payload) {
+        if dry_run {
+            stdout_println("[dry-run] Would notify: ${payload.title} - ${payload.body}")
+        } else {
+            let _ = try { send_notification(payload.title, payload.body)? } catch {
+                e => {
+                    std.sys.Stdio.eprintln("error sending notification: ${e.message}")
+                    return 1u8
+                }
+            }
+            stdout_println("Notification sent: ${payload.title} - ${payload.body}")
+            match payload.kind {
+                .LowDisk => st.last_low_disk_notified_secs = .Some(now_secs)
+                .Scheduled => st.last_scheduled_notified_secs = .Some(now_secs)
+            }
+            save_notify_state(st_path, st)
+        }
+    } else {
+        if !dry_run {
+            save_notify_state(st_path, st)
+        }
+        let free = match ds { .Some(d) => format_bytes(d.available_bytes), .None => "unknown" }
+        stdout_println("Check complete: no notification needed ($free free, ${format_bytes(reclaimable)} reclaimable).")
+    }
+    0u8
+}
+
+pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+    if args.is_empty() {
+        print_help()
+        return 0u8
+    }
+    let cmd = args[0]
+    if cmd == "help" || cmd == "-h" || cmd == "--help" {
+        print_help()
+        return 0u8
+    }
+    if cmd == "-V" || cmd == "--version" {
+        stdout_println("MacClean $APP_VERSION")
+        return 0u8
+    }
+    if cmd == "scan" { return cli_scan(args) }
+    if cmd == "clean" { return cli_clean(args) }
+    if cmd == "autoclean" { return cli_autoclean(args) }
+    if cmd == "check" { return cli_check(args) }
+    std.sys.Stdio.eprintln("error: Unknown command '$cmd'. Run `MacClean --help` for usage.")
+    2u8
+}

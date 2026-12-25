@@ -1,0 +1,409 @@
+namespace macclean
+
+pub fn encode_artifact_json(a: ArtifactItem) -> str {
+    let fields: Vec<str> = [
+        jstr_field("id", a.id),
+        jstr_field("path", a.path),
+        jstr_field("relativePath", a.relative_path),
+        jstr_field("kind", artifact_kind_json(a.kind)),
+        jstr_field("kindDisplayName", artifact_kind_display_name(a.kind)),
+        ju64_field("sizeBytes", a.size_bytes),
+        ju64_field("sharedCloneBytes", a.shared_clone_bytes),
+        jopt_u64_field("lastActivitySecs", a.last_activity_secs),
+        ju64_field("ageDays", a.age_days),
+        jbool_field("isStale", a.is_stale),
+        jbool_field("isSelected", a.is_selected),
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+pub fn encode_repo_json(r: RepoGroup) -> str {
+    let art_parts: Vec<str> = []
+    for a in r.artifacts {
+        art_parts.push(encode_artifact_json(a))
+    }
+    let fields: Vec<str> = [
+        jstr_field("id", r.id),
+        jstr_field("rootPath", r.root_path),
+        jstr_field("displayName", r.display_name),
+        jstr_field("parentPath", r.parent_path),
+        ju64_field("lastActivitySecs", r.last_activity_secs),
+        ju64_field("daysSinceActivity", r.days_since_activity),
+        jbool_field("isPinned", r.is_pinned),
+        "\"artifacts\":[${std.text.join(art_parts, ",")}]",
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+pub fn encode_system_item_json(item: SystemCleanupItem) -> str {
+    let fields: Vec<str> = [
+        jstr_field("id", item.id),
+        jstr_field("idStr", item.id_str),
+        jstr_field("title", item.title),
+        jstr_field("subtitle", item.subtitle),
+        jstr_field("commandDescription", item.command_description),
+        jopt_u64_field("estimatedSizeBytes", item.estimated_size_bytes),
+        ju64_field("sharedCloneBytes", item.shared_clone_bytes),
+        jbool_field("isAvailable", item.is_available),
+        jbool_field("isSelected", item.is_selected),
+        jbool_field("isCliTask", item.is_cli_task),
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+pub fn encode_outcome_json(o: CleanupOutcome) -> str {
+    let fields: Vec<str> = [
+        jstr_field("target", o.target),
+        jopt_u64_field("freedBytes", o.freed_bytes),
+        jbool_field("movedToTrash", o.moved_to_trash),
+        jbool_field("succeeded", o.succeeded),
+        jstr_field("detail", o.detail),
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+pub fn encode_state_payload_json(cfg: AppConfig) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let ch = detect_install_channel()
+    let now_secs = now_unix_secs()
+    let auto_check = should_auto_check_updates(cfg.updates.auto_check, cfg.updates.last_checked_secs, now_secs)
+    let fields: Vec<str> = [
+        "\"config\":${encode_config_json_compact(cfg)}",
+        "\"suggestedFolders\":${encode_str_vec_json(suggested_watched_folders())}",
+        jstr_field("appVersion", APP_VERSION),
+        jstr_field("installChannel", install_channel_json(ch)),
+        jstr_field("installChannelDisplayName", install_channel_display_name(ch)),
+        jbool_field("supportsInAppInstall", channel_supports_in_app_install(ch)),
+        jbool_field("shouldAutoCheckUpdates", auto_check),
+        jstr_field("schedulerBackend", scheduler_backend_name()),
+        jopt_str_field("homeDir", .Some(home_dir())),
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+fn write_worker_line(json_line: str) needs { std.sys.Stdio } {
+    let single = json_line.replace("\r", "").replace("\n", " ")
+    let bytes = std.bytes.of_str("$single\n")
+    let _ = try { std.sys.Stdio.write_out(bytes.view_of())? } catch { _ => () }
+}
+
+fn emit_worker_ok(op: str, req_id: str, message: str, data_json: str) needs { std.sys.Stdio } {
+    let d = if data_json.is_empty() { "null" } else { data_json }
+    write_worker_line("{${jstr_field("kind", "ok")},${jstr_field("op", op)},${jstr_field("reqId", req_id)},${jstr_field("message", message)},\"data\":$d}")
+}
+
+fn emit_worker_err(op: str, req_id: str, error: str) needs { std.sys.Stdio } {
+    write_worker_line("{${jstr_field("kind", "err")},${jstr_field("op", op)},${jstr_field("reqId", req_id)},${jstr_field("error", error)}}")
+}
+
+pub fn emit_worker_progress(op: str, req_id: str, data_json: str) needs { std.sys.Stdio } {
+    write_worker_line("{${jstr_field("kind", "progress")},${jstr_field("op", op)},${jstr_field("reqId", req_id)},\"data\":$data_json}")
+}
+
+pub fn handle_worker_request(line: str, config_path: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+    let req = try { std.json.Value.parse(line)? } catch {
+        _ => {
+            emit_worker_err("", "", "Invalid JSON request.")
+            return
+        }
+    }
+    let op = jstr(req, "op")
+    let req_id = jstr(req, "reqId")
+
+    if op == "get_state" {
+        let cfg = load_config_at(config_path)
+        emit_worker_ok(op, req_id, "Loaded state.", encode_state_payload_json(cfg))
+        return
+    }
+
+    if op == "save_config" {
+        let cfg_val = jget(req, "config")
+        if !(cfg_val is .Object { .. }) {
+            emit_worker_err(op, req_id, "Missing config field.")
+            return
+        }
+        let cfg = decode_config_value(cfg_val, [])
+        let _ = try { save_config_at(config_path, cfg)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        let do_sync = jbool(req, "syncScheduler", false)
+        let sched_msg: Option<str> = .None
+        let sched_err: Option<str> = .None
+        if do_sync {
+            let enabled = cfg.notifications.enabled || cfg.auto_clean.cargo_enabled
+            let _ = try {
+                sync_scheduler(enabled)?
+                sched_msg = .Some(if enabled { "Background checks enabled" } else { "Background checks paused" })
+            } catch {
+                e => sched_err = .Some("Scheduler error: ${e.message}")
+            }
+        }
+        let data = "{\"state\":${encode_state_payload_json(cfg)},${jopt_str_field("schedulerMessage", sched_msg)},${jopt_str_field("schedulerError", sched_err)}}"
+        emit_worker_ok(op, req_id, "Saved configuration.", data)
+        return
+    }
+
+    if op == "scan" {
+        let cfg = load_config_at(config_path)
+        let now_secs = now_unix_secs()
+        let repos = scan_repos(cfg.watched_folders, cfg.thresholds, cfg.pinned_repo_paths, now_secs, req_id)
+        let sys_items = detect_system_items(cfg.thresholds.nix_gc_days)
+        let probe = if cfg.watched_folders.is_empty() { home_dir() } else { cfg.watched_folders[0].clone() }
+        let ds = disk_space_for_path(probe)
+
+        let total_artifacts: u64 = 0
+        let repo_parts: Vec<str> = []
+        for r in repos {
+            total_artifacts += r.artifacts.len()
+            repo_parts.push(encode_repo_json(r))
+        }
+        let sys_parts: Vec<str> = []
+        for item in sys_items {
+            sys_parts.push(encode_system_item_json(item))
+        }
+        let ds_json = match ds {
+            .Some(d) => encode_disk_space_json(d)
+            .None => "null"
+        }
+        let data = "{\"repos\":[${std.text.join(repo_parts, ",")}],\"systemItems\":[${std.text.join(sys_parts, ",")}],\"diskSpace\":$ds_json,\"cancelled\":false}"
+        emit_worker_ok(op, req_id, "Found $total_artifacts artifact folders across ${repos.len()} repos", data)
+        return
+    }
+
+    if op == "clean" {
+        let cfg = load_config_at(config_path)
+        let mode_str = jstr(req, "cleanMode")
+        let mode = if mode_str.is_empty() { cfg.clean_mode } else { parse_clean_mode(mode_str) }
+
+        let art_list: Vec<std.json.Value> = []
+        if jget(req, "artifacts") is .List { items } {
+            for i in 0..items.len() { art_list.push(items[i].clone()) }
+        }
+        let sys_ids = jstr_list(req, "systemIds")
+        let detected_sys: Vec<SystemCleanupItem> = if sys_ids.is_empty() {
+            []
+        } else {
+            let all_sys = detect_system_items(cfg.thresholds.nix_gc_days)
+            let chosen: Vec<SystemCleanupItem> = []
+            for item in all_sys {
+                if item.is_available && vec_contains_str(sys_ids, item.id) {
+                    chosen.push(item.clone())
+                }
+            }
+            chosen
+        }
+
+        let total_items = art_list.len() + detected_sys.len()
+        let completed: u64 = 0
+        let outcomes: Vec<CleanupOutcome> = []
+        for art in art_list {
+            completed += 1u64
+            let p = jstr(art, "path")
+            let rel = jstr(art, "relativePath")
+            let sz = ju64(art, "sizeBytes", 0u64)
+            emit_worker_progress("clean", req_id, "{${ju64_field("done", completed)},${ju64_field("total", total_items)},${jstr_field("message", "Cleaning ($completed/$total_items): $rel...")}}")
+            outcomes.push(delete_directory(p, mode, sz))
+        }
+        for item in detected_sys {
+            completed += 1u64
+            emit_worker_progress("clean", req_id, "{${ju64_field("done", completed)},${ju64_field("total", total_items)},${jstr_field("message", "Running ($completed/$total_items): ${item.title}...")}}")
+            outcomes.push(run_system_cleanup(item, mode, cfg.thresholds.nix_gc_days))
+        }
+
+        let failures: u64 = 0
+        let any_trashed = false
+        let trashed_bytes: u64 = 0
+        let perm_bytes: u64 = 0
+        let out_parts: Vec<str> = []
+        for o in outcomes {
+            if !o.succeeded { failures += 1u64 }
+            if o.succeeded && o.moved_to_trash {
+                any_trashed = true
+                trashed_bytes += o.freed_bytes ?? 0u64
+            } else if o.succeeded {
+                perm_bytes += o.freed_bytes ?? 0u64
+            }
+            out_parts.push(encode_outcome_json(o))
+        }
+        let freed_bytes = trashed_bytes + perm_bytes
+        let count = outcomes.len()
+        let msg = if failures > 0u64 {
+            "Finished with $failures error(s)"
+        } else if trashed_bytes > 0u64 && perm_bytes > 0u64 {
+            "Cleaned $count item(s): freed ${format_bytes(perm_bytes)}, moved ${format_bytes(trashed_bytes)} to Trash"
+        } else if trashed_bytes > 0u64 {
+            "Moved $count item(s) (${format_bytes(trashed_bytes)}) to Trash (empty Trash to reclaim space)"
+        } else {
+            "Cleaned $count item(s), freed ${format_bytes(freed_bytes)}"
+        }
+
+        let data = "{\"outcomes\":[${std.text.join(out_parts, ",")}],${jbool_field("anyTrashed", any_trashed)},\"cancelled\":false,${ju64_field("failures", failures)},${ju64_field("freedBytes", freed_bytes)},${ju64_field("trashedBytes", trashed_bytes)}}"
+        emit_worker_ok(op, req_id, msg, data)
+        return
+    }
+
+    if op == "cancel" {
+        emit_worker_ok(op, req_id, "Cancellation requested.", "null")
+        return
+    }
+
+    if op == "exclude_repo" {
+        let rp = jstr(req, "rootPath")
+        if rp.is_empty() {
+            emit_worker_err(op, req_id, "Missing rootPath.")
+            return
+        }
+        let _ = try { exclude_repo(rp)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Excluded repository.", "null")
+        return
+    }
+
+    if op == "validate_cron" {
+        let expr = jstr(req, "expr")
+        let err_msg = try {
+            validate_cron(expr)?
+            ""
+        } catch {
+            e => e.message
+        }
+        if err_msg.is_empty() {
+            emit_worker_ok(op, req_id, "Valid cron.", "{\"valid\":true}")
+        } else {
+            emit_worker_ok(op, req_id, "Invalid cron.", "{\"valid\":false,${jstr_field("error", err_msg)}}")
+        }
+        return
+    }
+
+    if op == "send_test_notification" {
+        let reclaimable = ju64(req, "reclaimableBytes", 0u64)
+        let free_str = match jopt_u64(req, "availableBytes") {
+            .Some(b) => "${format_bytes(b)} free"
+            .None => "disk space monitored"
+        }
+        let body = "Proactive alerts are working ($free_str, ${format_bytes(reclaimable)} reclaimable)."
+        let _ = try { send_notification("MacClean", body)? } catch {
+            e => { emit_worker_err(op, req_id, "Notification failed: ${e.message}"); return }
+        }
+        emit_worker_ok(op, req_id, "Test notification sent", "null")
+        return
+    }
+
+    if op == "open_trash" {
+        let _ = try { open_trash()? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Opened Trash.", "null")
+        return
+    }
+
+    if op == "reveal_path" {
+        let p = jstr(req, "path")
+        if p.is_empty() { emit_worker_err(op, req_id, "Missing path."); return }
+        let _ = try { reveal_path(p)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Revealed path.", "null")
+        return
+    }
+
+    if op == "open_url" {
+        let url = jstr(req, "url")
+        if url.is_empty() { emit_worker_err(op, req_id, "Missing url."); return }
+        let _ = try { open_url(url)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Opened URL.", "null")
+        return
+    }
+
+    if op == "check_updates" {
+        let manual = jbool(req, "manual", true)
+        let cfg = load_config_at(config_path)
+        if manual && cfg.updates.skipped_version is .Some(_) {
+            cfg.updates.skipped_version = .None
+        }
+        let ch = detect_install_channel()
+        let rel_opt = try { check_for_updates(ch, APP_VERSION)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        cfg.updates.last_checked_secs = .Some(now_unix_secs())
+        let _ = try { save_config_at(config_path, cfg)? } catch { _ => () }
+        match rel_opt {
+            .Some(rel) => {
+                let can_install = channel_supports_in_app_install(ch) && match rel.asset {
+                    .Some(a) => a.sha256_url is .Some(_)
+                    .None => false
+                }
+                let data = "{\"status\":\"available\",\"release\":${encode_release_info_json(rel)},${jbool_field("canSelfInstall", can_install)}}"
+                emit_worker_ok(op, req_id, "MacClean v${rel.version} is available", data)
+            }
+            .None => {
+                let data = "{\"status\":\"upToDate\",${jstr_field("latestVersion", APP_VERSION)}}"
+                emit_worker_ok(op, req_id, "Up to date (v$APP_VERSION)", data)
+            }
+        }
+        return
+    }
+
+    if op == "install_update" {
+        let rel = match decode_release_info(jget(req, "release")) {
+            .Some(r) => r
+            .None => { emit_worker_err(op, req_id, "Invalid release payload."); return }
+        }
+        let ch = detect_install_channel()
+        emit_worker_progress("install_update", req_id, "{\"phase\":\"installing\"}")
+        let (outcome, inst_path) = try { install_update(rel, ch)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        let data = "{${jstr_field("outcome", outcome)},${jopt_str_field("installerPath", inst_path)}}"
+        emit_worker_ok(op, req_id, "Update action completed.", data)
+        return
+    }
+
+    if op == "get_nix_update" {
+        let info = detect_nix_update()
+        emit_worker_ok(op, req_id, "Detected Nix update instructions.", encode_nix_update_json(info))
+        return
+    }
+
+    if op == "open_nix_app_store" {
+        let _ = try { open_nix_app_store()? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Opened Nix App Store.", "null")
+        return
+    }
+
+    emit_worker_err(op, req_id, "Unknown worker operation: $op")
+}
+
+pub fn run_worker_loop() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+    let config_path = default_config_path()
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = try { std.sys.Stdio.read_in(mut buf)? } catch { _ => break }
+        if n == 0u64 { break }
+        loop {
+            let view = buf.view_of()
+            let nl = view.len()
+            for i in 0..view.len() {
+                if view[i] == 10u8 { nl = i; break }
+            }
+            if nl < view.len() {
+                let line = std.text.from_utf8_lossy(view[0..nl]).trim()
+                let rem = std.bytes.Bytes.new()
+                if nl + 1u64 < view.len() {
+                    rem.push_bytes(view[nl + 1u64..view.len()])
+                }
+                buf = move rem
+                if !line.is_empty() {
+                    handle_worker_request(line, config_path)
+                }
+            } else {
+                break
+            }
+        }
+    }
+    0u8
+}

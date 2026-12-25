@@ -1,18 +1,26 @@
 # MacClean
 
-A cross-platform, native GPU-rendered utility written in **Rust** and **[Rune](https://github.com/anomalyco/rune)** for reviewing and cleaning stale developer build artifacts and package manager caches across **macOS**, **Windows**, and **Linux** (including **Flatpak** and **NixOS**) with full visibility before anything is deleted.
+A cross-platform desktop utility built on a shared headless **Blood** core with native platform UIs: **SwiftUI** on macOS (Apple Silicon), **Rust + GTK4 + libadwaita** on Linux, and **WinUI 3** on Windows. Review and clean stale developer build artifacts and package manager caches across **macOS**, **Windows**, and **Linux** (including **Flatpak** and **NixOS**) with full visibility before anything is deleted.
 
 ![MacClean Screenshot](Assets/screenshot.png)
+
+## Architecture
+
+- **Common Core (`blood/`, compiled as `macclean-core`)**: written in **Blood** with a minimal Objective-C ARC bridge on macOS (`blood/mac/macos_bridge.m`). Owns repository scanning, APFS copy-on-write clone sizing, Trash/permanent deletion, opt-in Cargo auto-clean, system package cache detection, background scheduling (`launchd` / `systemd` / Task Scheduler), update checks, and CLI commands (`scan`, `clean`, `autoclean`, `check`, `--worker`).
+- **macOS (`macos/`)**: native **SwiftUI + AppKit** desktop app communicating with sibling `macclean-core --worker` over NDJSON inside `MacClean.app/Contents/MacOS/`.
+- **Linux (`linux/`)**: native **Rust + GTK4 + libadwaita** desktop app communicating with sibling `macclean-core --worker` over NDJSON.
+- **Windows (`windows/`)**: native **WinUI 3** (Windows App SDK / .NET 8) desktop app communicating with sibling `macclean-core.exe --worker` over NDJSON.
 
 ## Features
 
 - **Recursive dropdown tree**: Inspect and select at any level (all targets, category, repository, or individual artifact directory) with tri-state checkboxes.
 - **Per-ecosystem age thresholds**: Automatically selects stale artifacts while leaving active projects untouched:
   - **JS / Bun**: `node_modules`, `.next`, `.turbo` (default: 7 days)
-  - **Rust**: `target` (default: 30 days)
+  - **Rust**: `target` (default: 30 days, measured from the newest activity inside `target/`)
   - **Android**: `.gradle`, `build`, `app/build`, `.cxx` (default: 14 days)
   - **Swift**: `.build` (default: 14 days)
   - **Python**: `.venv`, `venv`, `__pycache__` (default: 14 days)
+- **Opt-in automatic Cargo cleanup**: On a configurable interval (weekly by default), MacClean moves only stale Cargo `target/` directories to Trash—never permanent deletion, and never other ecosystems. Preview or run it manually with `MacClean autoclean --dry-run` / `MacClean autoclean --yes`.
 - **Cross-platform system & package manager cleanup**:
   - **All platforms**: Bun global cache, Cargo registry cache & extracted sources, npm / pnpm / Yarn caches, Gradle & Maven caches, uv / pip / Poetry caches, Go build & module caches, Playwright browsers, HuggingFace model cache, Ollama models, and Docker / OrbStack prune.
   - **macOS**: Xcode `DerivedData`, Simulators & caches, Archives, CocoaPods cache, Homebrew (`brew cleanup --prune=all`), Nix garbage collection, and `nix store optimise`.
@@ -25,7 +33,6 @@ A cross-platform, native GPU-rendered utility written in **Rust** and **[Rune](h
 Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/macclean/releases/latest):
 
 - **macOS (Apple Silicon)**: Download `MacClean-<version>.dmg` and drag **MacClean** to Applications.
-- **macOS (Intel x86_64)**: Download `MacClean-<version>-x86_64.dmg` and drag **MacClean** to Applications.
 - **Windows**: Download and run `MacClean-<version>-x86_64.msi`.
 - **Linux (Flatpak)**: Download `MacClean-<version>-x86_64.flatpak` and install:
   ```sh
@@ -59,36 +66,26 @@ If the same store output belongs to multiple installations or the configuration 
 
 ## Development
 
-The Rune framework revision and Rust toolchain are pinned with Nix in `flake.nix` and `flake.lock`.
+The Blood toolchain, Rust toolchain (for the Linux GTK4 UI), and platform dependencies are pinned with Nix in `flake.nix`, `nix/blood.nix`, and `flake.lock`.
 
 ```bash
-# Enter the pinned Rust + Rune dev shell
+# Enter the pinned dev shell
 nix develop
 
-# Run in development
-cargo run
+# Check and test the shared Blood core
+(cd blood && blood check && blood test)
 
-# Run unit and headless UI tests
-cargo test
-
-# Run formatting, lints, and Nix flake checks (including Rune pin verification)
-cargo clippy --all-targets -- -D warnings
-nix flake check
-
-# Render a headless UI snapshot without opening a window
-cargo run -- --snap demo.png --scene demo --theme dark
-
-# Build release macOS .app bundle and install to /Applications/MacClean.app
+# Build the macOS Apple Silicon .app bundle (Blood core + SwiftUI + libmac_app_updater.dylib)
 ./scripts/build-app.sh --install
-```
 
-### Updating the pinned Rune version
+# Lint, test, and run the Linux Rust GTK4 + libadwaita UI
+(cd linux && cargo fmt --all -- --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked)
 
-Nix (`flake.lock`) is the source of truth for the pinned `anomalyco/rune` commit:
+# Build the Windows WinUI 3 UI (on Windows with Blood + .NET 8 SDK)
+(cd blood && blood build macclean.main -o ../target/macclean-core.exe)
+dotnet build windows/MacClean.WinUI.csproj -c Release -p:Platform=x64
 
-```bash
-nix flake update rune
-./scripts/sync-rune-pin.sh
+# Verify the Nix flake build
 nix flake check
 ```
 

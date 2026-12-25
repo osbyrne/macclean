@@ -4,20 +4,12 @@
   fetchurl,
   _7zz,
 }:
-let
-  intel = stdenvNoCC.hostPlatform.isx86_64;
-  suffix = lib.optionalString intel "-x86_64";
-in
 stdenvNoCC.mkDerivation rec {
   pname = "macclean";
   version = "0.7.0";
   src = fetchurl {
-    url = "https://github.com/osbyrne/macclean/releases/download/v${version}/MacClean-${version}${suffix}.dmg";
-    sha256 =
-      if intel then
-        "f3b7aa964c91f580a8f76193ac01c2e33a51a487f95eff9ab19f05b47d513889"
-      else
-        "75021533cc43f1bd178975a38ecce4f73f5172be475f9626875b729ce65d7b09";
+    url = "https://github.com/osbyrne/macclean/releases/download/v${version}/MacClean-${version}.dmg";
+    sha256 = "75021533cc43f1bd178975a38ecce4f73f5172be475f9626875b729ce65d7b09";
   };
 
   # Release images use APFS. Extract only the signed app, skipping the Applications link.
@@ -35,7 +27,7 @@ stdenvNoCC.mkDerivation rec {
 
   meta = {
     mainProgram = "MacClean";
-    platforms = lib.platforms.darwin;
+    platforms = [ "aarch64-darwin" ];
     license = lib.licenses.mit;
   };
 }

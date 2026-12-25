@@ -1,0 +1,219 @@
+namespace macclean
+
+@derive(Eq)
+pub struct NixUpdateInfo {
+    pub kind: str
+    pub heading: str
+    pub instructions: str
+    pub command: Option<str> = .None
+}
+
+fn is_safe_nix_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    let bytes = std.bytes.of_str(name)
+    let view = bytes.view_of()
+    let first = view[0]
+    let first_ok = (first >= 48u8 && first <= 57u8)
+        || (first >= 65u8 && first <= 90u8)
+        || (first >= 97u8 && first <= 122u8)
+        || first == 95u8
+    if !first_ok { return false }
+    for i in 0..view.len() {
+        let ch = view[i]
+        let ok = (ch >= 48u8 && ch <= 57u8)
+            || (ch >= 65u8 && ch <= 90u8)
+            || (ch >= 97u8 && ch <= 122u8)
+            || ch == 95u8
+            || ch == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn flake_input_for_repo(lock_json: std.json.Value, owner: str, repo: str) -> Option<str> {
+    let root_name = jstr(lock_json, "root")
+    if root_name.is_empty() { return .None }
+    let nodes = jget(lock_json, "nodes")
+    let root_node = jget(nodes, root_name)
+    let inputs = jget(root_node, "inputs")
+    let .Object { keys, values } = inputs else { return .None }
+
+    let found: Option<str> = .None
+    for i in 0..keys.len() {
+        let inp_name = keys[i]
+        let node_key = match values[i] {
+            .Str { value } => value.clone()
+            _ => ""
+        }
+        if node_key.is_empty() { continue }
+        let node = jget(nodes, node_key)
+        let locked = jget(node, "locked")
+        if jstr(locked, "type") == "github"
+            && ascii_lower(jstr(locked, "owner")) == ascii_lower(owner)
+            && ascii_lower(jstr(locked, "repo")) == ascii_lower(repo)
+            && is_safe_nix_name(inp_name)
+        {
+            if found is .Some(_) {
+                return .None
+            }
+            found = .Some(inp_name.clone())
+        }
+    }
+    found
+}
+
+fn read_json_file(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return .None }
+    try { .Some(std.json.Value.parse(text)?) } catch { _ => .None }
+}
+
+fn store_manages_flake(dir: str) -> bool needs { std.sys.Fs } {
+    let lock = match read_json_file(std.path.join(dir, "flake.lock")) {
+        .Some(v) => v
+        .None => return false
+    }
+    let input = match flake_input_for_repo(lock, "osbyrne", "macclean") {
+        .Some(name) => name
+        .None => return false
+    }
+    let manifest = match read_json_file(std.path.join(dir, "apps.json")) {
+        .Some(v) => v
+        .None => return false
+    }
+    if jget(manifest, "apps") is .List { items } {
+        for i in 0..items.len() {
+            let app = items[i]
+            if jstr(app, "kind") == "flake" && jstr(app, "inputName") == input {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn profile_upgrade_command(profile_dir: str, exe: str) -> Option<str> needs { std.sys.Fs } {
+    let manifest = match read_json_file(std.path.join(profile_dir, "manifest.json")) {
+        .Some(v) => v
+        .None => return .None
+    }
+    let elements = jget(manifest, "elements")
+    let .Object { keys, values } = elements else { return .None }
+
+    let matched: Option<str> = .None
+    for i in 0..keys.len() {
+        let name = keys[i]
+        let entry = values[i]
+        if !jbool(entry, "active", false) { continue }
+        if !(jget(entry, "originalUrl") is .Str { .. }) { continue }
+        let store_paths = jstr_list(entry, "storePaths")
+        let hits = false
+        for sp in store_paths {
+            if !sp.is_empty() && exe.starts_with(sp) {
+                hits = true
+                break
+            }
+        }
+        if !hits { continue }
+        if matched is .Some(_) || !is_safe_nix_name(name) {
+            return .None
+        }
+        matched = .Some(name.clone())
+    }
+    match matched {
+        .Some(name) => .Some("nix profile upgrade $name")
+        .None => .None
+    }
+}
+
+pub fn detect_nix_update() -> NixUpdateInfo needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let exe = self_executable_path()
+    let home = home_dir()
+    let xdg_config = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
+    let xdg_state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
+
+    // 1. Nix App Store managed bundle check
+    let store_core = std.path.join(home, "Applications/Nix App Store Apps/Applications/MacClean.app/Contents/MacOS/macclean-core")
+    let store_resolved = try { std.sys.Fs.resolve(store_core)? } catch { _ => "" }
+    let sys_core = "/Applications/Nix Apps/MacClean.app/Contents/MacOS/macclean-core"
+    let sys_resolved = try { std.sys.Fs.resolve(sys_core)? } catch { _ => "" }
+    let in_store = (!store_resolved.is_empty() && store_resolved == exe)
+        || (!sys_resolved.is_empty() && sys_resolved == exe
+            && (store_manages_flake("/etc/nix-darwin")
+                || store_manages_flake(std.path.join(home, ".config/nix-app-store"))))
+    if in_store {
+        return NixUpdateInfo {
+            kind: "store"
+            heading: "Managed by Nix App Store"
+            instructions: "Open Updates in Nix App Store, click Check Now, then click Update next to MacClean. Reopen MacClean when the update finishes."
+            command: .None
+        }
+    }
+
+    // 2. Nix profile check
+    let profiles: Vec<str> = [
+        std.path.join(home, ".nix-profile"),
+        std.path.join(xdg_state, "nix/profiles/profile"),
+    ]
+    for p in profiles {
+        if profile_upgrade_command(p, exe) is .Some(cmd) {
+            return NixUpdateInfo {
+                kind: "profile"
+                heading: "Managed by a Nix profile"
+                instructions: "Run this command in Terminal, then reopen MacClean."
+                command: .Some(cmd)
+            }
+        }
+    }
+
+    // 3. Declarative flake lock check
+    let flake_dirs: Vec<str> = [
+        "/etc/nix-darwin",
+        "/etc/nixos",
+        std.path.join(xdg_config, "nix-darwin"),
+        std.path.join(xdg_config, "home-manager"),
+    ]
+    let matched_input: Option<str> = .None
+    let multiple = false
+    for dir in flake_dirs {
+        if read_json_file(std.path.join(dir, "flake.lock")) is .Some(lock) {
+            if flake_input_for_repo(lock, "osbyrne", "macclean") is .Some(name) {
+                if matched_input is .Some(_) {
+                    multiple = true
+                } else {
+                    matched_input = .Some(name)
+                }
+            }
+        }
+    }
+    if !multiple {
+        if matched_input is .Some(name) {
+            return NixUpdateInfo {
+                kind: "flake"
+                heading: "Managed by a Nix flake"
+                instructions: "Run this in your configuration's flake directory, then rebuild and switch to the new configuration."
+                command: .Some("nix flake update $name")
+            }
+        }
+    }
+
+    NixUpdateInfo {
+        kind: "unknown"
+        heading: "Managed by Nix"
+        instructions: "For Nix App Store, open Updates. For a profile, use nix profile list to find the entry, then run nix profile upgrade with its name. For a flake, run nix flake update with your input name and rebuild."
+        command: .None
+    }
+}
+
+pub fn encode_nix_update_json(info: NixUpdateInfo) -> str {
+    let fields: Vec<str> = [
+        jstr_field("kind", info.kind),
+        jstr_field("heading", info.heading),
+        jstr_field("instructions", info.instructions),
+        jopt_str_field("command", info.command),
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+pub fn open_nix_app_store() needs { std.sys.Env, std.sys.Process } fails { OpError } {
+    open_url("nix-app-store://updates")?
+}

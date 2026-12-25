@@ -1,0 +1,422 @@
+namespace macclean
+
+pub const APP_VERSION: str = "0.8.0"
+pub const GITHUB_REPO: str = "osbyrne/macclean"
+pub const RELEASES_LATEST_URL: str = "https://github.com/osbyrne/macclean/releases/latest"
+pub const LATEST_RELEASE_API_URL: str = "https://api.github.com/repos/osbyrne/macclean/releases/latest"
+pub const AUTO_CHECK_INTERVAL_SECS: u64 = 21600u64
+
+@derive(Eq)
+pub struct OpError {
+    pub message: str
+}
+
+pub fn op_err(msg: str) -> OpError {
+    OpError { message: msg.clone() }
+}
+
+pub fn io_err_msg(err: std.sys.IoError) -> str {
+    "${std.sys.IoKind.message(err.kind)} (${err.path})"
+}
+
+// =========================================================================
+// JSON & String Helpers
+// =========================================================================
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let b = std.bytes.of_str(s)
+    let view = b.view_of()
+    for i in 0..view.len() {
+        let ch = view[i]
+        if ch >= 65u8 && ch <= 90u8 {
+            out.push_byte(ch + 32u8)
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                return values[i].clone()
+            }
+        }
+    }
+    .Null
+}
+
+pub fn jstr(v: std.json.Value, key: str) -> str {
+    match jget(v, key) {
+        .Str { value } => value.clone()
+        _ => ""
+    }
+}
+
+pub fn jopt_str(v: std.json.Value, key: str) -> Option<str> {
+    match jget(v, key) {
+        .Str { value } => .Some(value.clone())
+        _ => .None
+    }
+}
+
+pub fn jbool(v: std.json.Value, key: str, fallback: bool) -> bool {
+    match jget(v, key) {
+        .Bool { value } => value
+        _ => fallback
+    }
+}
+
+pub fn ju64(v: std.json.Value, key: str, fallback: u64) -> u64 {
+    match jget(v, key) {
+        .Number { value } => {
+            try { std.num.parse_u64(value.text)? } catch { _ => fallback }
+        }
+        _ => fallback
+    }
+}
+
+pub fn jopt_u64(v: std.json.Value, key: str) -> Option<u64> {
+    match jget(v, key) {
+        .Number { value } => {
+            try { .Some(std.num.parse_u64(value.text)?) } catch { _ => .None }
+        }
+        _ => .None
+    }
+}
+
+pub fn jstr_list(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if jget(v, key) is .List { items } {
+        for i in 0..items.len() {
+            if items[i] is .Str { value } {
+                out.push(value.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn jstr_field(key: str, value: str) -> str {
+    "${std.json.encode(key)}:${std.json.encode(value)}"
+}
+
+pub fn jbool_field(key: str, value: bool) -> str {
+    let b = if value { "true" } else { "false" }
+    "${std.json.encode(key)}:$b"
+}
+
+pub fn ju64_field(key: str, value: u64) -> str {
+    "${std.json.encode(key)}:$value"
+}
+
+pub fn jopt_str_field(key: str, value: Option<str>) -> str {
+    match value {
+        .Some(s) => "${std.json.encode(key)}:${std.json.encode(s)}"
+        .None => "${std.json.encode(key)}:null"
+    }
+}
+
+pub fn jopt_u64_field(key: str, value: Option<u64>) -> str {
+    match value {
+        .Some(n) => "${std.json.encode(key)}:$n"
+        .None => "${std.json.encode(key)}:null"
+    }
+}
+
+pub fn encode_str_vec_json(items: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for item in items {
+        parts.push(std.json.encode(item))
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+// =========================================================================
+// Core Domain Models
+// =========================================================================
+
+@derive(Copy, Eq)
+pub enum ArtifactKind {
+    Javascript
+    Rust
+    Android
+    Swift
+    Python
+}
+
+pub fn artifact_kind_json(kind: ArtifactKind) -> str {
+    match kind {
+        .Javascript => "javascript"
+        .Rust => "rust"
+        .Android => "android"
+        .Swift => "swift"
+        .Python => "python"
+    }
+}
+
+pub fn artifact_kind_display_name(kind: ArtifactKind) -> str {
+    match kind {
+        .Javascript => "JS / Bun"
+        .Rust => "Rust"
+        .Android => "Android"
+        .Swift => "Swift"
+        .Python => "Python"
+    }
+}
+
+pub fn artifact_kind_default_days(kind: ArtifactKind) -> u64 {
+    match kind {
+        .Javascript => 7u64
+        .Rust => 30u64
+        .Android => 14u64
+        .Swift => 14u64
+        .Python => 14u64
+    }
+}
+
+@derive(Eq)
+pub struct ArtifactItem {
+    pub id: str
+    pub path: str
+    pub relative_path: str
+    pub kind: ArtifactKind
+    pub size_bytes: u64
+    pub shared_clone_bytes: u64 = 0u64
+    pub last_activity_secs: Option<u64> = .None
+    pub age_days: u64 = 0u64
+    pub is_stale: bool = false
+    pub is_selected: bool = false
+}
+
+@derive(Eq)
+pub struct RepoGroup {
+    pub id: str
+    pub root_path: str
+    pub display_name: str
+    pub parent_path: str
+    pub last_activity_secs: u64
+    pub days_since_activity: u64
+    pub artifacts: Vec<ArtifactItem> = []
+    pub is_pinned: bool = false
+}
+
+pub fn repo_total_size_bytes(repo: RepoGroup) -> u64 {
+    let sum: u64 = 0
+    for a in repo.artifacts {
+        sum += a.size_bytes
+    }
+    sum
+}
+
+pub fn repo_total_shared_clone_bytes(repo: RepoGroup) -> u64 {
+    let sum: u64 = 0
+    for a in repo.artifacts {
+        sum += a.shared_clone_bytes
+    }
+    sum
+}
+
+pub fn repo_has_stale_artifacts(repo: RepoGroup) -> bool {
+    for a in repo.artifacts {
+        if a.is_stale { return true }
+    }
+    false
+}
+
+pub fn days_between(earlier_secs: u64, later_secs: u64) -> u64 {
+    if later_secs <= earlier_secs { return 0u64 }
+    (later_secs - earlier_secs) / 86400u64
+}
+
+@derive(Copy, Eq)
+pub enum CleanMode {
+    MoveToTrash
+    DeletePermanently
+}
+
+pub fn clean_mode_json(mode: CleanMode) -> str {
+    match mode {
+        .MoveToTrash => "moveToTrash"
+        .DeletePermanently => "deletePermanently"
+    }
+}
+
+pub fn parse_clean_mode(s: str) -> CleanMode {
+    if s == "deletePermanently" { .DeletePermanently } else { .MoveToTrash }
+}
+
+pub fn clean_mode_display_name(mode: CleanMode) -> str {
+    match mode {
+        .MoveToTrash => if std.os.windows() { "Move to Recycle Bin" } else { "Move to Trash" }
+        .DeletePermanently => "Delete Permanently"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum NotificationSchedule {
+    Off
+    Daily
+    Weekly
+    Custom
+}
+
+pub fn notification_schedule_json(s: NotificationSchedule) -> str {
+    match s {
+        .Off => "off"
+        .Daily => "daily"
+        .Weekly => "weekly"
+        .Custom => "custom"
+    }
+}
+
+pub fn parse_notification_schedule(s: str) -> NotificationSchedule {
+    if s == "off" { return .Off }
+    if s == "daily" { return .Daily }
+    if s == "custom" { return .Custom }
+    .Weekly
+}
+
+@derive(Eq)
+pub struct DiskSpace {
+    pub available_bytes: u64
+    pub total_bytes: u64
+}
+
+pub fn encode_disk_space_json(ds: DiskSpace) -> str {
+    "{${ju64_field("availableBytes", ds.available_bytes)},${ju64_field("totalBytes", ds.total_bytes)}}"
+}
+
+@derive(Eq)
+pub struct SystemCleanupItem {
+    pub id: str
+    pub id_str: str
+    pub title: str
+    pub subtitle: str
+    pub command_description: str
+    pub estimated_size_bytes: Option<u64> = .None
+    pub shared_clone_bytes: u64 = 0u64
+    pub is_available: bool = false
+    pub is_selected: bool = false
+    pub is_cli_task: bool = false
+    pub paths: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct CleanupOutcome {
+    pub target: str
+    pub freed_bytes: Option<u64> = .None
+    pub moved_to_trash: bool = false
+    pub succeeded: bool = true
+    pub detail: str = ""
+}
+
+@derive(Eq)
+pub struct ScanThresholds {
+    pub js_days: u64 = 7u64
+    pub rust_days: u64 = 30u64
+    pub android_days: u64 = 14u64
+    pub swift_days: u64 = 14u64
+    pub python_days: u64 = 14u64
+    pub nix_gc_days: u64 = 14u64
+}
+
+pub fn threshold_max_age_days(t: ScanThresholds, kind: ArtifactKind) -> u64 {
+    match kind {
+        .Javascript => t.js_days
+        .Rust => t.rust_days
+        .Android => t.android_days
+        .Swift => t.swift_days
+        .Python => t.python_days
+    }
+}
+
+@derive(Eq)
+pub struct NotificationConfig {
+    pub enabled: bool = false
+    pub low_disk_threshold_gb: u64 = 20u64
+    pub schedule: NotificationSchedule = .Weekly
+    pub custom_cron: str = "0 9 * * 1"
+    pub min_reclaimable_gb: u64 = 1u64
+}
+
+pub fn low_disk_threshold_bytes(cfg: NotificationConfig) -> u64 {
+    cfg.low_disk_threshold_gb * 1000000000u64
+}
+
+pub fn min_reclaimable_bytes(cfg: NotificationConfig) -> u64 {
+    cfg.min_reclaimable_gb * 1000000000u64
+}
+
+@derive(Eq)
+pub struct AutoCleanConfig {
+    pub cargo_enabled: bool = false
+    pub cargo_interval_days: u64 = 7u64
+}
+
+pub fn auto_clean_cargo_interval_secs(cfg: AutoCleanConfig) -> u64 {
+    let days = if cfg.cargo_interval_days < 1u64 { 1u64 } else { cfg.cargo_interval_days }
+    days * 86400u64
+}
+
+pub fn auto_clean_cargo_is_due(cfg: AutoCleanConfig, last_run_secs: Option<u64>, now_secs: u64) -> bool {
+    if !cfg.cargo_enabled { return false }
+    match last_run_secs {
+        .None => true
+        .Some(last) => {
+            if now_secs <= last { false } else { (now_secs - last) >= auto_clean_cargo_interval_secs(cfg) }
+        }
+    }
+}
+
+@derive(Eq)
+pub struct UpdateConfig {
+    pub auto_check: bool = true
+    pub last_checked_secs: Option<u64> = .None
+    pub skipped_version: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct AppConfig {
+    pub watched_folders: Vec<str> = []
+    pub thresholds: ScanThresholds = ScanThresholds {}
+    pub pinned_repo_paths: Vec<str> = []
+    pub clean_mode: CleanMode = .MoveToTrash
+    pub show_stale_only: bool = true
+    pub notifications: NotificationConfig = NotificationConfig {}
+    pub auto_clean: AutoCleanConfig = AutoCleanConfig {}
+    pub updates: UpdateConfig = UpdateConfig {}
+}
+
+pub fn vec_contains_str(items: Vec<str>, target: str) -> bool {
+    for it in items {
+        if it == target { return true }
+    }
+    false
+}
+
+fn format_scaled_1(bytes: u64, unit: u64, suffix: str) -> str {
+    let tenths = (bytes * 10u64 + (unit / 2u64)) / unit
+    let whole = tenths / 10u64
+    let frac = tenths % 10u64
+    "$whole.$frac $suffix"
+}
+
+fn format_scaled_2(bytes: u64, unit: u64, suffix: str) -> str {
+    let hundredths = (bytes * 100u64 + (unit / 2u64)) / unit
+    let whole = hundredths / 100u64
+    let frac = hundredths % 100u64
+    let frac_str = if frac < 10u64 { "0$frac" } else { "$frac" }
+    "$whole.$frac_str $suffix"
+}
+
+pub fn format_bytes(bytes: u64) -> str {
+    if bytes < 1000u64 { return "$bytes B" }
+    if bytes < 1000000u64 { return format_scaled_1(bytes, 1000u64, "KB") }
+    if bytes < 1000000000u64 { return format_scaled_1(bytes, 1000000u64, "MB") }
+    if bytes < 1000000000000u64 { return format_scaled_2(bytes, 1000000000u64, "GB") }
+    format_scaled_2(bytes, 1000000000000u64, "TB")
+}

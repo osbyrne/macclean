@@ -1,0 +1,335 @@
+namespace macclean
+
+@derive(Copy, Eq)
+pub enum InstallChannel {
+    MacOsApp
+    WindowsMsi
+    Nix
+    Flatpak
+    Dev
+    External
+}
+
+pub fn install_channel_json(ch: InstallChannel) -> str {
+    match ch {
+        .MacOsApp => "macOsApp"
+        .WindowsMsi => "windowsMsi"
+        .Nix => "nix"
+        .Flatpak => "flatpak"
+        .Dev => "dev"
+        .External => "external"
+    }
+}
+
+pub fn install_channel_display_name(ch: InstallChannel) -> str {
+    match ch {
+        .MacOsApp => "macOS App"
+        .WindowsMsi => "Windows Installer"
+        .Nix => "Nix"
+        .Flatpak => "Flatpak"
+        .Dev => "Development Build"
+        .External => "Standalone"
+    }
+}
+
+pub fn channel_supports_in_app_install(ch: InstallChannel) -> bool {
+    match ch {
+        .MacOsApp | .WindowsMsi => true
+        _ => false
+    }
+}
+
+pub fn detect_install_channel_from(exe_path: str, flatpak_flag: bool, os: std.os.Os) -> InstallChannel {
+    let norm = exe_path.replace("\\", "/")
+    if norm.contains("/nix/store/") { return .Nix }
+    if flatpak_flag { return .Flatpak }
+    if norm.contains("/target/debug/") || norm.contains("/target/release/") {
+        return .Dev
+    }
+    match os {
+        .MacOs => {
+            if norm.contains(".app/Contents/MacOS/") {
+                if norm.starts_with("/Volumes/") { return .External }
+                return .MacOsApp
+            }
+            .External
+        }
+        .Windows => {
+            if ascii_lower(norm).ends_with(".exe") { .WindowsMsi } else { .External }
+        }
+        _ => .External
+    }
+}
+
+pub fn detect_install_channel() -> InstallChannel needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("MACCLEAN_INSTALL_CHANNEL") is .Some(tag) {
+        let low = ascii_lower(tag.trim())
+        if low == "nix" { return .Nix }
+        if low == "flatpak" { return .Flatpak }
+        if low == "macos-app" || low == "macos" { return .MacOsApp }
+        if low == "windows-msi" || low == "windows" { return .WindowsMsi }
+        if low == "dev" { return .Dev }
+        if low == "external" { return .External }
+    }
+    detect_install_channel_from(self_executable_path(), is_flatpak(), std.os.target())
+}
+
+pub fn should_auto_check_updates(auto_check: bool, last_checked: Option<u64>, now_secs: u64) -> bool {
+    if !auto_check { return false }
+    match last_checked {
+        .None => true
+        .Some(prev) => now_secs > prev && (now_secs - prev) >= AUTO_CHECK_INTERVAL_SECS
+    }
+}
+
+@derive(Eq)
+pub struct SemVer {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+    pub pre: str = ""
+}
+
+pub fn parse_semver(raw: str) -> Option<SemVer> {
+    let t = raw.trim()
+    let stripped = if t.starts_with("v") || t.starts_with("V") {
+        t[1..t.len()].clone()
+    } else {
+        t.clone()
+    }
+    let plus_parts = stripped.split("+")
+    let main_and_pre = plus_parts[0]
+    let dash_parts = main_and_pre.split("-")
+    let core = dash_parts[0]
+    let pre = if dash_parts.len() > 1u64 {
+        let tail: Vec<str> = []
+        for i in 1..dash_parts.len() { tail.push(dash_parts[i].clone()) }
+        std.text.join(tail, "-")
+    } else {
+        ""
+    }
+    let nums = core.split(".")
+    if nums.len() < 2u64 || nums.len() > 3u64 { return .None }
+    let major = try { std.num.parse_u64(nums[0])? } catch { _ => return .None }
+    let minor = try { std.num.parse_u64(nums[1])? } catch { _ => return .None }
+    let patch = if nums.len() == 3u64 {
+        try { std.num.parse_u64(nums[2])? } catch { _ => return .None }
+    } else {
+        0u64
+    }
+    .Some(SemVer { major, minor, patch, pre })
+}
+
+pub fn is_newer_version(current: str, candidate: str) -> bool {
+    let a = match parse_semver(current) { .Some(v) => v, .None => return false }
+    let b = match parse_semver(candidate) { .Some(v) => v, .None => return false }
+    if b.major != a.major { return b.major > a.major }
+    if b.minor != a.minor { return b.minor > a.minor }
+    if b.patch != a.patch { return b.patch > a.patch }
+    // Stable release beats prerelease on equal major.minor.patch
+    if !a.pre.is_empty() && b.pre.is_empty() { return true }
+    false
+}
+
+@derive(Eq)
+pub struct ReleaseAssetInfo {
+    pub name: str
+    pub download_url: str
+    pub size: Option<u64> = .None
+    pub sha256_url: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct ReleaseInfo {
+    pub version: str
+    pub tag: str
+    pub html_url: str
+    pub body: str
+    pub published_at: Option<str> = .None
+    pub asset: Option<ReleaseAssetInfo> = .None
+}
+
+pub fn encode_release_info_json(r: ReleaseInfo) -> str {
+    let asset_json = match r.asset {
+        .None => "null"
+        .Some(a) => "{${jstr_field("name", a.name)},${jstr_field("downloadUrl", a.download_url)},${jopt_u64_field("size", a.size)},${jopt_str_field("sha256Url", a.sha256_url)}}"
+    }
+    let fields: Vec<str> = [
+        jstr_field("version", r.version),
+        jstr_field("tag", r.tag),
+        jstr_field("htmlUrl", r.html_url),
+        jstr_field("body", r.body),
+        jopt_str_field("publishedAt", r.published_at),
+        "\"asset\":$asset_json",
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+pub fn decode_release_info(v: std.json.Value) -> Option<ReleaseInfo> {
+    if !(v is .Object { .. }) { return .None }
+    let ver = jstr(v, "version")
+    if ver.is_empty() { return .None }
+    let asset_val = jget(v, "asset")
+    let asset: Option<ReleaseAssetInfo> = if asset_val is .Object { .. } {
+        .Some(ReleaseAssetInfo {
+            name: jstr(asset_val, "name")
+            download_url: jstr(asset_val, "downloadUrl")
+            size: jopt_u64(asset_val, "size")
+            sha256_url: jopt_str(asset_val, "sha256Url")
+        })
+    } else {
+        .None
+    }
+    .Some(ReleaseInfo {
+        version: ver
+        tag: jstr(v, "tag")
+        html_url: jstr(v, "htmlUrl")
+        body: jstr(v, "body")
+        published_at: jopt_str(asset_val, "publishedAt")
+        asset
+    })
+}
+
+fn select_release_asset(assets: Vec<std.json.Value>, channel: InstallChannel, version: str) -> Option<ReleaseAssetInfo> {
+    let want_name = match channel {
+        .MacOsApp => "MacClean-$version.dmg"
+        .WindowsMsi => "MacClean-$version-x86_64.msi"
+        .Flatpak => "MacClean-$version-x86_64.flatpak"
+        _ => return .None
+    }
+    let sha_name = "$want_name.sha256"
+    let sha_url: Option<str> = .None
+    for item in assets {
+        if jstr(item, "name") == sha_name {
+            let u = jstr(item, "browser_download_url")
+            if !u.is_empty() { sha_url = .Some(u) }
+        }
+    }
+    for item in assets {
+        if jstr(item, "name") == want_name {
+            let url = jstr(item, "browser_download_url")
+            if url.starts_with("https://github.com/osbyrne/macclean/releases/") {
+                return .Some(ReleaseAssetInfo {
+                    name: want_name
+                    download_url: url
+                    size: jopt_u64(item, "size")
+                    sha256_url: sha_url
+                })
+            }
+        }
+    }
+    .None
+}
+
+pub fn parse_github_release(json_text: str, channel: InstallChannel, current_ver: str) -> Option<ReleaseInfo> fails { OpError } {
+    let root = try { std.json.Value.parse(json_text)? } catch {
+        _ => fail OpError { message: "Invalid GitHub release JSON." }
+    }
+    if jbool(root, "draft", false) { return .None }
+    let tag = jstr(root, "tag_name").trim()
+    if tag.is_empty() {
+        fail OpError { message: "Release metadata missing tag_name." }
+    }
+    let ver = if tag.starts_with("v") || tag.starts_with("V") { tag[1..tag.len()].clone() } else { tag.clone() }
+    if !is_newer_version(current_ver, ver) {
+        return .None
+    }
+    let assets: Vec<std.json.Value> = []
+    if jget(root, "assets") is .List { items } {
+        for i in 0..items.len() { assets.push(items[i].clone()) }
+    }
+    let asset = select_release_asset(assets, channel, ver)
+    let html_url = jstr(root, "html_url")
+    let body = jstr(root, "body")
+    .Some(ReleaseInfo {
+        version: ver
+        tag
+        html_url: if html_url.is_empty() { RELEASES_LATEST_URL.clone() } else { html_url }
+        body: if body.trim().is_empty() { "See release notes on GitHub." } else { body.trim() }
+        published_at: jopt_str(root, "published_at")
+        asset
+    })
+}
+
+pub fn fetch_url_text(url: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
+    let curl = find_executable("curl", ["/usr/bin/curl"]) ?? "curl"
+    let res = run_capturing(curl, ["-fsSL", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: MacClean/$APP_VERSION", url.clone()], "")?
+    if res.exit_code != 0u8 {
+        fail OpError { message: "HTTP request failed: ${res.stderr.trim()}" }
+    }
+    res.stdout
+}
+
+pub fn check_for_updates(channel: InstallChannel, current_ver: str) -> Option<ReleaseInfo> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
+    let body = fetch_url_text(LATEST_RELEASE_API_URL)?
+    parse_github_release(body, channel, current_ver)?
+}
+
+fn hex_of_bytes32(hash: [u8; 32]) -> str {
+    let hex_chars = "0123456789abcdef"
+    let hb = std.bytes.of_str(hex_chars)
+    let hv = hb.view_of()
+    let out = std.bytes.Bytes.new()
+    for i in 0..32 {
+        let b = hash[i]
+        out.push_byte(hv[(b / 16u8).to_u64()])
+        out.push_byte(hv[(b % 16u8).to_u64()])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn parse_sha256_file(contents: str) -> Option<str> {
+    let trimmed = contents.trim()
+    if trimmed.is_empty() { return .None }
+    let parts = trimmed.split(" ")
+    let token = ascii_lower(parts[0].trim())
+    if token.len() == 64u64 { .Some(token) } else { .None }
+}
+
+pub fn install_update(release: ReleaseInfo, channel: InstallChannel) -> (str, Option<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } fails { OpError } {
+    if channel == .MacOsApp && std.os.macos() {
+        let app_path = mac_bundle_path()
+        let req = "{${jstr_field("repo", GITHUB_REPO)},${jstr_field("pattern", "MacClean-{version}.dmg")},${jstr_field("app", app_path)},${jstr_field("action", "install")},${jstr_field("version", release.version)}}"
+        let reply = mac_updater_call(req)
+        let parsed = std.json.Value.parse(reply) ?? std.json.Value.Null
+        let err = jstr(parsed, "error")
+        if !err.is_empty() {
+            fail OpError { message: err }
+        }
+        return ("restarting", .None)
+    }
+
+    if channel == .WindowsMsi && std.os.windows() {
+        let asset = match release.asset {
+            .Some(a) => a
+            .None => fail OpError { message: "Release is missing Windows installer asset." }
+        }
+        let sha_url = match asset.sha256_url {
+            .Some(u) => u
+            .None => fail OpError { message: "Release is missing SHA-256 checksum file." }
+        }
+        let expected_sha = match parse_sha256_file(fetch_url_text(sha_url)?) {
+            .Some(h) => h
+            .None => fail OpError { message: "Invalid SHA-256 checksum file." }
+        }
+        let tmp_dir = std.sys.Env.var("TEMP") ?? "C:\\Windows\\Temp"
+        let dest = std.path.join(tmp_dir, asset.name)
+        let curl = find_executable("curl", []) ?? "curl.exe"
+        let dl = run_capturing(curl, ["-fsSL", "-o", dest.clone(), asset.download_url], "")?
+        if dl.exit_code != 0u8 {
+            fail OpError { message: "Failed to download installer: ${dl.stderr.trim()}" }
+        }
+        let bytes = try { std.sys.Fs.read(dest)? } catch {
+            e => fail OpError { message: "Failed to read downloaded installer: ${io_err_msg(e)}" }
+        }
+        let actual_sha = hex_of_bytes32(std.crypto.sha256(bytes.view_of()))
+        if actual_sha != expected_sha {
+            let _ = try { std.sys.Fs.remove(dest)? } catch { _ => () }
+            fail OpError { message: "SHA-256 checksum mismatch for ${asset.name}." }
+        }
+        spawn_detached("msiexec.exe", ["/i", dest.clone()])?
+        return ("openedInstaller", .Some(dest))
+    }
+
+    fail OpError { message: "In-app installation is not supported for ${install_channel_display_name(channel)}." }
+}

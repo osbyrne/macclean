@@ -1,0 +1,381 @@
+namespace macclean
+
+pub const MAX_DISCOVERY_DEPTH: u64 = 5u64
+pub const MAX_ARTIFACT_DEPTH: u64 = 4u64
+
+@derive(Eq)
+pub struct DirectorySize {
+    pub size_bytes: u64 = 0u64
+    pub shared_clone_bytes: u64 = 0u64
+    pub newest_mtime_secs: Option<u64> = .None
+}
+
+fn stat_mtime_secs(st: std.sys.Stat) -> Option<u64> {
+    if st.modified.ns <= 0i64 { .None } else { .Some((st.modified.ns / 1000000000i64).to_u64()) }
+}
+
+fn walk_size_portable(
+    dir: str,
+    mut seen_inodes: Set<str>,
+    mut size_bytes: u64,
+    mut newest: u64,
+) -> (u64, u64) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return (size_bytes, newest) }
+    for ent in entries {
+        let child = std.path.join(dir, ent.name)
+        let st = try { std.sys.Fs.lstat(child)? } catch { _ => continue }
+        if stat_mtime_secs(st) is .Some(mt) {
+            if mt > newest { newest = mt }
+        }
+        if st.kind is .Dir {
+            let (nb, nm) = walk_size_portable(child, mut seen_inodes, mut size_bytes, mut newest)
+            size_bytes = nb
+            newest = nm
+        } else if st.kind is .File {
+            let count_it = if st.nlink > 1u64 && st.inode != 0u64 {
+                let key = "${st.dev}:${st.inode}"
+                seen_inodes.insert(key)
+            } else {
+                true
+            }
+            if count_it {
+                size_bytes += st.len
+            }
+        }
+    }
+    (size_bytes, newest)
+}
+
+pub fn directory_size_info(path: str) -> DirectorySize needs { std.sys.Fs, MacBridgeSys } {
+    if std.os.macos() {
+        let pb = std.bytes.of_str(path)
+        let buf = std.buf.filled<u8>(512, 0u8)
+        let slice = std.buf.slice_mut<u8>(mut buf, 0, 512)
+        let n = MacBridgeSys.dir_size(pb.view_of(), mut slice)
+        if n > 0i32 {
+            let len = std.num.min(n.to_u64(), 512u64)
+            let text = std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0, len))
+            let root = std.json.Value.parse(text) ?? std.json.Value.Null
+            let sz = ju64(root, "sizeBytes", 0u64)
+            let shared = ju64(root, "sharedCloneBytes", 0u64)
+            let mt = jopt_u64(root, "newestMtimeSecs")
+            return DirectorySize {
+                size_bytes: sz
+                shared_clone_bytes: shared
+                newest_mtime_secs: mt
+            }
+        }
+    }
+
+    let root_st = try { std.sys.Fs.lstat(path)? } catch { _ => return DirectorySize {} }
+    let init_mt = stat_mtime_secs(root_st) ?? 0u64
+    if root_st.kind is .File {
+        return DirectorySize {
+            size_bytes: root_st.len
+            shared_clone_bytes: 0u64
+            newest_mtime_secs: if init_mt > 0u64 { .Some(init_mt) } else { .None }
+        }
+    }
+    if !(root_st.kind is .Dir) {
+        return DirectorySize {}
+    }
+
+    let seen: Set<str> = Set.new()
+    let total: u64 = 0
+    let newest: u64 = init_mt
+    let (final_bytes, final_mt) = walk_size_portable(path, mut seen, mut total, mut newest)
+    DirectorySize {
+        size_bytes: final_bytes
+        shared_clone_bytes: 0u64
+        newest_mtime_secs: if final_mt > 0u64 { .Some(final_mt) } else { .None }
+    }
+}
+
+fn is_ignored_discovery_dir(name: str) -> bool {
+    name.starts_with(".")
+        || name == "node_modules"
+        || name == "target"
+        || name == "build"
+        || name == "dist"
+        || name == "venv"
+        || name == "__pycache__"
+        || name == "DerivedData"
+        || name == "Pods"
+}
+
+fn has_noclean_marker(dir: str) -> bool needs { std.sys.Fs } {
+    file_exists(std.path.join(dir, ".noclean"))
+}
+
+fn has_git_marker(dir: str) -> bool needs { std.sys.Fs } {
+    file_exists(std.path.join(dir, ".git"))
+}
+
+fn has_project_manifest(dir: str) -> bool needs { std.sys.Fs } {
+    file_exists(std.path.join(dir, "package.json"))
+        || file_exists(std.path.join(dir, "Cargo.toml"))
+        || file_exists(std.path.join(dir, "Package.swift"))
+        || file_exists(std.path.join(dir, "pyproject.toml"))
+        || file_exists(std.path.join(dir, "requirements.txt"))
+        || file_exists(std.path.join(dir, "build.gradle"))
+        || file_exists(std.path.join(dir, "build.gradle.kts"))
+        || file_exists(std.path.join(dir, "settings.gradle"))
+        || file_exists(std.path.join(dir, "settings.gradle.kts"))
+}
+
+fn discover_repos_walk(dir: str, depth: u64, mut out: Vec<str>, mut seen: Set<str>) needs { std.sys.Fs } {
+    if depth > MAX_DISCOVERY_DEPTH { return }
+    if has_noclean_marker(dir) { return }
+
+    let resolved = try { std.sys.Fs.resolve(dir)? } catch { _ => dir.clone() }
+    if !seen.insert(resolved.clone()) { return }
+
+    if depth > 0u64 && (has_git_marker(resolved) || has_project_manifest(resolved)) {
+        out.push(resolved)
+        return
+    }
+
+    let entries = try { std.sys.Fs.list(resolved)? } catch { _ => return }
+    for ent in entries {
+        if !(ent.kind is .Dir) { continue }
+        if is_ignored_discovery_dir(ent.name) { continue }
+        let child = std.path.join(resolved, ent.name)
+        discover_repos_walk(child, depth + 1u64, mut out, mut seen)
+    }
+}
+
+fn newest_git_activity_secs(repo_root: str) -> Option<u64> needs { std.sys.Fs } {
+    let git_dir = std.path.join(repo_root, ".git")
+    let best: u64 = 0
+    let probe_files: Vec<str> = [
+        std.path.join(git_dir, "HEAD"),
+        std.path.join(git_dir, "index"),
+        std.path.join(git_dir, "FETCH_HEAD"),
+        std.path.join(git_dir, "logs/HEAD"),
+    ]
+    for p in probe_files {
+        let st = try { std.sys.Fs.stat(p)? } catch { _ => continue }
+        if stat_mtime_secs(st) is .Some(mt) {
+            if mt > best { best = mt }
+        }
+    }
+    let refs_heads = std.path.join(git_dir, "refs/heads")
+    if is_directory(refs_heads) {
+        let refs = try { std.sys.Fs.list(refs_heads)? } catch { _ => [] }
+        for r in refs {
+            let rp = std.path.join(refs_heads, r.name)
+            let st = try { std.sys.Fs.stat(rp)? } catch { _ => continue }
+            if stat_mtime_secs(st) is .Some(mt) {
+                if mt > best { best = mt }
+            }
+        }
+    }
+    if best > 0u64 { .Some(best) } else { .None }
+}
+
+fn repo_last_activity_secs(repo_root: str, now_secs: u64) -> u64 needs { std.sys.Fs } {
+    let best: u64 = newest_git_activity_secs(repo_root) ?? 0u64
+    let entries = try { std.sys.Fs.list(repo_root)? } catch { _ => [] }
+    for ent in entries {
+        if ent.name == ".git"
+            || ent.name == "node_modules"
+            || ent.name == "target"
+            || ent.name == ".next"
+            || ent.name == ".turbo"
+            || ent.name == ".gradle"
+            || ent.name == ".build"
+            || ent.name == ".venv"
+            || ent.name == "venv"
+            || ent.name == "__pycache__"
+            || ent.name == "build"
+        {
+            continue
+        }
+        let child = std.path.join(repo_root, ent.name)
+        let st = try { std.sys.Fs.stat(child)? } catch { _ => continue }
+        if stat_mtime_secs(st) is .Some(mt) {
+            if mt > best { best = mt }
+        }
+    }
+    if best == 0u64 {
+        let st = try { std.sys.Fs.stat(repo_root)? } catch { _ => return now_secs }
+        return stat_mtime_secs(st) ?? now_secs
+    }
+    best
+}
+
+fn classify_artifact_dir(dir_name: str, parent_dir: str) -> Option<ArtifactKind> needs { std.sys.Fs } {
+    if dir_name == "node_modules"
+        || dir_name == ".next"
+        || dir_name == ".turbo"
+        || dir_name == ".nuxt"
+        || dir_name == ".svelte-kit"
+        || dir_name == ".parcel-cache"
+    {
+        return .Some(.Javascript)
+    }
+    if dir_name == "target" {
+        if file_exists(std.path.join(parent_dir, "Cargo.toml")) {
+            return .Some(.Rust)
+        }
+        return .None
+    }
+    if dir_name == ".gradle" || dir_name == ".cxx" {
+        return .Some(.Android)
+    }
+    if dir_name == "build" {
+        if file_exists(std.path.join(parent_dir, "build.gradle"))
+            || file_exists(std.path.join(parent_dir, "build.gradle.kts"))
+            || file_exists(std.path.join(parent_dir, "settings.gradle"))
+            || file_exists(std.path.join(parent_dir, "settings.gradle.kts"))
+        {
+            return .Some(.Android)
+        }
+        return .None
+    }
+    if dir_name == ".build" {
+        if file_exists(std.path.join(parent_dir, "Package.swift")) {
+            return .Some(.Swift)
+        }
+        return .None
+    }
+    if dir_name == ".venv" || dir_name == "venv" || dir_name == "__pycache__" || dir_name == ".pytest_cache" || dir_name == ".mypy_cache" {
+        return .Some(.Python)
+    }
+    .None
+}
+
+fn collect_artifacts_walk(
+    repo_root: str,
+    cur_dir: str,
+    rel_prefix: str,
+    depth: u64,
+    repo_age_days: u64,
+    thresholds: ScanThresholds,
+    is_pinned: bool,
+    now_secs: u64,
+    mut out: Vec<ArtifactItem>,
+) needs { std.sys.Fs, MacBridgeSys } {
+    if depth > MAX_ARTIFACT_DEPTH { return }
+    let entries = try { std.sys.Fs.list(cur_dir)? } catch { _ => return }
+    for ent in entries {
+        if !(ent.kind is .Dir) { continue }
+        if ent.name == ".git" { continue }
+        let child = std.path.join(cur_dir, ent.name)
+        let rel = if rel_prefix.is_empty() { ent.name.clone() } else { "$rel_prefix/${ent.name}" }
+        if classify_artifact_dir(ent.name, cur_dir) is .Some(kind) {
+            let info = directory_size_info(child)
+            if info.size_bytes == 0u64 && info.shared_clone_bytes == 0u64 {
+                continue
+            }
+            let art_activity: Option<u64> = if kind == .Rust { info.newest_mtime_secs } else { .None }
+            let age_days = match art_activity {
+                .Some(mt) => days_between(mt, now_secs)
+                .None => repo_age_days
+            }
+            let stale = age_days >= threshold_max_age_days(thresholds, kind)
+            out.push(ArtifactItem {
+                id: child.clone()
+                path: child
+                relative_path: rel
+                kind
+                size_bytes: info.size_bytes
+                shared_clone_bytes: info.shared_clone_bytes
+                last_activity_secs: art_activity
+                age_days
+                is_stale: stale
+                is_selected: !is_pinned && stale
+            })
+            // Do not descend into matched artifact directories
+            continue
+        }
+        if ent.name.starts_with(".") { continue }
+        if has_noclean_marker(child) { continue }
+        collect_artifacts_walk(
+            repo_root,
+            child,
+            rel,
+            depth + 1u64,
+            repo_age_days,
+            thresholds,
+            is_pinned,
+            now_secs,
+            mut out,
+        )
+    }
+}
+
+pub fn exclude_repo(repo_path: str) needs { std.sys.Fs } fails { OpError } {
+    let marker = std.path.join(repo_path, ".noclean")
+    let empty = std.bytes.of_str("")
+    try { std.sys.Fs.write_atomic(marker, empty.view_of())? } catch {
+        e => fail OpError { message: "Failed to write .noclean: ${io_err_msg(e)}" }
+    }
+}
+
+pub fn scan_repos(
+    roots: Vec<str>,
+    thresholds: ScanThresholds,
+    pinned_paths: Vec<str>,
+    now_secs: u64,
+    progress_req_id: str,
+) -> Vec<RepoGroup> needs { std.sys.Fs, std.sys.Stdio, MacBridgeSys } {
+    let discovered: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for root in roots {
+        if is_directory(root) {
+            discover_repos_walk(root, 0u64, mut discovered, mut seen)
+        }
+    }
+
+    let total = discovered.len()
+    let groups: Vec<RepoGroup> = []
+    for idx in 0..total {
+        let done = idx
+        if !progress_req_id.is_empty() && total > 0u64 && (done == 0u64 || done % 3u64 == 0u64) {
+            emit_worker_progress(
+                "scan",
+                progress_req_id,
+                "{${ju64_field("done", done)},${ju64_field("total", total)},${jstr_field("message", "Scanning repositories ($done/$total)...")}}",
+            )
+        }
+        let repo_root = discovered[idx].clone()
+        let is_pinned = vec_contains_str(pinned_paths, repo_root)
+        let last_act = repo_last_activity_secs(repo_root, now_secs)
+        let age_days = days_between(last_act, now_secs)
+        let artifacts: Vec<ArtifactItem> = []
+        collect_artifacts_walk(
+            repo_root,
+            repo_root,
+            "",
+            0u64,
+            age_days,
+            thresholds,
+            is_pinned,
+            now_secs,
+            mut artifacts,
+        )
+        if artifacts.is_empty() { continue }
+
+        let display_name = try { std.path.file_name(repo_root)? } catch { _ => repo_root.clone() }
+        let parent_path = try { std.path.parent(repo_root)? } catch { _ => "" }
+        groups.push(RepoGroup {
+            id: repo_root.clone()
+            root_path: repo_root
+            display_name
+            parent_path
+            last_activity_secs: last_act
+            days_since_activity: age_days
+            artifacts
+            is_pinned
+        })
+    }
+    if !progress_req_id.is_empty() && total > 0u64 {
+        emit_worker_progress(
+            "scan",
+            progress_req_id,
+            "{${ju64_field("done", total)},${ju64_field("total", total)},${jstr_field("message", "Scanning repositories ($total/$total)...")}}",
+        )
+    }
+    groups
+}

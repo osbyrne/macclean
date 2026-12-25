@@ -1,7 +1,7 @@
 id: com.osbyrne.MacClean
-runtime: org.freedesktop.Platform
-runtime-version: '24.08'
-sdk: org.freedesktop.Sdk
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
 command: MacClean
 
 finish-args:
@@ -24,12 +24,15 @@ modules:
     buildsystem: simple
     build-commands:
       - install -Dm755 MacClean /app/bin/MacClean
+      - install -Dm755 macclean-core /app/bin/macclean-core
       - install -Dm644 com.osbyrne.MacClean.desktop /app/share/applications/com.osbyrne.MacClean.desktop
       - install -Dm644 com.osbyrne.MacClean.metainfo.xml /app/share/metainfo/com.osbyrne.MacClean.metainfo.xml
       - install -Dm644 AppIcon-512.png /app/share/icons/hicolor/512x512/apps/com.osbyrne.MacClean.png
     sources:
       - type: file
-        path: ../../target/release/MacClean
+        path: ../../linux/target/release/MacClean
+      - type: file
+        path: ../../target/macclean-core
       - type: file
         path: com.osbyrne.MacClean.desktop
       - type: file

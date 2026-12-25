@@ -9,58 +9,119 @@ permissions:
   contents: read
 
 env:
+  BLOOD_VERSION: "0.0.22"
   CARGO_TERM_COLOR: always
 
 jobs:
-  check-rune-pin:
-    name: Verify Nix Rune Pin
+  test-macos:
+    name: Test macOS (Blood core + SwiftUI)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download Blood toolchain (macos-arm64)
+        run: |
+          mkdir -p target/blood
+          ARCHIVE="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}" -o "target/${ARCHIVE}"
+          echo "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  target/${ARCHIVE}" | shasum -a 256 -c -
+          tar -xzf "target/${ARCHIVE}" -C target/blood
+          echo "$PWD/target/blood" >> "$GITHUB_PATH"
+
+      - name: Check & test Blood core
+        run: |
+          cd blood
+          blood check
+          blood test
+          blood build macclean.main -o ../target/macclean-core
+
+      - name: Typecheck SwiftUI app (arm64)
+        run: |
+          SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
+          /usr/bin/swiftc -typecheck -warnings-as-errors -parse-as-library -target arm64-apple-macosx14.0 -sdk "$SDKROOT" macos/*.swift
+
+  test-linux:
+    name: Test Linux (Blood core + Rust GTK4/libadwaita)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Verify Cargo.toml matches flake.lock Rune revision
-        run: |
-          REV="$(jq -r '.nodes.rune.locked.rev' flake.lock)"
-          grep -Fq "rev = \"$REV\"" Cargo.toml
 
-  test:
-    name: Test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install Linux runtime libraries
-        if: runner.os == 'Linux'
+      - name: Install Linux GTK4, libadwaita, and Clang dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers pkg-config
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config clang
 
-      - name: Install Rust toolchain
+      - name: Download Blood toolchain (linux-x86_64)
+        run: |
+          mkdir -p target/blood
+          ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}" -o "target/${ARCHIVE}"
+          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  target/${ARCHIVE}" | sha256sum -c -
+          tar -xzf "target/${ARCHIVE}" -C target/blood
+          echo "$PWD/target/blood" >> "$GITHUB_PATH"
+
+      - name: Check, test, and build Blood core
+        env:
+          BLOOD_CC: clang
+        run: |
+          cd blood
+          blood check
+          blood test
+          blood build macclean.main -o ../target/macclean-core
+
+      - name: Install Rust toolchain for Linux GTK4 UI
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
           components: clippy, rustfmt
-          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux
 
-      - name: Check formatting
-        if: runner.os == 'Linux'
-        run: cargo fmt --all -- --check
+      - name: Check, lint, and test Linux GTK4 + libadwaita UI
+        working-directory: linux
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
 
-      - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+  test-windows:
+    name: Test Windows (Blood core + WinUI 3)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
 
-      - name: Check macOS x86_64 cross-compilation
-        if: runner.os == 'macOS'
-        run: cargo check --target x86_64-apple-darwin --locked
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
 
-      - name: Run tests
-        run: cargo test --locked
+      - name: Download Blood toolchain (windows-x86_64)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path target\blood | Out-Null
+          $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/$archive" -OutFile "target\$archive"
+          $hash = (Get-FileHash -Algorithm SHA256 "target\$archive").Hash.ToLower()
+          if ($hash -ne "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff") {
+            throw "Blood checksum mismatch: $hash"
+          }
+          Expand-Archive -Path "target\$archive" -DestinationPath target\blood -Force
+          echo "$PWD\target\blood" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Check, test, and build Blood core
+        shell: pwsh
+        run: |
+          Push-Location blood
+          blood check
+          blood test
+          blood build macclean.main -o ..\target\macclean-core.exe
+          Pop-Location
+
+      - name: Build Windows WinUI 3 app
+        run: dotnet build windows/MacClean.WinUI.csproj -c Release -p:Platform=x64
 
   docs:
     name: Docs Typecheck & Tests

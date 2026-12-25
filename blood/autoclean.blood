@@ -1,0 +1,97 @@
+namespace macclean
+
+@derive(Eq)
+pub struct AutoCleanTarget {
+    pub path: str
+    pub size_bytes: u64
+}
+
+@derive(Eq)
+pub struct AutoCleanReport {
+    pub dry_run: bool = false
+    pub targets: Vec<AutoCleanTarget> = []
+    pub trashed_count: u64 = 0u64
+    pub failed_count: u64 = 0u64
+    pub trashed_bytes: u64 = 0u64
+    pub errors: Vec<str> = []
+}
+
+pub fn auto_clean_candidate_bytes(r: AutoCleanReport) -> u64 {
+    let sum: u64 = 0
+    for t in r.targets {
+        sum += t.size_bytes
+    }
+    sum
+}
+
+pub fn auto_clean_summary(r: AutoCleanReport) -> str {
+    if r.dry_run {
+        return "Would move ${r.targets.len()} stale Cargo build folder(s) (${format_bytes(auto_clean_candidate_bytes(r))}) to Trash."
+    }
+    let parts: Vec<str> = []
+    if r.trashed_count > 0u64 {
+        parts.push("Moved ${r.trashed_count} stale Cargo build folder(s) (${format_bytes(r.trashed_bytes)}) to Trash")
+    }
+    if r.failed_count > 0u64 {
+        parts.push("${r.failed_count} failed: ${std.text.join(r.errors, "; ")}")
+    }
+    if parts.is_empty() {
+        "No stale Cargo build folders to clean."
+    } else {
+        std.text.join(parts, ". ")
+    }
+}
+
+pub fn cargo_auto_clean_targets(repos: Vec<RepoGroup>) -> Vec<AutoCleanTarget> {
+    let out: Vec<AutoCleanTarget> = []
+    for repo in repos {
+        if repo.is_pinned { continue }
+        for art in repo.artifacts {
+            if art.kind == .Rust && art.is_stale {
+                out.push(AutoCleanTarget {
+                    path: art.path.clone()
+                    size_bytes: art.size_bytes
+                })
+            }
+        }
+    }
+    out
+}
+
+pub fn clean_cargo_stale(repos: Vec<RepoGroup>, dry_run: bool) -> AutoCleanReport needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    let targets = cargo_auto_clean_targets(repos)
+    let report = AutoCleanReport {
+        dry_run
+        targets
+    }
+    if dry_run {
+        return report
+    }
+    for target in report.targets {
+        let outcome = delete_directory(target.path, .MoveToTrash, target.size_bytes)
+        if outcome.succeeded {
+            report.trashed_count += 1u64
+            report.trashed_bytes += target.size_bytes
+        } else {
+            report.failed_count += 1u64
+            report.errors.push("${target.path}: ${outcome.detail}")
+        }
+    }
+    report
+}
+
+pub fn encode_auto_clean_report_json(r: AutoCleanReport) -> str {
+    let target_parts: Vec<str> = []
+    for t in r.targets {
+        target_parts.push("{${jstr_field("path", t.path)},${ju64_field("sizeBytes", t.size_bytes)}}")
+    }
+    let fields: Vec<str> = [
+        jbool_field("dryRun", r.dry_run),
+        "\"targets\":[${std.text.join(target_parts, ",")}]",
+        ju64_field("trashedCount", r.trashed_count),
+        ju64_field("failedCount", r.failed_count),
+        ju64_field("trashedBytes", r.trashed_bytes),
+        "\"errors\":${encode_str_vec_json(r.errors)}",
+    ]
+    "{${std.text.join(fields, ",")}}"
+}

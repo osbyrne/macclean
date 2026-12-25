@@ -1,0 +1,491 @@
+namespace macclean
+
+fn push_dir_cache_if_present(
+    mut out: Vec<SystemCleanupItem>,
+    id: str,
+    title: str,
+    subtitle_hint: str,
+    cmd_desc: str,
+    paths: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, MacBridgeSys } {
+    let existing: Vec<str> = []
+    let total_size: u64 = 0
+    let total_shared: u64 = 0
+    for p in paths {
+        if is_directory(p) {
+            let info = directory_size_info(p)
+            if info.size_bytes > 0u64 || info.shared_clone_bytes > 0u64 {
+                existing.push(p.clone())
+                total_size += info.size_bytes
+                total_shared += info.shared_clone_bytes
+            }
+        }
+    }
+    if existing.is_empty() { return }
+    let sub = if !subtitle_hint.is_empty() {
+        subtitle_hint
+    } else {
+        abbreviate_home(existing[0])
+    }
+    out.push(SystemCleanupItem {
+        id: id.clone()
+        id_str: id.clone()
+        title: title.clone()
+        subtitle: sub
+        command_description: cmd_desc.clone()
+        estimated_size_bytes: .Some(total_size)
+        shared_clone_bytes: total_shared
+        is_available: true
+        is_selected: false
+        is_cli_task: false
+        paths: existing
+    })
+}
+
+fn env_or(key: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(key) is .Some(v) {
+        if !v.is_empty() { return v }
+    }
+    fallback.clone()
+}
+
+fn cache_base_dir() -> str needs { std.sys.Env } {
+    let home = home_dir()
+    if std.os.macos() { return std.path.join(home, "Library/Caches") }
+    if std.os.windows() { return env_or("LOCALAPPDATA", std.path.join(home, "AppData\\Local")) }
+    env_or("XDG_CACHE_HOME", std.path.join(home, ".cache"))
+}
+
+pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { std.sys.Env, std.sys.Fs, MacBridgeSys } {
+    let home = home_dir()
+    let caches = cache_base_dir()
+    let cargo_home = env_or("CARGO_HOME", std.path.join(home, ".cargo"))
+    let out: Vec<SystemCleanupItem> = []
+
+    // Cross-platform directory caches
+    push_dir_cache_if_present(
+        mut out,
+        "bunCache",
+        "Bun Global Cache",
+        "",
+        if std.os.windows() { "Remove %USERPROFILE%\\.bun\\install\\cache" } else { "rm -rf ~/.bun/install/cache" },
+        [std.path.join(home, ".bun/install/cache")],
+    )
+
+    push_dir_cache_if_present(
+        mut out,
+        "cargoCache",
+        "Cargo Registry Cache",
+        "",
+        if std.os.windows() { "Remove %USERPROFILE%\\.cargo\\registry\\cache" } else { "rm -rf ~/.cargo/registry/cache" },
+        [std.path.join(cargo_home, "registry/cache")],
+    )
+
+    push_dir_cache_if_present(
+        mut out,
+        "cargoSources",
+        "Cargo Extracted Sources & Git Checkouts",
+        "Extracted crate sources and git checkouts (re-extracted on demand)",
+        if std.os.windows() { "Remove %USERPROFILE%\\.cargo\\registry\\src & git\\checkouts" } else { "rm -rf ~/.cargo/registry/src ~/.cargo/git/checkouts" },
+        [
+            std.path.join(cargo_home, "registry/src"),
+            std.path.join(cargo_home, "git/checkouts"),
+        ],
+    )
+
+    let npm_dir = if std.os.windows() {
+        std.path.join(caches, "npm-cache")
+    } else {
+        std.path.join(home, ".npm/_cacache")
+    }
+    push_dir_cache_if_present(
+        mut out,
+        "npmCache",
+        "npm Cache",
+        "",
+        if std.os.windows() { "Remove %LOCALAPPDATA%\\npm-cache" } else { "rm -rf ~/.npm/_cacache" },
+        [npm_dir],
+    )
+
+    let pnpm_dir = if std.os.macos() {
+        std.path.join(home, "Library/pnpm/store")
+    } else if std.os.windows() {
+        std.path.join(caches, "pnpm/store")
+    } else {
+        std.path.join(env_or("XDG_DATA_HOME", std.path.join(home, ".local/share")), "pnpm/store")
+    }
+    push_dir_cache_if_present(
+        mut out,
+        "pnpmStore",
+        "pnpm Content-Addressable Store",
+        "",
+        "Remove ${abbreviate_home(pnpm_dir)}",
+        [pnpm_dir],
+    )
+
+    let yarn_dir = if std.os.macos() {
+        std.path.join(caches, "Yarn")
+    } else if std.os.windows() {
+        std.path.join(caches, "Yarn/Cache")
+    } else {
+        std.path.join(caches, "yarn")
+    }
+    push_dir_cache_if_present(
+        mut out,
+        "yarnCache",
+        "Yarn Cache",
+        "",
+        "Remove ${abbreviate_home(yarn_dir)}",
+        [yarn_dir],
+    )
+
+    push_dir_cache_if_present(
+        mut out,
+        "gradleCache",
+        "Gradle Global Cache",
+        "",
+        if std.os.windows() { "Remove %USERPROFILE%\\.gradle\\caches" } else { "rm -rf ~/.gradle/caches" },
+        [std.path.join(home, ".gradle/caches")],
+    )
+
+    push_dir_cache_if_present(
+        mut out,
+        "mavenCache",
+        "Maven Local Repository",
+        "",
+        if std.os.windows() { "Remove %USERPROFILE%\\.m2\\repository" } else { "rm -rf ~/.m2/repository" },
+        [std.path.join(home, ".m2/repository")],
+    )
+
+    let uv_dir = if std.os.windows() {
+        std.path.join(caches, "uv/cache")
+    } else {
+        std.path.join(caches, "uv")
+    }
+    push_dir_cache_if_present(mut out, "uvCache", "uv Python Cache", "", "Remove ${abbreviate_home(uv_dir)}", [uv_dir])
+
+    let pip_dir = if std.os.windows() {
+        std.path.join(caches, "pip/Cache")
+    } else {
+        std.path.join(caches, "pip")
+    }
+    push_dir_cache_if_present(mut out, "pipCache", "pip Cache", "", "Remove ${abbreviate_home(pip_dir)}", [pip_dir])
+
+    let poetry_dir = if std.os.windows() {
+        std.path.join(caches, "pypoetry/Cache")
+    } else {
+        std.path.join(caches, "pypoetry")
+    }
+    push_dir_cache_if_present(mut out, "poetryCache", "Poetry Cache", "", "Remove ${abbreviate_home(poetry_dir)}", [poetry_dir])
+
+    let go_build_dir = std.path.join(caches, "go-build")
+    push_dir_cache_if_present(mut out, "goCache", "Go Build Cache", "", "Remove ${abbreviate_home(go_build_dir)}", [go_build_dir])
+
+    let go_mod_dir = std.path.join(env_or("GOPATH", std.path.join(home, "go")), "pkg/mod/cache")
+    push_dir_cache_if_present(mut out, "goModCache", "Go Module Cache", "", "Remove ${abbreviate_home(go_mod_dir)}", [go_mod_dir])
+
+    let pw_dir = std.path.join(caches, "ms-playwright")
+    push_dir_cache_if_present(mut out, "playwrightCache", "Playwright Browsers", "", "Remove ${abbreviate_home(pw_dir)}", [pw_dir])
+
+    let hf_dir = std.path.join(home, ".cache/huggingface/hub")
+    push_dir_cache_if_present(mut out, "huggingFaceCache", "HuggingFace Model Cache", "", "Remove ${abbreviate_home(hf_dir)}", [hf_dir])
+
+    let ollama_dir = std.path.join(home, ".ollama/models")
+    push_dir_cache_if_present(mut out, "ollamaModels", "Ollama Models", "", "Remove ${abbreviate_home(ollama_dir)}", [ollama_dir])
+
+    // macOS-specific caches
+    if std.os.macos() {
+        push_dir_cache_if_present(
+            mut out,
+            "xcodeDerivedData",
+            "Xcode DerivedData",
+            "Rebuilt automatically by Xcode",
+            "rm -rf ~/Library/Developer/Xcode/DerivedData",
+            [std.path.join(home, "Library/Developer/Xcode/DerivedData")],
+        )
+        push_dir_cache_if_present(
+            mut out,
+            "xcodeSimulators",
+            "Xcode Simulator Caches",
+            "",
+            "rm -rf ~/Library/Developer/CoreSimulator/Caches",
+            [std.path.join(home, "Library/Developer/CoreSimulator/Caches")],
+        )
+        push_dir_cache_if_present(
+            mut out,
+            "xcodeArchives",
+            "Xcode Archives",
+            "Historical Xcode app archive builds",
+            "rm -rf ~/Library/Developer/Xcode/Archives",
+            [std.path.join(home, "Library/Developer/Xcode/Archives")],
+        )
+        push_dir_cache_if_present(
+            mut out,
+            "cocoapodsCache",
+            "CocoaPods Cache",
+            "",
+            "rm -rf ~/Library/Caches/CocoaPods",
+            [std.path.join(caches, "CocoaPods")],
+        )
+    }
+
+    // Windows Scoop cache
+    if std.os.windows() {
+        let scoop_cache = std.path.join(env_or("SCOOP", std.path.join(home, "scoop")), "cache")
+        push_dir_cache_if_present(
+            mut out,
+            "scoopCache",
+            "Scoop Download Cache",
+            "",
+            "Remove ${abbreviate_home(scoop_cache)}",
+            [scoop_cache],
+        )
+    }
+
+    // CLI cleanup tasks
+    if find_executable("docker", ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"]) is .Some(_) {
+        out.push(SystemCleanupItem {
+            id: "dockerPrune"
+            id_str: "dockerPrune"
+            title: "Docker / OrbStack Prune"
+            subtitle: "Remove stopped containers, dangling images, and build cache"
+            command_description: "docker system prune -f && docker builder prune -f"
+            is_available: true
+            is_cli_task: true
+        })
+    }
+
+    if !std.os.windows() {
+        if find_executable("brew", ["/opt/homebrew/bin/brew", "/usr/local/bin/brew", "/home/linuxbrew/.linuxbrew/bin/brew"]) is .Some(_) {
+            out.push(SystemCleanupItem {
+                id: "homebrew"
+                id_str: "homebrew"
+                title: "Homebrew Cleanup"
+                subtitle: "Remove old formula versions and downloads"
+                command_description: "brew cleanup --prune=all"
+                is_available: true
+                is_cli_task: true
+            })
+        }
+
+        if find_executable("nix-collect-garbage", ["/nix/var/nix/profiles/default/bin/nix-collect-garbage", "/run/current-system/sw/bin/nix-collect-garbage"]) is .Some(_) {
+            out.push(SystemCleanupItem {
+                id: "nixGc"
+                id_str: "nixGC"
+                title: "Nix Garbage Collection"
+                subtitle: "Delete generations older than $nix_gc_days days"
+                command_description: "nix-collect-garbage --delete-older-than ${nix_gc_days}d"
+                is_available: true
+                is_cli_task: true
+            })
+        }
+
+        if find_executable("nix", ["/nix/var/nix/profiles/default/bin/nix", "/run/current-system/sw/bin/nix"]) is .Some(_) {
+            out.push(SystemCleanupItem {
+                id: "nixOptimise"
+                id_str: "nixOptimise"
+                title: "Nix Store Optimise"
+                subtitle: "Deduplicate identical files in /nix/store using hard links"
+                command_description: "nix store optimise"
+                is_available: true
+                is_cli_task: true
+            })
+        }
+    }
+
+    if std.os.linux() {
+        if find_executable("flatpak", ["/usr/bin/flatpak"]) is .Some(_) {
+            out.push(SystemCleanupItem {
+                id: "flatpakUnused"
+                id_str: "flatpakUnused"
+                title: "Flatpak Unused Runtimes"
+                subtitle: "Remove unused Flatpak runtimes and extensions"
+                command_description: "flatpak uninstall --unused -y"
+                is_available: true
+                is_cli_task: true
+            })
+        }
+    }
+
+    out
+}
+
+pub fn delete_directory(path: str, mode: CleanMode, expected_size: u64) -> CleanupOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    if !file_exists(path) {
+        return CleanupOutcome {
+            target: path.clone()
+            freed_bytes: .Some(0u64)
+            moved_to_trash: false
+            succeeded: true
+            detail: "Already clean"
+        }
+    }
+    match mode {
+        .MoveToTrash => {
+            let res = try {
+                move_to_trash(path)?
+                ""
+            } catch {
+                e => e.message
+            }
+            if res.is_empty() {
+                CleanupOutcome {
+                    target: path.clone()
+                    freed_bytes: .Some(expected_size)
+                    moved_to_trash: true
+                    succeeded: true
+                    detail: if std.os.windows() {
+                        "Moved to Recycle Bin (empty Recycle Bin to reclaim space)"
+                    } else {
+                        "Moved to Trash (empty Trash to reclaim space)"
+                    }
+                }
+            } else {
+                CleanupOutcome {
+                    target: path.clone()
+                    freed_bytes: .None
+                    moved_to_trash: false
+                    succeeded: false
+                    detail: res
+                }
+            }
+        }
+        .DeletePermanently => {
+            let err = try {
+                std.sys.Fs.remove_tree(path)?
+                ""
+            } catch {
+                e => io_err_msg(e)
+            }
+            if err.is_empty() {
+                CleanupOutcome {
+                    target: path.clone()
+                    freed_bytes: .Some(expected_size)
+                    moved_to_trash: false
+                    succeeded: true
+                    detail: "Deleted permanently"
+                }
+            } else {
+                CleanupOutcome {
+                    target: path.clone()
+                    freed_bytes: .None
+                    moved_to_trash: false
+                    succeeded: false
+                    detail: err
+                }
+            }
+        }
+    }
+}
+
+fn run_host_cmd(exe: str, args: Vec<str>) -> RunResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
+    if is_flatpak() {
+        let host_args: Vec<str> = ["--host", exe.clone()]
+        for a in args { host_args.push(a.clone()) }
+        return run_capturing("flatpak-spawn", host_args, "")?
+    }
+    run_capturing(exe, args, "")?
+}
+
+pub fn run_system_cleanup(item: SystemCleanupItem, mode: CleanMode, nix_gc_days: u64) -> CleanupOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    if !item.is_cli_task {
+        let freed: u64 = 0
+        let errors: Vec<str> = []
+        let any_trashed = false
+        for p in item.paths {
+            let sz = directory_size_info(p).size_bytes
+            let o = delete_directory(p, mode, sz)
+            if o.succeeded {
+                freed += o.freed_bytes ?? 0u64
+                if o.moved_to_trash { any_trashed = true }
+            } else {
+                errors.push("$p: ${o.detail}")
+            }
+        }
+        if errors.is_empty() {
+            return CleanupOutcome {
+                target: item.title.clone()
+                freed_bytes: .Some(if freed > 0u64 { freed } else { item.estimated_size_bytes ?? 0u64 })
+                moved_to_trash: any_trashed
+                succeeded: true
+                detail: if any_trashed { "Moved to Trash" } else { "Cleaned" }
+            }
+        }
+        return CleanupOutcome {
+            target: item.title.clone()
+            freed_bytes: .None
+            moved_to_trash: false
+            succeeded: false
+            detail: std.text.join(errors, "; ")
+        }
+    }
+
+    if item.id == "homebrew" {
+        let exe = find_executable("brew", ["/opt/homebrew/bin/brew", "/usr/local/bin/brew", "/home/linuxbrew/.linuxbrew/bin/brew"]) ?? "brew"
+        let res = try { run_host_cmd(exe, ["cleanup", "--prune=all"])? } catch {
+            e => return CleanupOutcome { target: item.title.clone(), succeeded: false, detail: e.message }
+        }
+        return CleanupOutcome {
+            target: item.title.clone()
+            succeeded: res.exit_code == 0u8
+            detail: if res.exit_code == 0u8 { "Homebrew cleanup complete" } else { res.stderr.trim() }
+        }
+    }
+
+    if item.id == "nixGc" {
+        let exe = find_executable("nix-collect-garbage", ["/nix/var/nix/profiles/default/bin/nix-collect-garbage", "/run/current-system/sw/bin/nix-collect-garbage"]) ?? "nix-collect-garbage"
+        let res = try { run_host_cmd(exe, ["--delete-older-than", "${nix_gc_days}d"])? } catch {
+            e => return CleanupOutcome { target: item.title.clone(), succeeded: false, detail: e.message }
+        }
+        return CleanupOutcome {
+            target: item.title.clone()
+            succeeded: res.exit_code == 0u8
+            detail: if res.exit_code == 0u8 { "Nix garbage collection complete" } else { res.stderr.trim() }
+        }
+    }
+
+    if item.id == "nixOptimise" {
+        let exe = find_executable("nix", ["/nix/var/nix/profiles/default/bin/nix", "/run/current-system/sw/bin/nix"]) ?? "nix"
+        let res = try { run_host_cmd(exe, ["store", "optimise"])? } catch {
+            e => return CleanupOutcome { target: item.title.clone(), succeeded: false, detail: e.message }
+        }
+        return CleanupOutcome {
+            target: item.title.clone()
+            succeeded: res.exit_code == 0u8
+            detail: if res.exit_code == 0u8 { "Nix store optimised" } else { res.stderr.trim() }
+        }
+    }
+
+    if item.id == "dockerPrune" {
+        let exe = find_executable("docker", ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"]) ?? "docker"
+        let r1 = try { run_host_cmd(exe.clone(), ["system", "prune", "-f"])? } catch {
+            e => return CleanupOutcome { target: item.title.clone(), succeeded: false, detail: e.message }
+        }
+        let r2 = try { run_host_cmd(exe, ["builder", "prune", "-f"])? } catch {
+            e => return CleanupOutcome { target: item.title.clone(), succeeded: false, detail: e.message }
+        }
+        let ok = r1.exit_code == 0u8 && r2.exit_code == 0u8
+        return CleanupOutcome {
+            target: item.title.clone()
+            succeeded: ok
+            detail: if ok { "Docker pruned" } else { "${r1.stderr.trim()} ${r2.stderr.trim()}".trim() }
+        }
+    }
+
+    if item.id == "flatpakUnused" {
+        let res = try { run_host_cmd("flatpak", ["uninstall", "--unused", "-y"])? } catch {
+            e => return CleanupOutcome { target: item.title.clone(), succeeded: false, detail: e.message }
+        }
+        return CleanupOutcome {
+            target: item.title.clone()
+            succeeded: res.exit_code == 0u8
+            detail: if res.exit_code == 0u8 { "Removed unused Flatpak runtimes" } else { res.stderr.trim() }
+        }
+    }
+
+    CleanupOutcome {
+        target: item.title.clone()
+        succeeded: false
+        detail: "Unsupported system cleanup task: ${item.id}"
+    }
+}
