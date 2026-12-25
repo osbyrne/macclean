@@ -809,7 +809,7 @@ impl AppController {
         let root_group = adw::PreferencesGroup::new();
         let root_row = adw::ActionRow::builder()
             .title("All Cleanup Targets")
-            .subtitle(&format!(
+            .subtitle(format!(
                 "{} repositories · {} system tasks",
                 filtered.len(),
                 available_sys.len()
@@ -836,7 +836,7 @@ impl AppController {
         self.content_box.append(&root_group);
 
         let repos_group = adw::PreferencesGroup::builder()
-            .title(&format!("Repositories ({})", filtered.len()))
+            .title(format!("Repositories ({})", filtered.len()))
             .build();
 
         let repos_header_suffix = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -925,7 +925,7 @@ impl AppController {
         self.content_box.append(&repos_group);
 
         let sys_group = adw::PreferencesGroup::builder()
-            .title(&format!(
+            .title(format!(
                 "System & Package Managers ({})",
                 available_sys.len()
             ))

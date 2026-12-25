@@ -121,11 +121,15 @@ jobs:
       - name: Publish WinUI 3 app
         shell: pwsh
         run: |
-          dotnet publish windows\MacClean.WinUI.csproj `
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Push-Location windows
+          dotnet publish MacClean.WinUI.csproj `
             -c Release `
             -r win-x64 `
             -p:Platform=x64 `
-            -o windows-dist
+            -o ..\windows-dist
+          Pop-Location
           Copy-Item target\macclean-core.exe windows-dist\macclean-core.exe
 
       - name: Install WiX Toolset CLI

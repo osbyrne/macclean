@@ -239,7 +239,7 @@ pub fn present_settings(ctrl: &AppController) {
     };
     let monitoring_group = adw::PreferencesGroup::builder()
         .title("Background Monitoring")
-        .description(&format!("Scheduler backend: {backend}"))
+        .description(format!("Scheduler backend: {backend}"))
         .build();
 
     let triggers_group = adw::PreferencesGroup::builder()
@@ -435,7 +435,7 @@ pub fn present_settings(ctrl: &AppController) {
 
     let updates_group = adw::PreferencesGroup::builder()
         .title("Software Updates")
-        .description(&format!("v{version} · {channel_display}"))
+        .description(format!("v{version} · {channel_display}"))
         .build();
 
     let auto_sub = if channel == "nix" {

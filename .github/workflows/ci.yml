@@ -123,7 +123,8 @@ jobs:
           Pop-Location
 
       - name: Build Windows WinUI 3 app
-        run: dotnet build windows/MacClean.WinUI.csproj -c Release -p:Platform=x64
+        working-directory: windows
+        run: dotnet build MacClean.WinUI.csproj -c Release -p:Platform=x64
 
   docs:
     name: Docs Typecheck & Tests
