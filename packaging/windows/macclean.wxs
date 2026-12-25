@@ -40,8 +40,14 @@
     </StandardDirectory>
 
     <Feature Id="MainApplication" Title="MacClean" Level="1">
-      <Files Include="$(var.PublishDir)\**" Directory="INSTALLFOLDER" />
+      <ComponentGroupRef Id="PublishFiles" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
   </Package>
+
+  <Fragment>
+    <ComponentGroup Id="PublishFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.PublishDir)\**" />
+    </ComponentGroup>
+  </Fragment>
 </Wix>
