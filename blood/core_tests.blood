@@ -88,6 +88,10 @@ test "semver comparison and channel detection" {
     assert detect_install_channel_from("/Applications/MacClean.app/Contents/MacOS/macclean-core", false, .MacOs) == .MacOsApp
     assert detect_install_channel_from("/app/bin/macclean-core", true, .Linux) == .Flatpak
     assert detect_install_channel_from("C:\\Program Files\\MacClean\\macclean-core.exe", false, .Windows) == .WindowsMsi
+    assert path_file_name("C:\\Users\\dev\\code\\web-app") == "web-app"
+    assert path_parent("C:\\Users\\dev\\code\\web-app") == "C:\\Users\\dev\\code"
+    assert path_file_name("/Users/dev/code/web-app/") == "web-app"
+    assert path_parent("/Users/dev/code/web-app/") == "/Users/dev/code"
 }
 
 test "flake input extraction from lock json" {

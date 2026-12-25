@@ -52,7 +52,7 @@ pub fn present_settings(ctrl: &AppController) {
             } else {
                 for folder in folders {
                     let row = adw::ActionRow::builder()
-                        .title(&glib::markup_escape_text(&abbreviate_home(
+                        .title(glib::markup_escape_text(&abbreviate_home(
                             &folder,
                             home.as_deref(),
                         )))
@@ -459,7 +459,7 @@ pub fn present_settings(ctrl: &AppController) {
 
     let status_row = adw::ActionRow::builder()
         .title("Release status")
-        .subtitle(&glib::markup_escape_text(&status_text))
+        .subtitle(glib::markup_escape_text(&status_text))
         .build();
     if has_release {
         let view_btn = gtk4::Button::builder()

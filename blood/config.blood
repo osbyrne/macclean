@@ -129,7 +129,7 @@ pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } {
 }
 
 pub fn save_config_at(path: str, cfg: AppConfig) needs { std.sys.Fs } fails { OpError } {
-    let dir = try { std.path.parent(path)? } catch { _ => "" }
+    let dir = path_parent(path)
     if !dir.is_empty() {
         try { std.sys.Fs.make_dir_all(dir)? } catch {
             e => fail OpError { message: "Failed to create config directory: ${io_err_msg(e)}" }

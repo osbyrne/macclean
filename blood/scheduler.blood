@@ -214,7 +214,7 @@ pub fn load_notify_state(path: str) -> NotifyState needs { std.sys.Fs } {
 }
 
 pub fn save_notify_state(path: str, st: NotifyState) needs { std.sys.Fs } {
-    let dir = try { std.path.parent(path)? } catch { _ => "" }
+    let dir = path_parent(path)
     if !dir.is_empty() {
         let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
     }
@@ -341,7 +341,7 @@ pub fn sync_scheduler(enabled: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Pr
             let _ = try { std.sys.Fs.remove(plist)? } catch { _ => () }
             return
         }
-        let dir = try { std.path.parent(plist)? } catch { _ => "" }
+        let dir = path_parent(plist)
         if !dir.is_empty() {
             let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
         }

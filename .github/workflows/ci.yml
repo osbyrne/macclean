@@ -114,6 +114,8 @@ jobs:
       - name: Check, test, and build Blood core
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           Push-Location blood
           blood check
           blood test

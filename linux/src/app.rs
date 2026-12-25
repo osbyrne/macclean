@@ -116,7 +116,7 @@ pub fn run() {
 fn build_ui(app: &adw::Application) {
     if let Some(display) = gtk4::gdk::Display::default() {
         let provider = gtk4::CssProvider::new();
-        provider.load_from_data(APP_CSS);
+        provider.load_from_string(APP_CSS);
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,
@@ -993,8 +993,8 @@ impl AppController {
         }
 
         let expander = adw::ExpanderRow::builder()
-            .title(&glib::markup_escape_text(&repo.display_name))
-            .subtitle(&glib::markup_escape_text(&subtitle_parts.join(" · ")))
+            .title(glib::markup_escape_text(&repo.display_name))
+            .subtitle(glib::markup_escape_text(&subtitle_parts.join(" · ")))
             .expanded(is_expanded)
             .build();
 
@@ -1101,8 +1101,8 @@ impl AppController {
             }
 
             let art_row = adw::ActionRow::builder()
-                .title(&glib::markup_escape_text(&art.relative_path))
-                .subtitle(&glib::markup_escape_text(&art_sub.join(" · ")))
+                .title(glib::markup_escape_text(&art.relative_path))
+                .subtitle(glib::markup_escape_text(&art_sub.join(" · ")))
                 .activatable(true)
                 .build();
 
@@ -1162,8 +1162,8 @@ impl AppController {
         };
 
         let row = adw::ActionRow::builder()
-            .title(&glib::markup_escape_text(&item.title))
-            .subtitle(&glib::markup_escape_text(&subtitle))
+            .title(glib::markup_escape_text(&item.title))
+            .subtitle(glib::markup_escape_text(&subtitle))
             .activatable(item.is_available)
             .build();
 

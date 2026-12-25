@@ -357,8 +357,8 @@ pub fn scan_repos(
         )
         if artifacts.is_empty() { continue }
 
-        let display_name = try { std.path.file_name(repo_root)? } catch { _ => repo_root.clone() }
-        let parent_path = try { std.path.parent(repo_root)? } catch { _ => "" }
+        let display_name = path_file_name(repo_root)
+        let parent_path = path_parent(repo_root)
         groups.push(RepoGroup {
             id: repo_root.clone()
             root_path: repo_root

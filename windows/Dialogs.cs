@@ -231,7 +231,7 @@ internal static class Dialogs
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
             IsEnabled = win.Config.AutoClean.CargoEnabled
         };
-        autoCargoInterval.ValueChanged += (_, args) =>
+        autoCargoInterval.ValueChanged += (sender, args) =>
         {
             if (!double.IsNaN(args.NewValue))
             {
@@ -268,7 +268,7 @@ internal static class Dialogs
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
             IsEnabled = win.Config.Notifications.Enabled
         };
-        lowDiskBox.ValueChanged += (_, args) =>
+        lowDiskBox.ValueChanged += (sender, args) =>
         {
             if (!double.IsNaN(args.NewValue))
             {
@@ -598,7 +598,7 @@ internal static class Dialogs
             Width = 110,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline
         };
-        box.ValueChanged += (_, args) =>
+        box.ValueChanged += (sender, args) =>
         {
             if (!double.IsNaN(args.NewValue))
             {

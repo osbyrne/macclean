@@ -68,6 +68,45 @@ pub fn default_config_path() -> str needs { std.sys.Env } {
     std.path.join(config_dir_path(), "config.json")
 }
 
+pub fn path_file_name(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let raw = bytes.view_of()
+    let end = raw.len()
+    while end > 0u64 && (raw[end - 1u64] == 47u8 || raw[end - 1u64] == 92u8) {
+        end -= 1u64
+    }
+    if end == 0u64 { return path.clone() }
+    let start = end
+    while start > 0u64 {
+        let ch = raw[start - 1u64]
+        if ch == 47u8 || ch == 92u8 { break }
+        start -= 1u64
+    }
+    path[start..end].clone()
+}
+
+pub fn path_parent(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let raw = bytes.view_of()
+    let end = raw.len()
+    while end > 0u64 && (raw[end - 1u64] == 47u8 || raw[end - 1u64] == 92u8) {
+        end -= 1u64
+    }
+    if end == 0u64 { return "" }
+    let split = end
+    while split > 0u64 {
+        let ch = raw[split - 1u64]
+        if ch == 47u8 || ch == 92u8 { break }
+        split -= 1u64
+    }
+    if split == 0u64 { return "" }
+    let dir_end = split
+    while dir_end > 1u64 && (raw[dir_end - 1u64] == 47u8 || raw[dir_end - 1u64] == 92u8) {
+        dir_end -= 1u64
+    }
+    path[0u64..dir_end].clone()
+}
+
 pub fn abbreviate_home(path: str) -> str needs { std.sys.Env } {
     let home = home_dir()
     if home.is_empty() { return path.clone() }
@@ -338,7 +377,8 @@ pub fn reveal_path(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     let target = if is_directory(path) {
         path.clone()
     } else {
-        try { std.path.parent(path)? } catch { _ => path.clone() }
+        let parent = path_parent(path)
+        if parent.is_empty() { path.clone() } else { parent }
     }
     spawn_detached("xdg-open", [target])?
 }

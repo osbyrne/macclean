@@ -353,7 +353,7 @@
                 enable = true;
                 name = "linux cargo clippy";
                 entry = "${rustToolchain}/bin/cargo clippy --manifest-path linux/Cargo.toml --all-targets --locked -- -D warnings";
-                files = "^linux/(\\.rs$|Cargo\\.(toml|lock)$)";
+                files = "^linux/(.+\\.rs|Cargo\\.(toml|lock))$";
                 pass_filenames = false;
               };
 

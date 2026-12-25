@@ -103,7 +103,7 @@ pub fn present_confirm_clean(ctrl: &AppController) {
     dialog.set_close_response("cancel");
 
     let c = ctrl.clone();
-    dialog.choose(Some(&ctrl.window), gio::Cancellable::NONE, move |resp| {
+    dialog.choose(&ctrl.window, gio::Cancellable::NONE, move |resp| {
         if resp == "clean" {
             c.clean_selected();
         }
@@ -127,7 +127,7 @@ pub fn present_exclude_confirm(
     dialog.set_close_response("cancel");
 
     let c = ctrl.clone();
-    dialog.choose(Some(&ctrl.window), gio::Cancellable::NONE, move |resp| {
+    dialog.choose(&ctrl.window, gio::Cancellable::NONE, move |resp| {
         if resp == "exclude" {
             let core = Arc::clone(&c.core);
             let tx = c.tx.clone();
@@ -241,7 +241,7 @@ pub fn present_update_dialog(ctrl: &AppController) {
     dialog.set_close_response("close");
 
     let c = ctrl.clone();
-    dialog.choose(Some(&ctrl.window), gio::Cancellable::NONE, move |resp| {
+    dialog.choose(&ctrl.window, gio::Cancellable::NONE, move |resp| {
         if resp == "open" {
             let core = Arc::clone(&c.core);
             let url = release_url.clone();
