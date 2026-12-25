@@ -224,7 +224,7 @@ pub fn ps_single_quote(s: str) -> str {
 }
 
 pub fn move_to_trash(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } fails { OpError } {
-    if std.os.macos() {
+    if std.os.target() is .MacOs {
         let pb = std.bytes.of_str(path)
         let err_buf = std.buf.filled<u8>(2048, 0u8)
         let err_slice = std.buf.slice_mut<u8>(mut err_buf, 0, 2048)
@@ -269,7 +269,7 @@ pub fn move_to_trash(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process
 }
 
 pub fn disk_space_for_path(path: str) -> Option<DiskSpace> needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
-    if std.os.macos() {
+    if std.os.target() is .MacOs {
         let pb = std.bytes.of_str(path)
         let buf = std.buf.filled<u8>(512, 0u8)
         let slice = std.buf.slice_mut<u8>(mut buf, 0, 512)
@@ -356,7 +356,7 @@ pub fn open_url(url: str) needs { std.sys.Env, std.sys.Process } fails { OpError
 }
 
 pub fn send_notification(title: str, body: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } fails { OpError } {
-    if std.os.macos() {
+    if std.os.target() is .MacOs {
         let tb = std.bytes.of_str(title)
         let bb = std.bytes.of_str(body)
         let rc = MacBridgeSys.notify(tb.view_of(), bb.view_of())
@@ -388,28 +388,32 @@ pub fn send_notification(title: str, body: str) needs { std.sys.Env, std.sys.Fs,
 }
 
 pub fn mac_bundle_path() -> str needs { MacBridgeSys } {
-    if !std.os.macos() { return "" }
-    let buf = std.buf.filled<u8>(4096, 0u8)
-    let slice = std.buf.slice_mut<u8>(mut buf, 0, 4096)
-    let n = MacBridgeSys.bundle_path(mut slice)
-    if n <= 0i64 { return "" }
-    let len = std.num.min(n.to_u64(), 4096u64)
-    std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0, len))
+    if std.os.target() is .MacOs {
+        let buf = std.buf.filled<u8>(4096, 0u8)
+        let slice = std.buf.slice_mut<u8>(mut buf, 0, 4096)
+        let n = MacBridgeSys.bundle_path(mut slice)
+        if n <= 0i64 { return "" }
+        let len = std.num.min(n.to_u64(), 4096u64)
+        std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0, len))
+    } else {
+        ""
+    }
 }
 
 pub fn mac_updater_call(request_json: str) -> str needs { MacBridgeSys } {
-    if !std.os.macos() {
-        return "{\"error\":\"mac-app-updater is only available on macOS.\"}"
+    if std.os.target() is .MacOs {
+        let req = std.bytes.of_str(request_json)
+        let buf = std.buf.filled<u8>(65536, 0u8)
+        let slice = std.buf.slice_mut<u8>(mut buf, 0, 65536)
+        let n = MacBridgeSys.updater_call(req.view_of(), mut slice)
+        if n <= 0i64 {
+            return "{\"error\":\"Invalid updater reply.\"}"
+        }
+        let len = std.num.min(n.to_u64(), 65536u64)
+        std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0, len))
+    } else {
+        "{\"error\":\"mac-app-updater is only available on macOS.\"}"
     }
-    let req = std.bytes.of_str(request_json)
-    let buf = std.buf.filled<u8>(65536, 0u8)
-    let slice = std.buf.slice_mut<u8>(mut buf, 0, 65536)
-    let n = MacBridgeSys.updater_call(req.view_of(), mut slice)
-    if n <= 0i64 {
-        return "{\"error\":\"Invalid updater reply.\"}"
-    }
-    let len = std.num.min(n.to_u64(), 65536u64)
-    std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0, len))
 }
 
 pub fn self_executable_path() -> str needs { std.sys.Fs, std.sys.Process } {

@@ -2,7 +2,9 @@
   lib,
   stdenv,
   fetchurl,
-  autoPatchelfHook ? null,
+  fetchFromGitHub,
+  patchelf ? null,
+  clang ? null,
   zlib ? null,
 }:
 let
@@ -23,6 +25,12 @@ let
     };
   };
   spec = sources.${system} or (throw "Unsupported system for blood toolchain: ${system}");
+  bloodSrc = fetchFromGitHub {
+    owner = "anomalyco";
+    repo = "blood";
+    rev = "0d07ddcf89721ce27cff19f8a346029fc0f28937";
+    hash = "sha256-cKTClYp7lGg7g7yUDybvZFtJP488VRgGp9hx7z3NXhI=";
+  };
 in
 stdenv.mkDerivation {
   pname = "blood";
@@ -34,12 +42,11 @@ stdenv.mkDerivation {
   };
 
   sourceRoot = ".";
-  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ autoPatchelfHook ];
-  buildInputs = lib.optionals stdenv.hostPlatform.isLinux [
-    stdenv.cc.cc.lib
-    zlib
+  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [
+    patchelf
+    clang
   ];
-  dontFixup = stdenv.hostPlatform.isDarwin;
+  dontFixup = true;
 
   installPhase = ''
     runHook preInstall
@@ -68,6 +75,28 @@ stdenv.mkDerivation {
     chmod +x "$out/bin/blood"
   ''
   + lib.optionalString stdenv.hostPlatform.isLinux ''
+    # Patch ELF interpreter/RPATH first, then re-seal std-store because Blood's
+    # K2 sysroot manifest cryptographically binds the compiler executable bytes.
+    interp="$(cat "$NIX_CC/nix-support/dynamic-linker")"
+    rpath="${
+      lib.makeLibraryPath [
+        stdenv.cc.cc.lib
+        zlib
+      ]
+    }"
+    patchelf --set-interpreter "$interp" --set-rpath "$rpath" "$out/libexec/blood/blood"
+    patchelf --set-interpreter "$interp" --set-rpath "$rpath" "$out/libexec/blood/blood-dev"
+
+    rm -rf "$out/libexec/blood/std-store"
+    ws="$TMPDIR/blood-std-ws"
+    mkdir -p "$ws"
+    cp -R "${bloodSrc}/std" "$ws/std"
+    chmod -R u+w "$ws"
+    printf 'Workspace { members: ["std"] }\n' > "$ws/workspace.blood"
+    export HOME="$TMPDIR" BLOOD_CC="$(command -v clang)" BLOOD_OFFLINE=1
+    (cd "$ws" && "$out/libexec/blood/blood" build --std-store "$out/libexec/blood/std-store")
+    chmod -R u+rwX,go+rX,go-w "$out/libexec/blood/std-store"
+
     ln -s "$out/libexec/blood/blood" "$out/bin/blood"
   ''
   + ''

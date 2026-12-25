@@ -84,7 +84,7 @@
 
           nativeBuildInputs = if isDarwin then [ pkgs.darwin.sigtool ] else [ pkgs.clang ];
 
-          dontFixup = isDarwin;
+          dontFixup = true;
 
           buildPhase = ''
             runHook preBuild

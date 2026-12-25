@@ -47,7 +47,7 @@ fn walk_size_portable(
 }
 
 pub fn directory_size_info(path: str) -> DirectorySize needs { std.sys.Fs, MacBridgeSys } {
-    if std.os.macos() {
+    if std.os.target() is .MacOs {
         let pb = std.bytes.of_str(path)
         let buf = std.buf.filled<u8>(512, 0u8)
         let slice = std.buf.slice_mut<u8>(mut buf, 0, 512)
