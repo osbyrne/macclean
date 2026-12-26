@@ -62,7 +62,7 @@ jobs:
           rm -rf "$STAGING_DIR"
 
       - name: Sign release assets with Ed25519
-        uses: osbyrne/mac-app-updater@81cf579a789909c554031e97c737f54d78079b9b
+        uses: osbyrne/mac-app-updater@0c6c3ff676800a56ad4e07527d7d930244d2eedc
         env:
           MAC_APP_UPDATE_KEY: ${{ secrets.MAC_APP_UPDATE_KEY }}
         with:
@@ -143,7 +143,7 @@ jobs:
           $version = $env:TAG -replace '^v', ''
           $msiVersion = $version -replace '-.*$', ''
           if ($msiVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
-            $msiVersion = '0.11.1'
+            $msiVersion = '0.11.2'
           }
           $msiName = "MacClean-$version-x86_64.msi"
           $publishDir = (Resolve-Path "windows-dist").Path

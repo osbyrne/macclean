@@ -88,7 +88,7 @@ impl UiState {
         Self {
             config: AppConfig::default(),
             suggested_folders: Vec::new(),
-            app_version: "0.11.1".into(),
+            app_version: "0.11.2".into(),
             install_channel: "external".into(),
             install_channel_display_name: "Standalone".into(),
             scheduler_backend: "systemd".into(),
