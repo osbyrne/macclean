@@ -69,11 +69,73 @@ fn wants_system_id(only_ids: Vec<str>, id: str) -> bool {
     only_ids.is_empty() || vec_contains_str(only_ids, id)
 }
 
+fn nix_store_executable() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    // Nix dispatches on argv[0]. Check the symlink target but invoke the original name.
+    let path = std.sys.Env.var("PATH") ?? ""
+    for dir in std.path.split_paths("/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin:$path:$UNIX_DEFAULT_PATH") {
+        if !dir.starts_with("/") { continue }
+        let candidate = std.path.join(dir, "nix-store")
+        let resolved = try { std.sys.Fs.resolve(candidate)? } catch { _ => continue }
+        if is_regular_file(resolved) { return .Some(candidate) }
+    }
+    .None
+}
+
+fn nix_dead_bytes(listing: str) -> Option<u64> needs { std.sys.Fs, MacBridgeSys } {
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for line in listing.lines() {
+        let path = line.trim()
+        if path.is_empty() { continue }
+        let name = path_file_name(path)
+        if path_parent(path) != "/nix/store" || name.len() < 34u64 || name[32u64..33u64] != "-" {
+            return .None
+        }
+        if seen.insert(path.clone()) {
+            paths.push(path.clone())
+        }
+    }
+    if paths.is_empty() { return .Some(0u64) }
+    if std.os.target() is .MacOs {
+        let bytes = std.bytes.of_str(std.text.join(paths, "\n"))
+        return .Some(MacBridgeSys.nix_size(bytes.view_of()))
+    }
+    let total: u64 = 0
+    for path in paths { total += directory_size_info(path).size_bytes }
+    .Some(total)
+}
+
+pub fn estimate_nix_garbage() -> Option<u64> needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    let .Some(exe) = nix_store_executable() else { return .None }
+    let result = try { run_host_cmd(exe, ["--gc", "--print-dead"])? } catch { _ => return .None }
+    if result.exit_code != 0u8 { return .None }
+    nix_dead_bytes(result.stdout)
+}
+
+fn push_developer_caches(
+    mut out: Vec<SystemCleanupItem>, only_ids: Vec<str>, compute_sizes: bool,
+    home: str, clang_base: str,
+) needs { std.sys.Env, std.sys.Fs, MacBridgeSys } {
+    if !std.os.windows() {
+        let npx = std.path.join(home, ".npm/_npx")
+        push_dir_cache_if_present(mut out, only_ids, compute_sizes, "npxCache", "npm npx cache",
+            "Downloaded command packages", "Remove ${abbreviate_home(npx)}", [npx])
+    }
+    let objs = std.path.join(home, ".cache/blood/objs")
+    push_dir_cache_if_present(mut out, only_ids, compute_sizes, "bloodObjects", "Blood compiler objects",
+        "Rebuilt on the next compilation", "Remove ${abbreviate_home(objs)}", [objs])
+    if !clang_base.is_empty() {
+        let modules = std.path.join(clang_base, "clang/ModuleCache")
+        push_dir_cache_if_present(mut out, only_ids, compute_sizes, "clangModules", "Clang module cache",
+            "Rebuilt by Clang and Swift", "Remove $modules", [modules])
+    }
+}
+
 pub fn detect_system_items_filtered(
     nix_gc_days: u64,
     only_ids: Vec<str>,
     compute_sizes: bool,
-) -> Vec<SystemCleanupItem> needs { std.sys.Env, std.sys.Fs, MacBridgeSys } {
+) -> Vec<SystemCleanupItem> needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
     let home = home_dir()
     let caches = cache_base_dir()
     let cargo_home = env_or("CARGO_HOME", std.path.join(home, ".cargo"))
@@ -131,6 +193,13 @@ pub fn detect_system_items_filtered(
         if std.os.windows() { "Remove %LOCALAPPDATA%\\npm-cache" } else { "rm -rf ~/.npm/_cacache" },
         [npm_dir],
     )
+
+    let clang_base = ""
+    if std.os.macos() && wants_system_id(only_ids, "clangModules") {
+        let res = try { run_capturing("/usr/bin/getconf", ["DARWIN_USER_CACHE_DIR"], "")? } catch { _ => RunResult { exit_code: 1u8, stdout: "", stderr: "" } }
+        if res.exit_code == 0u8 && res.stdout.starts_with("/") { clang_base = res.stdout.trim() }
+    }
+    push_developer_caches(mut out, only_ids, compute_sizes, home, clang_base)
 
     let pnpm_dir = if std.os.macos() {
         std.path.join(home, "Library/pnpm/store")
@@ -315,13 +384,25 @@ pub fn detect_system_items_filtered(
             })
         }
 
+        if wants_system_id(only_ids, "nixStoreGc") && nix_store_executable() is .Some(_) {
+            out.push(SystemCleanupItem {
+                id: "nixStoreGc"
+                id_str: "nixStoreGc"
+                title: "Nix store garbage"
+                subtitle: "Unreferenced store paths only. Keeps all profile generations."
+                command_description: "nix-store --gc"
+                is_available: true
+                is_cli_task: true
+            })
+        }
+
         if wants_system_id(only_ids, "nixGc")
             && find_executable("nix-collect-garbage", ["/nix/var/nix/profiles/default/bin/nix-collect-garbage", "/run/current-system/sw/bin/nix-collect-garbage"]) is .Some(_)
         {
             out.push(SystemCleanupItem {
                 id: "nixGc"
                 id_str: "nixGC"
-                title: "Nix Garbage Collection"
+                title: "Old Nix generations"
                 subtitle: "Delete generations older than $nix_gc_days days"
                 command_description: "nix-collect-garbage --delete-older-than ${nix_gc_days}d"
                 is_available: true
@@ -363,8 +444,14 @@ pub fn detect_system_items_filtered(
     out
 }
 
-pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { std.sys.Env, std.sys.Fs, MacBridgeSys } {
-    detect_system_items_filtered(nix_gc_days, [], true)
+pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    let items = detect_system_items_filtered(nix_gc_days, [], true)
+    for i in 0..items.len() {
+        if items[i].id == "nixStoreGc" {
+            items[i].estimated_size_bytes = estimate_nix_garbage()
+        }
+    }
+    items
 }
 
 const DELETE_MAX_EXPAND_DEPTH: u64 = 4u64
@@ -906,6 +993,30 @@ pub fn run_system_cleanup(item: SystemCleanupItem, nix_gc_days: u64) -> CleanupO
             target: item.title.clone()
             succeeded: res.exit_code == 0u8
             detail: if res.exit_code == 0u8 { "Homebrew cleanup complete" } else { res.stderr.trim() }
+        }
+    }
+
+    if item.id == "nixStoreGc" {
+        let .Some(exe) = nix_store_executable() else {
+            return CleanupOutcome { target: item.title.clone(), succeeded: false, detail: "Nix is unavailable" }
+        }
+        let before = disk_space_for_path("/nix/store")
+        let res = try { run_host_cmd(exe, ["--gc"])? } catch {
+            e => return CleanupOutcome { target: item.title.clone(), succeeded: false, detail: e.message }
+        }
+        let freed: Option<u64> = .None
+        if before is .Some(prev) {
+            if disk_space_for_path("/nix/store") is .Some(next) {
+                if next.available_bytes >= prev.available_bytes {
+                    freed = .Some(next.available_bytes - prev.available_bytes)
+                }
+            }
+        }
+        return CleanupOutcome {
+            target: item.title.clone()
+            succeeded: res.exit_code == 0u8
+            freed_bytes: freed
+            detail: if res.exit_code == 0u8 { "Nix store garbage collection complete" } else { res.stderr.trim() }
         }
     }
 

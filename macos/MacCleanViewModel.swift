@@ -62,9 +62,7 @@ final class MacCleanViewModel: ObservableObject {
             let (state, _) = try await core.callDecoded(WorkerStatePayload.self, op: "get_state")
             applyState(state)
             await validateCustomCron(config.notifications.customCron)
-            if !config.watchedFolders.isEmpty {
-                scanNow()
-            }
+            scanNow()
             if state.shouldAutoCheckUpdates {
                 checkForUpdates(manual: false)
             }
@@ -232,7 +230,7 @@ final class MacCleanViewModel: ObservableObject {
             .filter(\.isStale)
             .reduce(0) { $0 + $1.sizeBytes }
         let sysBytes = systemItems
-            .filter { $0.isAvailable && !$0.isCliTask }
+            .filter { $0.isAvailable }
             .compactMap(\.estimatedSizeBytes)
             .reduce(0, +)
         return repoBytes + sysBytes
@@ -369,6 +367,14 @@ final class MacCleanViewModel: ObservableObject {
 
     // MARK: - Scan & Clean
 
+    private func measureNixStore() async -> UInt64? {
+        struct Estimate: Decodable { let estimatedSizeBytes: UInt64? }
+        let client = CoreClient()
+        defer { client.shutdown() }
+        let result = try? await client.callDecoded(Estimate.self, op: "nix_store_size")
+        return result?.0.estimatedSizeBytes
+    }
+
     func scanNow() {
         guard !isScanning else { return }
         isScanning = true
@@ -378,9 +384,11 @@ final class MacCleanViewModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
+                async let nixBytes = self.measureNixStore()
                 let (payload, message) = try await self.core.callDecoded(
                     WorkerScanPayload.self,
                     op: "scan",
+                    params: ["deferNixSize": true],
                     onProgress: { [weak self] data in
                         if let msg = data["message"] as? String {
                             Task { @MainActor in
@@ -391,15 +399,19 @@ final class MacCleanViewModel: ObservableObject {
                         }
                     }
                 )
-                self.isScanning = false
                 self.diskSpace = payload.diskSpace
                 if payload.cancelled {
                     self.statusMessage = "Scan cancelled"
                 } else {
                     self.repos = payload.repos
                     self.systemItems = payload.systemItems
+                    if let index = self.systemItems.firstIndex(where: { $0.id == "nixStoreGc" }) {
+                        self.statusMessage = "Measuring Nix store garbage..."
+                        self.systemItems[index].estimatedSizeBytes = await nixBytes
+                    }
                     self.statusMessage = message
                 }
+                self.isScanning = false
             } catch {
                 self.isScanning = false
                 self.statusMessage = "Scan failed: \(error.localizedDescription)"

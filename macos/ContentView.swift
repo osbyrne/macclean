@@ -82,7 +82,6 @@ struct ContentView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
-                    .disabled(viewModel.config.watchedFolders.isEmpty)
                     .help("Rescan watched folders (⌘R)")
                 }
 
@@ -192,7 +191,7 @@ struct ContentView: View {
         let thresh = viewModel.config.notifications.lowDiskThresholdGb
         let reclaimable = viewModel.totalReclaimableStaleBytes
         let msg = reclaimable > 0
-            ? "Low disk space: \(free) free (below \(thresh) GB threshold). \(formatBytes(reclaimable)) stale ready to clean."
+            ? "Low disk space: \(free) free (below \(thresh) GB threshold). \(formatBytes(reclaimable)) potentially recoverable."
             : "Low disk space: \(free) free (below \(thresh) GB threshold)."
 
         return HStack(spacing: 10) {
@@ -673,7 +672,7 @@ struct ContentView: View {
                     .font(.callout.weight(.medium).monospacedDigit())
                     .frame(minWidth: 74, alignment: .trailing)
             } else {
-                Text("CLI task")
+                Text(item.id == "nixStoreGc" ? (viewModel.isScanning ? "Measuring…" : "Size unavailable") : "CLI task")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

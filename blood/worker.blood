@@ -141,11 +141,22 @@ pub fn handle_worker_request(line: str, config_path: str) needs { std.sys.Clock,
         return
     }
 
+    if op == "nix_store_size" {
+        let bytes = estimate_nix_garbage()
+        emit_worker_ok(op, req_id, "Measured Nix store garbage.", "{${jopt_u64_field("estimatedSizeBytes", bytes)}}")
+        return
+    }
+
     if op == "scan" {
         let cfg = load_config_at(config_path)
         let now_secs = now_unix_secs()
         let repos = scan_repos_with_worktrees(cfg.watched_folders, cfg.thresholds, cfg.pinned_repo_paths, now_secs, req_id, .Some(home_dir()))
-        let sys_items = detect_system_items(cfg.thresholds.nix_gc_days)
+        emit_worker_progress("scan", req_id, "{\"message\":\"Measuring package caches...\"}")
+        let sys_items = if jbool(req, "deferNixSize", false) {
+            detect_system_items_filtered(cfg.thresholds.nix_gc_days, [], true)
+        } else {
+            detect_system_items(cfg.thresholds.nix_gc_days)
+        }
         let probe = if cfg.watched_folders.is_empty() { home_dir() } else { cfg.watched_folders[0].clone() }
         let ds = disk_space_for_path(probe)
 

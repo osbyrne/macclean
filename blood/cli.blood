@@ -138,7 +138,7 @@ fn cli_scan(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
     0u8
 }
 
-fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
+fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     let include_all = false
     let include_system = false
     let dry_run = false
@@ -172,7 +172,7 @@ fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
     let scan_roots = if roots.is_empty() { cfg.watched_folders.clone() } else { roots }
     let now_secs = now_unix_secs()
     let repos = scan_repos(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "")
-    let sys_items = if include_system { detect_system_items(cfg.thresholds.nix_gc_days) } else { [] }
+    let sys_items = if include_system { detect_system_items_filtered(cfg.thresholds.nix_gc_days, [], true) } else { [] }
 
     let targets: Vec<ArtifactItem> = []
     for r in repos {

@@ -196,7 +196,7 @@ struct WorkerSystemItem: Codable, Identifiable, Equatable {
     let title: String
     var subtitle: String
     var commandDescription: String
-    let estimatedSizeBytes: UInt64?
+    var estimatedSizeBytes: UInt64?
     let sharedCloneBytes: UInt64
     let isAvailable: Bool
     var isSelected: Bool

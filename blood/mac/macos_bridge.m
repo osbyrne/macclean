@@ -9,12 +9,15 @@
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
 #include <dirent.h>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/attr.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <sys/statvfs.h>
 
 static NSString *mc_str_from_slice(const uint8_t *ptr, uint64_t len) {
@@ -58,6 +61,7 @@ int32_t mc_mac_disk_space(
 typedef struct {
     uint64_t dev;
     uint64_t ino;
+    uint32_t remaining;
     uint8_t used;
 } McInodeSlot;
 
@@ -91,24 +95,48 @@ static void mc_inode_set_grow(McInodeSet *s) {
     s->cap = new_cap;
 }
 
-static bool mc_inode_set_insert(McInodeSet *s, uint64_t dev, uint64_t ino) {
+/* Only the last link frees space. Count it if every link is inside the selection. */
+static bool mc_last_link(McInodeSet *s, const struct stat *st) {
+    if (st->st_nlink <= 1) return true;
+    uint64_t dev = st->st_dev, ino = st->st_ino;
     if (s->len * 10 >= s->cap * 7) {
         mc_inode_set_grow(s);
-        if (s->cap == 0) return true;
+        if (s->len * 10 >= s->cap * 7) return false;
     }
     size_t mask = s->cap - 1;
     size_t idx = (size_t)(mc_hash_inode(dev, ino) & mask);
     while (s->slots[idx].used) {
         if (s->slots[idx].dev == dev && s->slots[idx].ino == ino) {
-            return false;
+            return --s->slots[idx].remaining == 0;
         }
         idx = (idx + 1) & mask;
     }
     s->slots[idx].dev = dev;
     s->slots[idx].ino = ino;
     s->slots[idx].used = 1;
+    s->slots[idx].remaining = st->st_nlink - 1;
     s->len++;
-    return true;
+    return false;
+}
+
+/* st_blocks includes extents shared by APFS clones. */
+static uint64_t mc_private_bytes(int parent, const char *name, uint64_t allocated) {
+    struct attrlist attrs = {
+        .bitmapcount = ATTR_BIT_MAP_COUNT,
+        .commonattr = ATTR_CMN_RETURNED_ATTRS,
+        .forkattr = ATTR_CMNEXT_PRIVATESIZE
+    };
+    struct {
+        uint32_t length;
+        attribute_set_t returned;
+        uint64_t bytes;
+    } result = {0};
+    if (getattrlistat(parent, name, &attrs, &result, sizeof(result),
+                      FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW) == 0 &&
+        (result.returned.forkattr & ATTR_CMNEXT_PRIVATESIZE) && result.bytes <= allocated) {
+        return result.bytes;
+    }
+    return allocated;
 }
 
 static void mc_walk_size(
@@ -136,30 +164,18 @@ static void mc_walk_size(
         memcpy(child + base_len + 1, name, name_len + 1);
 
         struct stat st;
-        if (lstat(child, &st) == 0) {
+        if (fstatat(dirfd(d), name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
             int64_t mt = (int64_t)st.st_mtimespec.tv_sec;
             if (mt > *newest_mtime_secs) {
                 *newest_mtime_secs = mt;
             }
             if (S_ISDIR(st.st_mode)) {
                 mc_walk_size(child, seen, unique_bytes, shared_clone_bytes, newest_mtime_secs);
-            } else if (S_ISREG(st.st_mode)) {
-                bool first = true;
-                if (st.st_nlink > 1) {
-                    first = mc_inode_set_insert(seen, (uint64_t)st.st_dev, (uint64_t)st.st_ino);
-                }
-                if (first) {
-                    uint64_t alloc = (uint64_t)st.st_blocks * 512ULL;
-                    uint64_t logical = (uint64_t)st.st_size;
-                    uint64_t effective = alloc > 0 ? alloc : logical;
-                    /* On APFS, cloned files share extents (smaller allocated vs logical or SF_DATALESS). */
-                    if (logical > effective && alloc > 0 && (st.st_flags & SF_DATALESS) == 0) {
-                        *unique_bytes += effective;
-                        *shared_clone_bytes += (logical - effective);
-                    } else {
-                        *unique_bytes += effective;
-                    }
-                }
+            } else if (S_ISREG(st.st_mode) && mc_last_link(seen, &st)) {
+                uint64_t allocated = (uint64_t)st.st_blocks * 512ULL;
+                uint64_t bytes = mc_private_bytes(dirfd(d), name, allocated);
+                *unique_bytes += bytes;
+                *shared_clone_bytes += allocated - bytes;
             }
         }
         free(child);
@@ -185,9 +201,10 @@ int32_t mc_mac_dir_size(
 
         if (S_ISDIR(root_st.st_mode)) {
             mc_walk_size(cpath, &seen, &unique_bytes, &shared_clone_bytes, &newest_mtime);
-        } else if (S_ISREG(root_st.st_mode)) {
-            unique_bytes = (uint64_t)root_st.st_blocks * 512ULL;
-            if (unique_bytes == 0) unique_bytes = (uint64_t)root_st.st_size;
+        } else if (S_ISREG(root_st.st_mode) && root_st.st_nlink == 1) {
+            uint64_t allocated = (uint64_t)root_st.st_blocks * 512ULL;
+            unique_bytes = mc_private_bytes(AT_FDCWD, cpath, allocated);
+            shared_clone_bytes = allocated - unique_bytes;
         }
         free(seen.slots);
 
@@ -198,6 +215,36 @@ int32_t mc_mac_dir_size(
             (long long)newest_mtime];
         int64_t written = mc_write_string(json, out_ptr, out_cap);
         return written > 0 ? (int32_t)written : -1;
+    }
+}
+
+/* Store roots are independent. Bound concurrency and omit links into the live store. */
+uint64_t mc_mac_nix_size(const uint8_t *paths_ptr, uint64_t paths_len) {
+    @autoreleasepool {
+        NSArray<NSString *> *paths = [mc_str_from_slice(paths_ptr, paths_len) componentsSeparatedByString:@"\n"];
+        enum { workers = 4 };
+        __block struct { uint64_t total[workers]; } sums = {0};
+        dispatch_apply(workers, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t worker) {
+            for (size_t i = worker; i < paths.count; i += workers) {
+                @autoreleasepool {
+                    const char *path = paths[i].fileSystemRepresentation;
+                    struct stat st;
+                    if (lstat(path, &st) != 0) continue;
+                    if (S_ISDIR(st.st_mode)) {
+                        McInodeSet seen = {0};
+                        uint64_t shared = 0;
+                        int64_t newest = 0;
+                        mc_walk_size(path, &seen, &sums.total[worker], &shared, &newest);
+                        free(seen.slots);
+                    } else if (S_ISREG(st.st_mode) && st.st_nlink == 1) {
+                        sums.total[worker] += mc_private_bytes(AT_FDCWD, path, (uint64_t)st.st_blocks * 512ULL);
+                    }
+                }
+            }
+        });
+        uint64_t total = 0;
+        for (size_t i = 0; i < workers; ++i) total += sums.total[i];
+        return total;
     }
 }
 

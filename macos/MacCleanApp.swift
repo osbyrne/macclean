@@ -62,7 +62,7 @@ struct MacCleanApp: App {
                     viewModel.scanNow()
                 }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(viewModel.isScanning || viewModel.isCleaning || viewModel.config.watchedFolders.isEmpty)
+                .disabled(viewModel.isScanning || viewModel.isCleaning)
 
                 Button("Filter Repositories") {
                     viewModel.isSearchExpanded = true

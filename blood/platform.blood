@@ -10,6 +10,9 @@ pub extern service MacBridgeSys {
     fn dir_size(path: [u8], mut out: [u8]) -> i32 = "mc_mac_dir_size"
 
     @target(os = "macos")
+    fn nix_size(paths: [u8]) -> u64 = "mc_mac_nix_size"
+
+    @target(os = "macos")
     fn notify(title: [u8], body: [u8]) -> i32 = "mc_mac_notify"
 
     @target(os = "macos")

@@ -449,3 +449,43 @@ test "linked agent worktrees are deduplicated and require review" {
         assert scan_repos_with_worktrees([], ScanThresholds {}, [], now, "", .Some(home)).is_empty()
     }
 }
+
+test "developer system caches target only disposable subdirectories" {
+    provide { std.sys.Host, MacBridgeSys } {
+        let tmp = std.r#test.TempDir.with_prefix("macclean-caches-")?
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+        let home = tmp.path().clone()
+        let clang = std.path.join(home, "darwin")
+        for dir in [".npm/_npx", ".cache/blood/objs", ".cache/blood/pkgs", "darwin/clang/ModuleCache", "darwin/clang/other"] {
+            let path = std.path.join(home, dir)
+            std.sys.Fs.make_dir_all(path)?
+            write_test_file(std.path.join(path, "data"), "value")?
+        }
+        let items: Vec<SystemCleanupItem> = []
+        push_developer_caches(mut items, [], true, home, clang)
+        let expected = if std.os.windows() { 2u64 } else { 3u64 }
+        assert items.len() == expected
+        for item in items {
+            assert !item.is_selected && !item.is_cli_task
+            assert (item.estimated_size_bytes ?? 0u64) > 0u64
+            assert item.paths.len() == 1u64
+            let name = path_file_name(item.paths[0])
+            assert name == "objs" || name == "_npx" || name == "ModuleCache"
+        }
+        let filtered: Vec<SystemCleanupItem> = []
+        push_developer_caches(mut filtered, ["bloodObjects"], false, home, clang)
+        assert filtered.len() == 1u64
+        assert filtered[0].paths[0] == std.path.join(home, ".cache/blood/objs")
+        assert filtered[0].estimated_size_bytes == .None
+    }
+}
+
+test "Nix estimates reject malformed paths and distinguish empty from unavailable" {
+    provide { std.sys.Host, MacBridgeSys } {
+        assert nix_dead_bytes("") == .Some(0u64)
+        assert nix_dead_bytes("/nix/store") == .None
+        assert nix_dead_bytes("/tmp/00000000000000000000000000000000-example") == .None
+        assert nix_dead_bytes("/nix/store/00000000000000000000000000000000-example/nested") == .None
+        assert nix_dead_bytes("unexpected output") == .None
+    }
+}
