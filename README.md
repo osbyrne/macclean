@@ -17,12 +17,17 @@ A cross-platform desktop utility built on a shared headless **Blood** core with 
 - **Per-ecosystem age thresholds**: Automatically selects stale artifacts while leaving active projects untouched:
   - **JS / Bun**: `node_modules`, `.next`, `.turbo` (default: 7 days)
   - **Rust**: `target` (default: 30 days, measured from the newest activity inside `target/`)
+  - **Blood** builds in `.blood/store-main` beside `package.blood` become stale after 14 days. Package downloads and project files stay in place.
   - **Android**: `.gradle`, `build`, `app/build`, `.cxx` (default: 14 days)
   - **Swift**: `.build` (default: 14 days)
   - **Python**: `.venv`, `venv`, `__pycache__` (default: 14 days)
+- MacClean identifies **old Cargo builds** by checking Cargo’s cache tag, fingerprints and dependency folders when the parent manifest is gone. It lists `target/debug` and `target/release` separately and leaves other contents of `target` alone. These profiles are ineligible for automatic Cargo cleanup.
+- The app and default `scan` also inspect linked **T3 and Codex worktrees** under `~/.t3/worktrees` and `~/.codex/worktrees`. Newly discovered worktree artifacts start unchecked. MacClean respects exclusions on the worktree and its main repository. Use `scan --all` to see recent artifacts. Explicit `--root` scans, command-line cleanup and scheduled cleanup stay within the specified or watched folders.
 - **Opt-in automatic Cargo cleanup**: On a configurable interval (weekly by default), MacClean deletes only stale Cargo `target/` directories, never other ecosystems. Preview or run it manually with `MacClean autoclean --dry-run` / `MacClean autoclean --yes`.
 - **Cross-platform system & package manager cleanup**:
   - **All platforms**: Bun global cache, Cargo registry cache & extracted sources, npm / pnpm / Yarn caches, Gradle & Maven caches, uv / pip / Poetry caches, Go build & module caches, Playwright browsers, HuggingFace model cache, Ollama models, and Docker / OrbStack prune.
+  - **Developer caches** include Blood compiler objects in `~/.cache/blood/objs`, npm command packages in `~/.npm/_npx` on Unix, and the current macOS user's Clang module cache.
+  - MacClean estimates **Nix store garbage** by measuring the paths listed by `nix-store --gc --print-dead`. Selecting this item runs `nix-store --gc`, which preserves profile generations. Generation pruning is a separate action. On macOS, the estimate excludes shared APFS extents and files with hard links outside each measured directory. Space reclaimed can differ if you remove several copies or other processes write to disk.
   - **macOS**: Xcode `DerivedData`, Simulators & caches, Archives, CocoaPods cache, Homebrew (`brew cleanup --prune=all`), Nix garbage collection, and `nix store optimise`.
   - **Linux**: Homebrew (Linuxbrew), Nix garbage collection, `nix store optimise`, and Flatpak unused runtimes.
   - **Windows**: Scoop download cache.
@@ -76,7 +81,10 @@ nix develop
 (cd blood && blood check && blood test)
 
 # Build the macOS Apple Silicon .app bundle (Blood core + SwiftUI + libmac_app_updater.dylib)
-./scripts/build-app.sh --install
+./scripts/build-app.sh
+open --env MACCLEAN_INSTALL_CHANNEL=dev ./MacClean.app
+
+# Use ./scripts/build-app.sh --install only for a standalone copy in /Applications.
 
 # Lint, test, and run the Linux Rust GTK4 + libadwaita UI
 (cd linux && cargo fmt --all -- --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked)
