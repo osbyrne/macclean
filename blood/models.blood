@@ -1,6 +1,6 @@
 namespace macclean
 
-pub const APP_VERSION: str = "0.10.1"
+pub const APP_VERSION: str = "0.11.0"
 pub const GITHUB_REPO: str = "osbyrne/macclean"
 pub const RELEASES_LATEST_URL: str = "https://github.com/osbyrne/macclean/releases/latest"
 pub const LATEST_RELEASE_API_URL: str = "https://api.github.com/repos/osbyrne/macclean/releases/latest"
