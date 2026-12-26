@@ -148,7 +148,7 @@ jobs:
           $version = $env:TAG -replace '^v', ''
           $msiVersion = $version -replace '-.*$', ''
           if ($msiVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
-            $msiVersion = '0.10.0'
+            $msiVersion = '0.10.1'
           }
           $msiName = "MacClean-$version-x86_64.msi"
           $publishDir = (Resolve-Path "windows-dist").Path

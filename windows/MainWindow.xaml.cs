@@ -17,7 +17,7 @@ public sealed partial class MainWindow : Window
 
     internal AppConfig Config = new();
     internal List<string> SuggestedFolders = [];
-    internal string AppVersion = "0.10.0";
+    internal string AppVersion = "0.10.1";
     internal string InstallChannel = "windowsMsi";
     internal string InstallChannelDisplayName = "Windows Installer";
     internal bool SupportsInAppInstall = true;
