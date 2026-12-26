@@ -1,6 +1,6 @@
 Package {
     name: "macclean"
-    version: "0.9.0"
+    version: "0.10.0"
     caps: [.Process, .Stdio, .Env, .Fs, .Clock, .Scheduler]
     entry: "macclean.main"
     ffi: Ffi {

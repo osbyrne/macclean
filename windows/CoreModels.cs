@@ -242,7 +242,7 @@ public sealed class WorkerStatePayload
     public List<string> SuggestedFolders { get; set; } = [];
 
     [JsonPropertyName("appVersion")]
-    public string AppVersion { get; set; } = "0.9.0";
+    public string AppVersion { get; set; } = "0.10.0";
 
     [JsonPropertyName("installChannel")]
     public string InstallChannel { get; set; } = "windowsMsi";
