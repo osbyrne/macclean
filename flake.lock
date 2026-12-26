@@ -84,11 +84,11 @@
     "updater": {
       "flake": false,
       "locked": {
-        "lastModified": 1798323573,
-        "narHash": "sha256-IWZX93PMiGRh4lPSPrMXykHHMcVeB13KTRdwyhhddDI=",
+        "lastModified": 1798324665,
+        "narHash": "sha256-alFF0rKFmw36j/7n1LvgCY5jIVLyUYY98a6z8gtOlko=",
         "owner": "osbyrne",
         "repo": "mac-app-updater",
-        "rev": "e445cf7466b1e62973312407f6eeef953004e92f",
+        "rev": "81cf579a789909c554031e97c737f54d78079b9b",
         "type": "github"
       },
       "original": {

@@ -6,7 +6,7 @@ import SwiftUI
 final class MacCleanViewModel: ObservableObject {
     @Published var config = AppConfig()
     @Published var suggestedFolders: [String] = []
-    @Published var appVersion: String = "0.11.0"
+    @Published var appVersion: String = "0.11.1"
     @Published var installChannel: InstallChannel = .macOsApp
     @Published var installChannelDisplayName: String = "macOS App"
     @Published var supportsInAppInstall: Bool = true

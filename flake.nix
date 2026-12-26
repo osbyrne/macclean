@@ -26,7 +26,7 @@
       updater,
     }:
     let
-      version = "0.11.0";
+      version = "0.11.1";
       supportedSystems = [
         "aarch64-darwin"
         "x86_64-linux"

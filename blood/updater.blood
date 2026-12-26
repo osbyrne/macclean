@@ -289,7 +289,9 @@ pub fn parse_sha256_file(contents: str) -> Option<str> {
 pub fn install_update(release: ReleaseInfo, channel: InstallChannel) -> (str, Option<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } fails { OpError } {
     if channel == .MacOsApp && std.os.macos() {
         let app_path = mac_bundle_path()
-        let req = "{${jstr_field("repo", GITHUB_REPO)},${jstr_field("pattern", "MacClean-{version}.dmg")},${jstr_field("app", app_path)},${jstr_field("action", "install")},${jstr_field("version", release.version)}}"
+        let home = std.sys.Env.var("HOME") ?? ""
+        let flake_dir = if home.is_empty() { "" } else { std.path.join(home, ".config/nix-app-store") }
+        let req = "{${jstr_field("repo", GITHUB_REPO)},${jstr_field("pattern", "MacClean-{version}.dmg")},${jstr_field("app", app_path)},${jstr_field("flake", flake_dir)},${jstr_field("action", "install")},${jstr_field("version", release.version)}}"
         let reply = mac_updater_call(req)
         let parsed = std.json.Value.parse(reply) ?? std.json.Value.Null
         let err = jstr(parsed, "error")
