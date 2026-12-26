@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::core_client::CoreClient;
 use crate::dialogs;
 use crate::models::{
-    CheckUpdatesPayload, DiskSpace, NixUpdatePayload, WorkerCleanPayload, WorkerRepo,
-    WorkerScanPayload, WorkerStatePayload, WorkerSystemItem, abbreviate_home, format_bytes,
+    CheckUpdatesPayload, DiskSpace, NixUpdatePayload, WorkerRepo, WorkerScanPayload,
+    WorkerStatePayload, WorkerSystemItem, abbreviate_home, format_bytes,
 };
 use crate::settings;
 use crate::state::{TriState, UiState, UpdateStatus};
@@ -28,7 +28,7 @@ pub enum BgEvent {
     },
     CleanProgress(String),
     CleanDone {
-        result: Result<(WorkerCleanPayload, String), String>,
+        result: Result<String, String>,
     },
     UpdateCheckDone {
         manual: bool,
@@ -51,16 +51,13 @@ pub struct AppController {
     pub window_title: adw::WindowTitle,
     pub update_btn: gtk4::Button,
     pub rescan_btn: gtk4::Button,
-    pub cancel_btn: gtk4::Button,
     pub spinner: gtk4::Spinner,
     pub search_bar: gtk4::SearchBar,
     pub low_disk_banner: adw::Banner,
     pub content_box: gtk4::Box,
     pub summary_label: gtk4::Label,
-    pub mode_btn: gtk4::Button,
     pub disk_label: gtk4::Label,
     pub schedule_label: gtk4::Label,
-    pub open_trash_btn: gtk4::Button,
     pub clean_btn: gtk4::Button,
     pub tx: Sender<BgEvent>,
 }
@@ -145,11 +142,6 @@ fn build_ui(app: &adw::Application) {
     let spinner = gtk4::Spinner::new();
     spinner.set_visible(false);
 
-    let cancel_btn = gtk4::Button::builder()
-        .label("Cancel")
-        .visible(false)
-        .build();
-
     let rescan_btn = gtk4::Button::builder()
         .icon_name("view-refresh-symbolic")
         .tooltip_text("Rescan watched folders (Ctrl+R)")
@@ -162,7 +154,6 @@ fn build_ui(app: &adw::Application) {
 
     header_bar.pack_end(&settings_btn);
     header_bar.pack_end(&rescan_btn);
-    header_bar.pack_end(&cancel_btn);
     header_bar.pack_end(&spinner);
     header_bar.pack_end(&search_toggle);
     header_bar.pack_end(&update_btn);
@@ -214,11 +205,6 @@ fn build_ui(app: &adw::Application) {
         .label("0 B selected")
         .css_classes(["heading", "numeric"])
         .build();
-    let mode_btn = gtk4::Button::builder()
-        .label("Move to Trash")
-        .tooltip_text("Click to toggle between Move to Trash and Delete Permanently")
-        .css_classes(["flat", "badge-muted"])
-        .build();
     let disk_label = gtk4::Label::builder()
         .css_classes(["dim-label", "caption", "numeric"])
         .build();
@@ -228,24 +214,17 @@ fn build_ui(app: &adw::Application) {
 
     let footer_left = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     footer_left.append(&summary_label);
-    footer_left.append(&mode_btn);
     footer_left.append(&disk_label);
     footer_left.append(&schedule_label);
-
-    let open_trash_btn = gtk4::Button::builder()
-        .label("Open Trash")
-        .visible(false)
-        .build();
 
     let clean_btn = gtk4::Button::builder()
         .label("Clean Selected")
         .sensitive(false)
-        .css_classes(["suggested-action"])
+        .css_classes(["destructive-action"])
         .build();
 
     footer.pack_start(&footer_left);
     footer.pack_end(&clean_btn);
-    footer.pack_end(&open_trash_btn);
 
     let toolbar_view = adw::ToolbarView::new();
     toolbar_view.add_top_bar(&header_bar);
@@ -270,16 +249,13 @@ fn build_ui(app: &adw::Application) {
         window_title,
         update_btn,
         rescan_btn,
-        cancel_btn,
         spinner,
         search_bar,
         low_disk_banner,
         content_box,
         summary_label,
-        mode_btn,
         disk_label,
         schedule_label,
-        open_trash_btn,
         clean_btn,
         tx,
     };
@@ -297,10 +273,6 @@ fn build_ui(app: &adw::Application) {
     }
     {
         let c = ctrl.clone();
-        ctrl.cancel_btn.connect_clicked(move |_| c.cancel_active());
-    }
-    {
-        let c = ctrl.clone();
         settings_btn.connect_clicked(move |_| settings::present_settings(&c));
     }
     {
@@ -312,23 +284,6 @@ fn build_ui(app: &adw::Application) {
         let c = ctrl.clone();
         ctrl.update_btn
             .connect_clicked(move |_| dialogs::present_update_dialog(&c));
-    }
-    {
-        let c = ctrl.clone();
-        ctrl.mode_btn.connect_clicked(move |_| {
-            c.state.borrow_mut().toggle_clean_mode();
-            c.persist_config(false);
-            c.refresh();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        ctrl.open_trash_btn.connect_clicked(move |_| {
-            let core = Arc::clone(&c.core);
-            std::thread::spawn(move || {
-                let _ = core.call("open_trash", json!({}));
-            });
-        });
     }
     {
         let c = ctrl.clone();
@@ -486,8 +441,7 @@ impl AppController {
                     let mut s = self.state.borrow_mut();
                     s.is_cleaning = false;
                     match result {
-                        Ok((payload, msg)) => {
-                            s.last_cleanup_trashed = payload.any_trashed;
+                        Ok(msg) => {
                             s.status_message = msg;
                             true
                         }
@@ -589,23 +543,13 @@ impl AppController {
         });
     }
 
-    pub fn cancel_active(&self) {
-        self.state.borrow_mut().status_message = "Cancelling...".into();
-        self.refresh();
-        let core = Arc::clone(&self.core);
-        std::thread::spawn(move || {
-            let _ = core.call("cancel", json!({ "target": "active" }));
-        });
-    }
-
     pub fn clean_selected(&self) {
-        let (artifacts, sys_ids, clean_mode) = {
+        let (artifacts, sys_ids, sys_sizes) = {
             let mut s = self.state.borrow_mut();
             if s.is_cleaning || !s.has_selection() {
                 return;
             }
             s.is_cleaning = true;
-            s.last_cleanup_trashed = false;
             s.status_message = "Cleaning selected items...".into();
 
             let artifacts: Vec<Value> = s
@@ -620,13 +564,19 @@ impl AppController {
                     })
                 })
                 .collect();
-            let sys_ids: Vec<String> = s
+            let mut sys_ids = Vec::new();
+            let mut sys_sizes = serde_json::Map::new();
+            for item in s
                 .system_items
                 .iter()
                 .filter(|i| i.is_available && i.is_selected)
-                .map(|i| i.id.clone())
-                .collect();
-            (artifacts, sys_ids, s.config.clean_mode.clone())
+            {
+                sys_ids.push(item.id.clone());
+                if let Some(sz) = item.estimated_size_bytes {
+                    sys_sizes.insert(item.id.clone(), json!(sz));
+                }
+            }
+            (artifacts, sys_ids, Value::Object(sys_sizes))
         };
         self.refresh();
 
@@ -634,19 +584,21 @@ impl AppController {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let tx_prog = tx.clone();
-            let result = core.call_decoded_progress::<WorkerCleanPayload, _>(
-                "clean",
-                json!({
-                    "artifacts": artifacts,
-                    "systemIds": sys_ids,
-                    "cleanMode": clean_mode,
-                }),
-                move |data| {
-                    if let Some(msg) = data.get("message").and_then(Value::as_str) {
-                        let _ = tx_prog.send(BgEvent::CleanProgress(msg.to_string()));
-                    }
-                },
-            );
+            let result = core
+                .call_with_progress(
+                    "clean",
+                    json!({
+                        "artifacts": artifacts,
+                        "systemIds": sys_ids,
+                        "systemSizes": sys_sizes,
+                    }),
+                    move |data| {
+                        if let Some(msg) = data.get("message").and_then(Value::as_str) {
+                            let _ = tx_prog.send(BgEvent::CleanProgress(msg.to_string()));
+                        }
+                    },
+                )
+                .map(|(_, msg)| msg);
             let _ = tx.send(BgEvent::CleanDone { result });
         });
     }
@@ -701,7 +653,6 @@ impl AppController {
         let busy = s.is_scanning || s.is_cleaning;
         self.spinner.set_visible(busy);
         self.spinner.set_spinning(busy);
-        self.cancel_btn.set_visible(busy);
         self.rescan_btn.set_visible(!busy);
         self.rescan_btn
             .set_sensitive(!s.config.watched_folders.is_empty());
@@ -751,21 +702,8 @@ impl AppController {
         };
         self.summary_label.set_label(&summary_text);
 
-        self.mode_btn.set_label(s.config.clean_mode_display_name());
-        if s.config.is_permanent() {
-            self.mode_btn.remove_css_class("badge-muted");
-            self.mode_btn.add_css_class("badge-amber");
-            self.clean_btn.remove_css_class("suggested-action");
-            self.clean_btn.add_css_class("destructive-action");
-        } else {
-            self.mode_btn.remove_css_class("badge-amber");
-            self.mode_btn.add_css_class("badge-muted");
-            self.clean_btn.remove_css_class("destructive-action");
-            self.clean_btn.add_css_class("suggested-action");
-        }
-
         if let Some(ds) = s.disk_space {
-            let disk_text = if s.config.is_permanent() && selected_bytes > 0 {
+            let disk_text = if selected_bytes > 0 {
                 format!(
                     "{} -> {} free",
                     format_bytes(ds.available_bytes),
@@ -787,8 +725,6 @@ impl AppController {
             self.schedule_label.set_visible(false);
         }
 
-        self.open_trash_btn
-            .set_visible(s.last_cleanup_trashed && !s.is_cleaning);
         self.clean_btn.set_label(if s.is_cleaning {
             "Cleaning..."
         } else {

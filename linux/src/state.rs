@@ -70,7 +70,6 @@ pub struct UiState {
 
     pub is_scanning: bool,
     pub is_cleaning: bool,
-    pub last_cleanup_trashed: bool,
     pub status_message: String,
 
     pub search_query: String,
@@ -89,7 +88,7 @@ impl UiState {
         Self {
             config: AppConfig::default(),
             suggested_folders: Vec::new(),
-            app_version: "0.8.1".into(),
+            app_version: "0.9.0".into(),
             install_channel: "external".into(),
             install_channel_display_name: "Standalone".into(),
             scheduler_backend: "systemd".into(),
@@ -99,7 +98,6 @@ impl UiState {
             disk_space: None,
             is_scanning: false,
             is_cleaning: false,
-            last_cleanup_trashed: false,
             status_message: "Ready to scan".into(),
             search_query: String::new(),
             repo_sort: RepoSort::default(),
@@ -486,13 +484,5 @@ impl UiState {
         }
         self.config.watched_folders.push(path_str);
         true
-    }
-
-    pub fn toggle_clean_mode(&mut self) {
-        self.config.clean_mode = if self.config.is_permanent() {
-            "moveToTrash".into()
-        } else {
-            "deletePermanently".into()
-        };
     }
 }

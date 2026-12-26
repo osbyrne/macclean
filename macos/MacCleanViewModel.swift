@@ -6,7 +6,7 @@ import SwiftUI
 final class MacCleanViewModel: ObservableObject {
     @Published var config = AppConfig()
     @Published var suggestedFolders: [String] = []
-    @Published var appVersion: String = "0.8.1"
+    @Published var appVersion: String = "0.9.0"
     @Published var installChannel: InstallChannel = .macOsApp
     @Published var installChannelDisplayName: String = "macOS App"
     @Published var supportsInAppInstall: Bool = true
@@ -20,7 +20,6 @@ final class MacCleanViewModel: ObservableObject {
     @Published var isScanning: Bool = false
     @Published var isCleaning: Bool = false
     @Published var hasInitialScan: Bool = false
-    @Published var lastCleanupTrashed: Bool = false
     @Published var statusMessage: String = "Ready to scan"
 
     @Published var isSearchExpanded: Bool = false
@@ -408,18 +407,10 @@ final class MacCleanViewModel: ObservableObject {
         }
     }
 
-    func cancelActiveOperation() {
-        statusMessage = "Cancelling..."
-        Task {
-            _ = try? await core.call(op: "cancel", params: ["target": "active"])
-        }
-    }
-
     func cleanSelected() {
         guard !isCleaning && hasSelection else { return }
         showConfirmClean = false
         isCleaning = true
-        lastCleanupTrashed = false
         statusMessage = "Cleaning selected items..."
 
         let artifacts: [[String: Any]] = filteredRepos
@@ -431,22 +422,25 @@ final class MacCleanViewModel: ObservableObject {
                     "sizeBytes": art.sizeBytes
                 ]
             }
-        let sysIDs: [String] = systemItems
-            .filter { $0.isAvailable && $0.isSelected }
-            .map(\.id)
-
-        let mode = config.cleanMode.rawValue
+        let selectedSys = systemItems.filter { $0.isAvailable && $0.isSelected }
+        let sysIDs: [String] = selectedSys.map(\.id)
+        var sysSizes: [String: UInt64] = [:]
+        for item in selectedSys {
+            if let sz = item.estimatedSizeBytes {
+                sysSizes[item.id] = sz
+            }
+        }
 
         Task { [weak self] in
             guard let self else { return }
             do {
-                let (payload, message) = try await self.core.callDecoded(
+                let (_, message) = try await self.core.callDecoded(
                     WorkerCleanPayload.self,
                     op: "clean",
                     params: [
                         "artifacts": artifacts,
                         "systemIds": sysIDs,
-                        "cleanMode": mode
+                        "systemSizes": sysSizes
                     ],
                     onProgress: { [weak self] data in
                         if let msg = data["message"] as? String {
@@ -459,7 +453,6 @@ final class MacCleanViewModel: ObservableObject {
                     }
                 )
                 self.isCleaning = false
-                self.lastCleanupTrashed = payload.anyTrashed
                 self.statusMessage = message
                 self.scanNow()
             } catch {
@@ -579,12 +572,6 @@ final class MacCleanViewModel: ObservableObject {
         }
     }
 
-    func setCleanMode(_ mode: CleanMode) {
-        guard config.cleanMode != mode else { return }
-        config.cleanMode = mode
-        persistConfig()
-    }
-
     func setShowStaleOnly(_ staleOnly: Bool) {
         guard config.showStaleOnly != staleOnly else { return }
         config.showStaleOnly = staleOnly
@@ -664,12 +651,6 @@ final class MacCleanViewModel: ObservableObject {
     }
 
     // MARK: - OS Helpers
-
-    func openTrash() {
-        Task {
-            _ = try? await core.call(op: "open_trash")
-        }
-    }
 
     func revealPath(_ path: String) {
         Task {

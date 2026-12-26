@@ -55,7 +55,6 @@ pub fn encode_outcome_json(o: CleanupOutcome) -> str {
     let fields: Vec<str> = [
         jstr_field("target", o.target),
         jopt_u64_field("freedBytes", o.freed_bytes),
-        jbool_field("movedToTrash", o.moved_to_trash),
         jbool_field("succeeded", o.succeeded),
         jstr_field("detail", o.detail),
     ]
@@ -99,7 +98,7 @@ pub fn emit_worker_progress(op: str, req_id: str, data_json: str) needs { std.sy
     write_worker_line("{${jstr_field("kind", "progress")},${jstr_field("op", op)},${jstr_field("reqId", req_id)},\"data\":$data_json}")
 }
 
-pub fn handle_worker_request(line: str, config_path: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+pub fn handle_worker_request(line: str, config_path: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     let req = try { std.json.Value.parse(line)? } catch {
         _ => {
             emit_worker_err("", "", "Invalid JSON request.")
@@ -171,72 +170,85 @@ pub fn handle_worker_request(line: str, config_path: str) needs { std.sys.Clock,
 
     if op == "clean" {
         let cfg = load_config_at(config_path)
-        let mode_str = jstr(req, "cleanMode")
-        let mode = if mode_str.is_empty() { cfg.clean_mode } else { parse_clean_mode(mode_str) }
 
         let art_list: Vec<std.json.Value> = []
         if jget(req, "artifacts") is .List { items } {
             for i in 0..items.len() { art_list.push(items[i].clone()) }
         }
         let sys_ids = jstr_list(req, "systemIds")
+        let sys_sizes = jget(req, "systemSizes")
+        let has_client_sizes = sys_sizes is .Object { .. }
         let detected_sys: Vec<SystemCleanupItem> = if sys_ids.is_empty() {
             []
         } else {
-            let all_sys = detect_system_items(cfg.thresholds.nix_gc_days)
-            let chosen: Vec<SystemCleanupItem> = []
-            for item in all_sys {
-                if item.is_available && vec_contains_str(sys_ids, item.id) {
-                    chosen.push(item.clone())
-                }
-            }
-            chosen
+            detect_system_items_filtered(cfg.thresholds.nix_gc_days, sys_ids, !has_client_sizes)
         }
 
-        let total_items = art_list.len() + detected_sys.len()
-        let completed: u64 = 0
-        let outcomes: Vec<CleanupOutcome> = []
+        let dir_sys: Vec<SystemCleanupItem> = []
+        let cli_sys: Vec<SystemCleanupItem> = []
+        for item in detected_sys {
+            if item.is_cli_task {
+                cli_sys.push(item.clone())
+            } else {
+                dir_sys.push(item.clone())
+            }
+        }
+
+        let total_items = art_list.len() + dir_sys.len() + cli_sys.len()
+        let delete_targets: Vec<DeleteTarget> = []
         for art in art_list {
-            completed += 1u64
             let p = jstr(art, "path")
             let rel = jstr(art, "relativePath")
             let sz = ju64(art, "sizeBytes", 0u64)
-            emit_worker_progress("clean", req_id, "{${ju64_field("done", completed)},${ju64_field("total", total_items)},${jstr_field("message", "Cleaning ($completed/$total_items): $rel...")}}")
-            outcomes.push(delete_directory(p, mode, sz))
+            delete_targets.push(DeleteTarget {
+                target_name: p.clone()
+                label: if rel.is_empty() { p.clone() } else { rel }
+                paths: [p]
+                expected_size: sz
+                is_system_cache: false
+            })
         }
-        for item in detected_sys {
+        for item in dir_sys {
+            let sz = match jopt_u64(sys_sizes, item.id) {
+                .Some(n) => n
+                .None => item.estimated_size_bytes ?? 0u64
+            }
+            delete_targets.push(DeleteTarget {
+                target_name: item.title.clone()
+                label: item.title.clone()
+                paths: item.paths.clone()
+                expected_size: sz
+                is_system_cache: true
+            })
+        }
+
+        let outcomes = delete_directories_parallel(delete_targets, req_id, total_items)
+        let completed = outcomes.len()
+        for item in cli_sys {
             completed += 1u64
             emit_worker_progress("clean", req_id, "{${ju64_field("done", completed)},${ju64_field("total", total_items)},${jstr_field("message", "Running ($completed/$total_items): ${item.title}...")}}")
-            outcomes.push(run_system_cleanup(item, mode, cfg.thresholds.nix_gc_days))
+            outcomes.push(run_system_cleanup(item, cfg.thresholds.nix_gc_days))
         }
 
         let failures: u64 = 0
-        let any_trashed = false
-        let trashed_bytes: u64 = 0
-        let perm_bytes: u64 = 0
+        let freed_bytes: u64 = 0
         let out_parts: Vec<str> = []
         for o in outcomes {
-            if !o.succeeded { failures += 1u64 }
-            if o.succeeded && o.moved_to_trash {
-                any_trashed = true
-                trashed_bytes += o.freed_bytes ?? 0u64
-            } else if o.succeeded {
-                perm_bytes += o.freed_bytes ?? 0u64
+            if !o.succeeded {
+                failures += 1u64
+            } else {
+                freed_bytes += o.freed_bytes ?? 0u64
             }
             out_parts.push(encode_outcome_json(o))
         }
-        let freed_bytes = trashed_bytes + perm_bytes
         let count = outcomes.len()
         let msg = if failures > 0u64 {
             "Finished with $failures error(s)"
-        } else if trashed_bytes > 0u64 && perm_bytes > 0u64 {
-            "Cleaned $count item(s): freed ${format_bytes(perm_bytes)}, moved ${format_bytes(trashed_bytes)} to Trash"
-        } else if trashed_bytes > 0u64 {
-            "Moved $count item(s) (${format_bytes(trashed_bytes)}) to Trash (empty Trash to reclaim space)"
         } else {
             "Cleaned $count item(s), freed ${format_bytes(freed_bytes)}"
         }
 
-        let data = "{\"outcomes\":[${std.text.join(out_parts, ",")}],${jbool_field("anyTrashed", any_trashed)},\"cancelled\":false,${ju64_field("failures", failures)},${ju64_field("freedBytes", freed_bytes)},${ju64_field("trashedBytes", trashed_bytes)}}"
+        let data = "{\"outcomes\":[${std.text.join(out_parts, ",")}],\"cancelled\":false,${ju64_field("failures", failures)},${ju64_field("freedBytes", freed_bytes)}}"
         emit_worker_ok(op, req_id, msg, data)
         return
     }
@@ -286,14 +298,6 @@ pub fn handle_worker_request(line: str, config_path: str) needs { std.sys.Clock,
             e => { emit_worker_err(op, req_id, "Notification failed: ${e.message}"); return }
         }
         emit_worker_ok(op, req_id, "Test notification sent", "null")
-        return
-    }
-
-    if op == "open_trash" {
-        let _ = try { open_trash()? } catch {
-            e => { emit_worker_err(op, req_id, e.message); return }
-        }
-        emit_worker_ok(op, req_id, "Opened Trash.", "null")
         return
     }
 
@@ -378,7 +382,7 @@ pub fn handle_worker_request(line: str, config_path: str) needs { std.sys.Clock,
     emit_worker_err(op, req_id, "Unknown worker operation: $op")
 }
 
-pub fn run_worker_loop() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+pub fn run_worker_loop() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     let config_path = default_config_path()
     let buf = std.bytes.Bytes.new()
     loop {

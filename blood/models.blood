@@ -1,6 +1,6 @@
 namespace macclean
 
-pub const APP_VERSION: str = "0.8.1"
+pub const APP_VERSION: str = "0.9.0"
 pub const GITHUB_REPO: str = "osbyrne/macclean"
 pub const RELEASES_LATEST_URL: str = "https://github.com/osbyrne/macclean/releases/latest"
 pub const LATEST_RELEASE_API_URL: str = "https://api.github.com/repos/osbyrne/macclean/releases/latest"
@@ -233,30 +233,6 @@ pub fn days_between(earlier_secs: u64, later_secs: u64) -> u64 {
 }
 
 @derive(Copy, Eq)
-pub enum CleanMode {
-    MoveToTrash
-    DeletePermanently
-}
-
-pub fn clean_mode_json(mode: CleanMode) -> str {
-    match mode {
-        .MoveToTrash => "moveToTrash"
-        .DeletePermanently => "deletePermanently"
-    }
-}
-
-pub fn parse_clean_mode(s: str) -> CleanMode {
-    if s == "deletePermanently" { .DeletePermanently } else { .MoveToTrash }
-}
-
-pub fn clean_mode_display_name(mode: CleanMode) -> str {
-    match mode {
-        .MoveToTrash => if std.os.windows() { "Move to Recycle Bin" } else { "Move to Trash" }
-        .DeletePermanently => "Delete Permanently"
-    }
-}
-
-@derive(Copy, Eq)
 pub enum NotificationSchedule {
     Off
     Daily
@@ -309,7 +285,6 @@ pub struct SystemCleanupItem {
 pub struct CleanupOutcome {
     pub target: str
     pub freed_bytes: Option<u64> = .None
-    pub moved_to_trash: bool = false
     pub succeeded: bool = true
     pub detail: str = ""
 }
@@ -384,7 +359,6 @@ pub struct AppConfig {
     pub watched_folders: Vec<str> = []
     pub thresholds: ScanThresholds = ScanThresholds {}
     pub pinned_repo_paths: Vec<str> = []
-    pub clean_mode: CleanMode = .MoveToTrash
     pub show_stale_only: bool = true
     pub notifications: NotificationConfig = NotificationConfig {}
     pub auto_clean: AutoCleanConfig = AutoCleanConfig {}

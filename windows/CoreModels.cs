@@ -112,9 +112,6 @@ public sealed class AppConfig
     [JsonPropertyName("pinnedRepoPaths")]
     public List<string> PinnedRepoPaths { get; set; } = [];
 
-    [JsonPropertyName("cleanMode")]
-    public string CleanMode { get; set; } = "moveToTrash";
-
     [JsonPropertyName("showStaleOnly")]
     public bool ShowStaleOnly { get; set; } = true;
 
@@ -126,12 +123,6 @@ public sealed class AppConfig
 
     [JsonPropertyName("updates")]
     public UpdateConfig Updates { get; set; } = new();
-
-    [JsonIgnore]
-    public bool IsPermanentDelete => CleanMode == "deletePermanently";
-
-    [JsonIgnore]
-    public string CleanModeDisplayName => IsPermanentDelete ? "Delete Permanently" : "Move to Recycle Bin";
 }
 
 public sealed class DiskSpace
@@ -251,7 +242,7 @@ public sealed class WorkerStatePayload
     public List<string> SuggestedFolders { get; set; } = [];
 
     [JsonPropertyName("appVersion")]
-    public string AppVersion { get; set; } = "0.8.1";
+    public string AppVersion { get; set; } = "0.9.0";
 
     [JsonPropertyName("installChannel")]
     public string InstallChannel { get; set; } = "windowsMsi";
@@ -301,9 +292,6 @@ public sealed class WorkerScanPayload
 
 public sealed class WorkerCleanPayload
 {
-    [JsonPropertyName("anyTrashed")]
-    public bool AnyTrashed { get; set; }
-
     [JsonPropertyName("cancelled")]
     public bool Cancelled { get; set; }
 
@@ -312,9 +300,6 @@ public sealed class WorkerCleanPayload
 
     [JsonPropertyName("freedBytes")]
     public ulong FreedBytes { get; set; }
-
-    [JsonPropertyName("trashedBytes")]
-    public ulong TrashedBytes { get; set; }
 }
 
 public sealed class ValidateCronPayload

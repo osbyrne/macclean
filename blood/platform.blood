@@ -4,9 +4,6 @@ pub const UNIX_DEFAULT_PATH: str = "/opt/homebrew/bin:/usr/local/bin:/nix/var/ni
 
 pub extern service MacBridgeSys {
     @target(os = "macos")
-    fn trash_path(path: [u8], mut err_out: [u8]) -> i32 = "mc_mac_trash_path"
-
-    @target(os = "macos")
     fn disk_space(path: [u8], mut out: [u8]) -> i32 = "mc_mac_disk_space"
 
     @target(os = "macos")
@@ -262,51 +259,6 @@ pub fn ps_single_quote(s: str) -> str {
     "'$escaped'"
 }
 
-pub fn move_to_trash(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } fails { OpError } {
-    if std.os.target() is .MacOs {
-        let pb = std.bytes.of_str(path)
-        let err_buf = std.buf.filled<u8>(2048, 0u8)
-        let err_slice = std.buf.slice_mut<u8>(mut err_buf, 0, 2048)
-        let rc = MacBridgeSys.trash_path(pb.view_of(), mut err_slice)
-        if rc != 0i32 {
-            let view = std.buf.slice<u8>(err_buf, 0, 2048)
-            let end = view.len()
-            for i in 0..view.len() {
-                if view[i] == 0u8 { end = i; break }
-            }
-            let msg = std.text.from_utf8_lossy(view[0..end]).trim()
-            fail OpError { message: if msg.is_empty() { "Failed to move to Trash" } else { msg } }
-        }
-        return
-    }
-
-    if std.os.windows() {
-        let q = ps_single_quote(path)
-        let script = "Add-Type -AssemblyName Microsoft.VisualBasic; if (Test-Path -LiteralPath $q -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($q, 'OnlyErrorDialogs', 'SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($q, 'OnlyErrorDialogs', 'SendToRecycleBin') }"
-        let res = run_capturing("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], "")?
-        if res.exit_code != 0u8 {
-            let detail = res.stderr.trim()
-            fail OpError { message: if detail.is_empty() { "Failed to move to Recycle Bin" } else { detail } }
-        }
-        return
-    }
-
-    // Linux: prefer `gio trash`, fallback to `trash-put`
-    if find_executable("gio", ["/usr/bin/gio"]) is .Some(gio) {
-        let res = run_capturing(gio, ["trash", path.clone()], "")?
-        if res.exit_code == 0u8 { return }
-        let err = res.stderr.trim()
-        fail OpError { message: if err.is_empty() { "gio trash failed" } else { err } }
-    }
-    if find_executable("trash-put", []) is .Some(tp) {
-        let res = run_capturing(tp, [path.clone()], "")?
-        if res.exit_code == 0u8 { return }
-        let err = res.stderr.trim()
-        fail OpError { message: if err.is_empty() { "trash-put failed" } else { err } }
-    }
-    fail OpError { message: "No Linux trash tool found (install glib2 `gio` or `trash-cli`)." }
-}
-
 pub fn disk_space_for_path(path: str) -> Option<DiskSpace> needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
     if std.os.target() is .MacOs {
         let pb = std.bytes.of_str(path)
@@ -350,19 +302,6 @@ pub fn disk_space_for_path(path: str) -> Option<DiskSpace> needs { std.sys.Env, 
     let total = try { std.num.parse_u64(cols[1])? } catch { _ => return .None }
     let avail = try { std.num.parse_u64(cols[3])? } catch { _ => return .None }
     .Some(DiskSpace { available_bytes: avail, total_bytes: total })
-}
-
-pub fn open_trash() needs { std.sys.Env, std.sys.Process } fails { OpError } {
-    if std.os.macos() {
-        let trash = std.path.join(home_dir(), ".Trash")
-        spawn_detached("/usr/bin/open", [trash])?
-        return
-    }
-    if std.os.windows() {
-        spawn_detached("explorer.exe", ["shell:RecycleBinFolder"])?
-        return
-    }
-    spawn_detached("xdg-open", ["trash:///"])?
 }
 
 pub fn reveal_path(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {

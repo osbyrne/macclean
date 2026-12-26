@@ -12,7 +12,7 @@ use crate::models::{abbreviate_home, format_bytes};
 const RELEASES_LATEST_URL: &str = "https://github.com/osbyrne/macclean/releases/latest";
 
 pub fn present_confirm_clean(ctrl: &AppController) {
-    let (title, body, preview_lines, clean_mode_label) = {
+    let (title, body, preview_lines) = {
         let s = ctrl.state.borrow();
         let home = s.home_dir.as_deref();
         let selected_artifacts: Vec<_> = s
@@ -31,15 +31,9 @@ pub fn present_confirm_clean(ctrl: &AppController) {
             selected_artifacts.len(),
             selected_system.len()
         );
-        let note = if s.config.is_permanent() {
-            "Permanent deletion cannot be undone."
-        } else {
-            "Folders and directory caches move to Trash (empty Trash to reclaim disk space). CLI tasks run immediately."
-        };
         let body = format!(
-            "Estimated size: {}. Mode: {}.\n\n{note}",
+            "Estimated size: {}.\n\nPermanent deletion cannot be undone.",
             format_bytes(s.selected_bytes()),
-            s.config.clean_mode_display_name()
         );
 
         let mut lines = Vec::new();
@@ -71,7 +65,7 @@ pub fn present_confirm_clean(ctrl: &AppController) {
             lines.push(label);
         }
 
-        (title, body, lines, s.config.clean_mode_display_name())
+        (title, body, lines)
     };
 
     let dialog = adw::AlertDialog::new(Some(&title), Some(&body));
@@ -97,7 +91,7 @@ pub fn present_confirm_clean(ctrl: &AppController) {
     }
 
     dialog.add_response("cancel", "Cancel");
-    dialog.add_response("clean", clean_mode_label);
+    dialog.add_response("clean", "Delete");
     dialog.set_response_appearance("clean", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");

@@ -1,7 +1,7 @@
 Package {
     name: "macclean"
-    version: "0.8.1"
-    caps: [.Process, .Stdio, .Env, .Fs, .Clock]
+    version: "0.9.0"
+    caps: [.Process, .Stdio, .Env, .Fs, .Clock, .Scheduler]
     entry: "macclean.main"
     ffi: Ffi {
         symbols: ["mc_mac_*"]

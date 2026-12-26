@@ -151,30 +151,6 @@ pub fn present_settings(ctrl: &AppController) {
     // 1.3 Cleanup Behavior
     let cleanup_group = adw::PreferencesGroup::builder().title("Cleanup").build();
 
-    let mode_model = gtk4::StringList::new(&["Move to Trash", "Delete Permanently"]);
-    let mode_row = adw::ComboRow::builder()
-        .title("Cleanup mode")
-        .model(&mode_model)
-        .selected(if ctrl.state.borrow().config.is_permanent() {
-            1
-        } else {
-            0
-        })
-        .build();
-    {
-        let c = ctrl.clone();
-        mode_row.connect_selected_notify(move |row| {
-            c.state.borrow_mut().config.clean_mode = if row.selected() == 1 {
-                "deletePermanently".into()
-            } else {
-                "moveToTrash".into()
-            };
-            c.persist_config(false);
-            c.refresh();
-        });
-    }
-    cleanup_group.add(&mode_row);
-
     let stale_row = adw::SwitchRow::builder()
         .title("Stale repos only")
         .subtitle("Hide repositories with no stale artifacts")
@@ -199,7 +175,7 @@ pub fn present_settings(ctrl: &AppController) {
 
     let auto_cargo_row = adw::SwitchRow::builder()
         .title("Automatically clean Cargo builds")
-        .subtitle("Only stale target/ folders; always moves to Trash")
+        .subtitle("Deletes stale target/ folders")
         .active(auto_cargo_enabled)
         .build();
     {

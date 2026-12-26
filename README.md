@@ -6,7 +6,7 @@ A cross-platform desktop utility built on a shared headless **Blood** core with 
 
 ## Architecture
 
-- **Common Core (`blood/`, compiled as `macclean-core`)**: written in **Blood** with a minimal Objective-C ARC bridge on macOS (`blood/mac/macos_bridge.m`). Owns repository scanning, APFS copy-on-write clone sizing, Trash/permanent deletion, opt-in Cargo auto-clean, system package cache detection, background scheduling (`launchd` / `systemd` / Task Scheduler), update checks, and CLI commands (`scan`, `clean`, `autoclean`, `check`, `--worker`).
+- **Common Core (`blood/`, compiled as `macclean-core`)**: written in **Blood** with a minimal Objective-C ARC bridge on macOS (`blood/mac/macos_bridge.m`). Owns repository scanning, APFS copy-on-write clone sizing, direct deletion, opt-in Cargo auto-clean, system package cache detection, background scheduling (`launchd` / `systemd` / Task Scheduler), update checks, and CLI commands (`scan`, `clean`, `autoclean`, `check`, `--worker`).
 - **macOS (`macos/`)**: native **SwiftUI + AppKit** desktop app communicating with sibling `macclean-core --worker` over NDJSON inside `MacClean.app/Contents/MacOS/`.
 - **Linux (`linux/`)**: native **Rust + GTK4 + libadwaita** desktop app communicating with sibling `macclean-core --worker` over NDJSON.
 - **Windows (`windows/`)**: native **WinUI 3** (Windows App SDK / .NET 8) desktop app communicating with sibling `macclean-core.exe --worker` over NDJSON.
@@ -20,13 +20,13 @@ A cross-platform desktop utility built on a shared headless **Blood** core with 
   - **Android**: `.gradle`, `build`, `app/build`, `.cxx` (default: 14 days)
   - **Swift**: `.build` (default: 14 days)
   - **Python**: `.venv`, `venv`, `__pycache__` (default: 14 days)
-- **Opt-in automatic Cargo cleanup**: On a configurable interval (weekly by default), MacClean moves only stale Cargo `target/` directories to Trash—never permanent deletion, and never other ecosystems. Preview or run it manually with `MacClean autoclean --dry-run` / `MacClean autoclean --yes`.
+- **Opt-in automatic Cargo cleanup**: On a configurable interval (weekly by default), MacClean deletes only stale Cargo `target/` directories, never other ecosystems. Preview or run it manually with `MacClean autoclean --dry-run` / `MacClean autoclean --yes`.
 - **Cross-platform system & package manager cleanup**:
   - **All platforms**: Bun global cache, Cargo registry cache & extracted sources, npm / pnpm / Yarn caches, Gradle & Maven caches, uv / pip / Poetry caches, Go build & module caches, Playwright browsers, HuggingFace model cache, Ollama models, and Docker / OrbStack prune.
   - **macOS**: Xcode `DerivedData`, Simulators & caches, Archives, CocoaPods cache, Homebrew (`brew cleanup --prune=all`), Nix garbage collection, and `nix store optimise`.
   - **Linux**: Homebrew (Linuxbrew), Nix garbage collection, `nix store optimise`, and Flatpak unused runtimes.
   - **Windows**: Scoop download cache.
-- **Safe by default**: Uses **Move to Trash** / **Move to Recycle Bin** by default (with an option for permanent deletion). Pin a repo to prevent automatic selection, or choose **Never clean** to write an empty `.noclean` marker file at the repo root after confirmation.
+- **Full visibility before deletion**: Only rebuildable build artifacts and package caches are targeted, with a confirmation list before deleting directly. Pin a repo to prevent automatic selection, or choose **Never clean** to write an empty `.noclean` marker file at the repo root after confirmation.
 
 ## Install
 

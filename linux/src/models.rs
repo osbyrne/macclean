@@ -151,8 +151,6 @@ pub struct AppConfig {
     pub thresholds: ScanThresholds,
     #[serde(default)]
     pub pinned_repo_paths: Vec<String>,
-    #[serde(default = "default_trash_mode")]
-    pub clean_mode: String,
     #[serde(default = "default_true")]
     pub show_stale_only: bool,
     #[serde(default)]
@@ -163,35 +161,16 @@ pub struct AppConfig {
     pub updates: UpdateConfig,
 }
 
-fn default_trash_mode() -> String {
-    "moveToTrash".into()
-}
-
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
             watched_folders: Vec::new(),
             thresholds: ScanThresholds::default(),
             pinned_repo_paths: Vec::new(),
-            clean_mode: "moveToTrash".into(),
             show_stale_only: true,
             notifications: NotificationConfig::default(),
             auto_clean: AutoCleanConfig::default(),
             updates: UpdateConfig::default(),
-        }
-    }
-}
-
-impl AppConfig {
-    pub fn is_permanent(&self) -> bool {
-        self.clean_mode == "deletePermanently"
-    }
-
-    pub fn clean_mode_display_name(&self) -> &'static str {
-        if self.is_permanent() {
-            "Delete Permanently"
-        } else {
-            "Move to Trash"
         }
     }
 }
@@ -293,13 +272,6 @@ pub struct WorkerScanPayload {
     pub disk_space: Option<DiskSpace>,
     #[serde(default)]
     pub cancelled: bool,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkerCleanPayload {
-    #[serde(default)]
-    pub any_trashed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

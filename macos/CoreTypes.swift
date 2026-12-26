@@ -28,18 +28,6 @@ enum ArtifactKind: String, Codable, CaseIterable, Hashable {
     }
 }
 
-enum CleanMode: String, Codable, CaseIterable, Hashable {
-    case moveToTrash
-    case deletePermanently
-
-    var displayName: String {
-        switch self {
-        case .moveToTrash: return "Move to Trash"
-        case .deletePermanently: return "Delete Permanently"
-        }
-    }
-}
-
 enum NotificationSchedule: String, Codable, CaseIterable, Hashable {
     case off
     case daily
@@ -142,7 +130,6 @@ struct AppConfig: Codable, Equatable {
     var watchedFolders: [String] = []
     var thresholds: ScanThresholds = ScanThresholds()
     var pinnedRepoPaths: [String] = []
-    var cleanMode: CleanMode = .moveToTrash
     var showStaleOnly: Bool = true
     var notifications: NotificationConfig = NotificationConfig()
     var autoClean: AutoCleanConfig = AutoCleanConfig()
@@ -240,18 +227,15 @@ struct WorkerScanPayload: Codable {
 struct WorkerCleanupOutcome: Codable {
     let target: String
     let freedBytes: UInt64?
-    let movedToTrash: Bool
     let succeeded: Bool
     let detail: String
 }
 
 struct WorkerCleanPayload: Codable {
     let outcomes: [WorkerCleanupOutcome]
-    let anyTrashed: Bool
     let cancelled: Bool
     let failures: Int
     let freedBytes: UInt64
-    let trashedBytes: UInt64
 }
 
 struct ValidateCronPayload: Codable {

@@ -12,7 +12,7 @@ USAGE:
     MacClean                          Launch the native GUI
     MacClean scan [OPTIONS]           Scan repositories and package caches
     MacClean clean [OPTIONS]          Clean stale artifacts (dry-run unless --yes)
-    MacClean autoclean [OPTIONS]      Move stale Cargo target/ dirs to Trash
+    MacClean autoclean [OPTIONS]      Delete stale Cargo target/ dirs
     MacClean check [OPTIONS]          Evaluate proactive alert rules & notify
 
 SCAN OPTIONS:
@@ -22,16 +22,15 @@ SCAN OPTIONS:
 
 CLEAN OPTIONS:
     -n, --dry-run                     Preview what would be cleaned without deleting
-    -y, --yes                         Execute the cleanup (required to delete/trash)
+    -y, --yes                         Execute the cleanup (required to delete)
     -a, --all                         Include fresh/non-stale artifacts (non-pinned)
         --system                      Also clean detected system package caches
-        --permanent                   Delete permanently instead of moving to Trash
     -r, --root <DIR>                  Scan specific root folder(s) (repeatable)
 
 AUTOCLEAN OPTIONS:
         --json                        Output a machine-readable report
-    -n, --dry-run                     Preview without moving anything
-    -y, --yes                         Move eligible Cargo target/ dirs to Trash
+    -n, --dry-run                     Preview without deleting anything
+    -y, --yes                         Delete eligible Cargo target/ dirs
     -r, --root <DIR>                  Scan specific root folder(s) (repeatable)
 
 CHECK OPTIONS:
@@ -138,10 +137,9 @@ fn cli_scan(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
     0u8
 }
 
-fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     let include_all = false
     let include_system = false
-    let permanent = false
     let dry_run = false
     let yes = false
     let roots: Vec<str> = []
@@ -150,7 +148,6 @@ fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
         let a = args[i]
         if a == "--all" || a == "-a" { include_all = true }
         else if a == "--system" { include_system = true }
-        else if a == "--permanent" { permanent = true }
         else if a == "--dry-run" || a == "-n" { dry_run = true }
         else if a == "--yes" || a == "-y" { yes = true }
         else if a == "--root" || a == "-r" {
@@ -175,7 +172,6 @@ fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
     let now_secs = now_unix_secs()
     let repos = scan_repos(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "")
     let sys_items = if include_system { detect_system_items(cfg.thresholds.nix_gc_days) } else { [] }
-    let mode: CleanMode = if permanent { .DeletePermanently } else { .MoveToTrash }
 
     let targets: Vec<ArtifactItem> = []
     for r in repos {
@@ -200,7 +196,7 @@ fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
 
     let preview_only = dry_run || !yes
     if preview_only {
-        stdout_println("Dry run (${clean_mode_display_name(mode)}, ${targets.len() + sys_targets.len()} target(s)):")
+        stdout_println("Dry run (${targets.len() + sys_targets.len()} target(s)):")
         for a in targets {
             stdout_println("  ${format_bytes(a.size_bytes)}  ${abbreviate_home(a.path)}")
         }
@@ -213,23 +209,39 @@ fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
         return 0u8
     }
 
-    let failures: u64 = 0
+    let delete_targets: Vec<DeleteTarget> = []
     for a in targets {
-        let o = delete_directory(a.path, mode, a.size_bytes)
-        let tag = if o.succeeded { "ok" } else { "err" }
-        stdout_println("  [$tag] ${abbreviate_home(o.target)} - ${o.detail}")
-        if !o.succeeded { failures += 1u64 }
+        delete_targets.push(DeleteTarget {
+            target_name: a.path.clone()
+            label: a.relative_path.clone()
+            paths: [a.path.clone()]
+            expected_size: a.size_bytes
+            is_system_cache: false
+        })
     }
     for s in sys_targets {
-        let o = run_system_cleanup(s, mode, cfg.thresholds.nix_gc_days)
+        delete_targets.push(DeleteTarget {
+            target_name: s.title.clone()
+            label: s.title.clone()
+            paths: s.paths.clone()
+            expected_size: s.estimated_size_bytes ?? 0u64
+            is_system_cache: true
+        })
+    }
+
+    let outcomes = delete_directories_parallel(delete_targets, "", delete_targets.len())
+    let failures: u64 = 0
+    for i in 0..outcomes.len() {
+        let o = outcomes[i]
         let tag = if o.succeeded { "ok" } else { "err" }
-        stdout_println("  [$tag] ${o.target} - ${o.detail}")
+        let display = if i < targets.len() { abbreviate_home(o.target) } else { o.target.clone() }
+        stdout_println("  [$tag] $display - ${o.detail}")
         if !o.succeeded { failures += 1u64 }
     }
     if failures > 0u64 { 1u8 } else { 0u8 }
 }
 
-fn cli_autoclean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+fn cli_autoclean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     let as_json = false
     let dry_run = false
     let yes = false
@@ -274,14 +286,14 @@ fn cli_autoclean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
         let compact = encode_auto_clean_report_json(report)
         stdout_println(std.json.format_pretty(compact) ?? compact)
     } else if preview_only {
-        stdout_println("Dry run (${report.targets.len()} stale Cargo build folder(s), ${format_bytes(auto_clean_candidate_bytes(report))} to Trash):")
+        stdout_println("Dry run (${report.targets.len()} stale Cargo build folder(s), ${format_bytes(auto_clean_candidate_bytes(report))}):")
         for t in report.targets {
             stdout_println("  ${format_bytes(t.size_bytes)}  ${abbreviate_home(t.path)}")
         }
         if report.targets.is_empty() {
             stdout_println("  Nothing to clean.")
         } else if !dry_run {
-            stdout_println("\nPass --yes to move these folders to Trash.")
+            stdout_println("\nPass --yes to delete these folders.")
         }
     } else {
         stdout_println(auto_clean_summary(report))
@@ -289,7 +301,7 @@ fn cli_autoclean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
     if report.failed_count > 0u64 { 1u8 } else { 0u8 }
 }
 
-fn cli_check(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+fn cli_check(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     let force = false
     let dry_run = false
     let i: u64 = 1
@@ -371,7 +383,7 @@ fn cli_check(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
     0u8
 }
 
-pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     if args.is_empty() {
         print_help()
         return 0u8

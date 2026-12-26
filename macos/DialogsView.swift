@@ -8,15 +8,13 @@ struct ConfirmCleanSheet: View {
     var body: some View {
         let selectedArtifacts = viewModel.filteredRepos.flatMap { $0.artifacts.filter(\.isSelected) }
         let selectedSystem = viewModel.systemItems.filter { $0.isAvailable && $0.isSelected }
-        let isPermanent = viewModel.config.cleanMode == .deletePermanently
-        let modeTag = isPermanent ? "Delete" : "Trash"
         let sharedClones = viewModel.selectedSharedCloneBytes
 
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Clean \(selectedArtifacts.count) folder(s) and \(selectedSystem.count) system task(s)?")
                     .font(.headline)
-                Text("Estimated size: \(formatBytes(viewModel.selectedBytes)). Mode: \(viewModel.config.cleanMode.displayName).")
+                Text("Estimated size: \(formatBytes(viewModel.selectedBytes)).")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -25,7 +23,7 @@ struct ConfirmCleanSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(selectedArtifacts.prefix(16))) { art in
                         HStack(spacing: 8) {
-                            BadgePill(text: modeTag, color: isPermanent ? .orange : .secondary)
+                            BadgePill(text: "Delete", color: .orange)
                             Text(abbreviateHome(art.path, homeDir: viewModel.homeDir))
                                 .font(.system(.caption, design: .monospaced))
                                 .lineLimit(1)
@@ -44,8 +42,8 @@ struct ConfirmCleanSheet: View {
                     ForEach(selectedSystem) { item in
                         HStack(spacing: 8) {
                             BadgePill(
-                                text: item.isCliTask ? "CLI" : modeTag,
-                                color: (item.isCliTask || isPermanent) ? .orange : .secondary
+                                text: item.isCliTask ? "CLI" : "Delete",
+                                color: .orange
                             )
                             Text(item.isCliTask ? item.commandDescription : item.title)
                                 .font(item.isCliTask ? .system(.caption, design: .monospaced) : .callout)
@@ -68,13 +66,9 @@ struct ConfirmCleanSheet: View {
                     )
             )
 
-            Text(
-                isPermanent
-                    ? "Permanent deletion cannot be undone."
-                    : "Folders and directory caches move to Trash (empty Trash to reclaim disk space). CLI tasks run immediately."
-            )
-            .font(.callout)
-            .foregroundStyle(.secondary)
+            Text("Permanent deletion cannot be undone.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
 
             if sharedClones > 0 {
                 Text(
@@ -91,7 +85,7 @@ struct ConfirmCleanSheet: View {
                 }
                 .keyboardShortcut(.cancelAction)
 
-                Button(viewModel.config.cleanMode.displayName, role: .destructive) {
+                Button("Delete", role: .destructive) {
                     viewModel.cleanSelected()
                 }
                 .buttonStyle(.borderedProminent)

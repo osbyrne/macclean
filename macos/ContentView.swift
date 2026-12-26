@@ -74,14 +74,8 @@ struct ContentView: View {
                 }
 
                 if viewModel.isScanning || viewModel.isCleaning {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Button("Cancel") {
-                            viewModel.cancelActiveOperation()
-                        }
+                    ProgressView()
                         .controlSize(.small)
-                    }
                 } else {
                     Button {
                         viewModel.scanNow()
@@ -704,23 +698,9 @@ struct ContentView: View {
             Text(summaryText)
                 .font(.headline.monospacedDigit())
 
-            Button {
-                let next: CleanMode = viewModel.config.cleanMode == .moveToTrash
-                    ? .deletePermanently
-                    : .moveToTrash
-                viewModel.setCleanMode(next)
-            } label: {
-                BadgePill(
-                    text: viewModel.config.cleanMode.displayName,
-                    color: viewModel.config.cleanMode == .deletePermanently ? .orange : .secondary
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Click to switch between Move to Trash and Delete Permanently")
-
             if let ds = viewModel.diskSpace {
                 let diskText: String = {
-                    if viewModel.config.cleanMode == .deletePermanently && selectedBytes > 0 {
+                    if selectedBytes > 0 {
                         return "\(formatBytes(ds.availableBytes)) -> \(formatBytes(ds.availableBytes + selectedBytes)) free"
                     }
                     return "\(formatBytes(ds.availableBytes)) free"
@@ -746,12 +726,6 @@ struct ContentView: View {
 
             Spacer()
 
-            if viewModel.lastCleanupTrashed && !viewModel.isCleaning {
-                Button("Open Trash") {
-                    viewModel.openTrash()
-                }
-            }
-
             Button {
                 viewModel.showConfirmClean = true
             } label: {
@@ -761,7 +735,7 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.borderedProminent)
-            .tint(viewModel.config.cleanMode == .deletePermanently ? .red : .accentColor)
+            .tint(.red)
             .disabled(!viewModel.hasSelection || viewModel.isCleaning || viewModel.isScanning)
         }
         .padding(.horizontal, 20)

@@ -1,11 +1,10 @@
 /* Minimal macOS bridge for headless macclean-core (Blood FFI).
  *
  * Provides:
- * 1. Move to Trash via NSFileManager.trashItemAtURL (preserving Finder Put Back).
- * 2. Disk free/total space via statvfs.
- * 3. APFS copy-on-write clone-aware directory sizing via stat st_blocks + inode dedup.
- * 4. Native notifications via UNUserNotificationCenter (with osascript fallback in Blood).
- * 5. Enclosing `.app` bundle path lookup and `libmac_app_updater.dylib` invocation.
+ * 1. Disk free/total space via statvfs.
+ * 2. APFS copy-on-write clone-aware directory sizing via stat st_blocks + inode dedup.
+ * 3. Native notifications via UNUserNotificationCenter (with osascript fallback in Blood).
+ * 4. Enclosing `.app` bundle path lookup and `libmac_app_updater.dylib` invocation.
  */
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
@@ -32,28 +31,6 @@ static int64_t mc_write_string(NSString *s, uint8_t *out_ptr, uint64_t out_cap) 
     if (n > out_cap) n = out_cap;
     memcpy(out_ptr, utf8.bytes, (size_t)n);
     return (int64_t)n;
-}
-
-int32_t mc_mac_trash_path(
-    const uint8_t *path_ptr, uint64_t path_len,
-    uint8_t *err_ptr, uint64_t err_cap
-) {
-    @autoreleasepool {
-        NSString *path = mc_str_from_slice(path_ptr, path_len);
-        if (path.length == 0) {
-            mc_write_string(@"Empty path", err_ptr, err_cap);
-            return -1;
-        }
-        NSURL *url = [NSURL fileURLWithPath:path];
-        NSError *error = nil;
-        BOOL ok = [[NSFileManager defaultManager] trashItemAtURL:url resultingItemURL:nil error:&error];
-        if (!ok) {
-            NSString *msg = error.localizedDescription ?: @"Failed to move item to Trash";
-            mc_write_string(msg, err_ptr, err_cap);
-            return -1;
-        }
-        return 0;
-    }
 }
 
 int32_t mc_mac_disk_space(

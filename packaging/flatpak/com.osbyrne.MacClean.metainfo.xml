@@ -15,7 +15,7 @@
     </p>
     <p>
       Features include a recursive tri-state tree, per-ecosystem age thresholds,
-      repo pinning and .noclean exclusions, and Trash-by-default safety.
+      repo pinning and .noclean exclusions, and direct deletion with confirmation preview.
     </p>
   </description>
   <launchable type="desktop-id">com.osbyrne.MacClean.desktop</launchable>
@@ -26,6 +26,11 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.9.0" date="2026-12-26">
+      <description>
+        <p>Direct deletion only (removed Move to Trash selector and active-operation Cancel button) with OS-aware parallel directory deletion across macOS, Linux, and Windows.</p>
+      </description>
+    </release>
     <release version="0.8.1" date="2026-12-25">
       <description>
         <p>Fixed Windows MSI installer harvesting so the full self-contained WinUI 3 app and Blood core are bundled.</p>

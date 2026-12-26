@@ -40,7 +40,6 @@ pub fn encode_config_json_compact(c: AppConfig) -> str {
         "\"watchedFolders\":${encode_str_vec_json(c.watched_folders)}",
         "\"thresholds\":$thresholds",
         "\"pinnedRepoPaths\":${encode_str_vec_json(c.pinned_repo_paths)}",
-        jstr_field("cleanMode", clean_mode_json(c.clean_mode)),
         jbool_field("showStaleOnly", c.show_stale_only),
         "\"notifications\":$notifications",
         "\"autoClean\":$auto_clean",
@@ -75,10 +74,6 @@ pub fn decode_config_value(v: std.json.Value, fallback_folders: Vec<str>) -> App
     }
 
     cfg.pinned_repo_paths = jstr_list(v, "pinnedRepoPaths")
-    let cm = jstr(v, "cleanMode")
-    if !cm.is_empty() {
-        cfg.clean_mode = parse_clean_mode(cm)
-    }
     cfg.show_stale_only = jbool(v, "showStaleOnly", true)
 
     let n = jget(v, "notifications")

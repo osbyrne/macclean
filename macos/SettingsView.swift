@@ -128,15 +128,6 @@ struct SettingsView: View {
 
     private var cleanupSection: some View {
         Section("Cleanup") {
-            Picker("Mode", selection: Binding(
-                get: { viewModel.config.cleanMode },
-                set: { viewModel.setCleanMode($0) }
-            )) {
-                Text("Move to Trash").tag(CleanMode.moveToTrash)
-                Text("Delete Permanently").tag(CleanMode.deletePermanently)
-            }
-            .pickerStyle(.segmented)
-
             Toggle(isOn: Binding(
                 get: { viewModel.config.showStaleOnly },
                 set: { viewModel.setShowStaleOnly($0) }
@@ -155,7 +146,7 @@ struct SettingsView: View {
             )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Automatically clean Cargo builds")
-                    Text("Every \(viewModel.config.autoClean.cargoIntervalDays) day(s), only stale target/ folders; always moves to Trash")
+                    Text("Every \(viewModel.config.autoClean.cargoIntervalDays) day(s), deletes stale target/ folders")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -2,22 +2,31 @@ namespace macclean
 
 fn push_dir_cache_if_present(
     mut out: Vec<SystemCleanupItem>,
+    only_ids: Vec<str>,
+    compute_sizes: bool,
     id: str,
     title: str,
     subtitle_hint: str,
     cmd_desc: str,
     paths: Vec<str>,
 ) needs { std.sys.Env, std.sys.Fs, MacBridgeSys } {
+    if !only_ids.is_empty() && !vec_contains_str(only_ids, id) {
+        return
+    }
     let existing: Vec<str> = []
     let total_size: u64 = 0
     let total_shared: u64 = 0
     for p in paths {
         if is_directory(p) {
-            let info = directory_size_info(p)
-            if info.size_bytes > 0u64 || info.shared_clone_bytes > 0u64 {
+            if compute_sizes {
+                let info = directory_size_info(p)
+                if info.size_bytes > 0u64 || info.shared_clone_bytes > 0u64 {
+                    existing.push(p.clone())
+                    total_size += info.size_bytes
+                    total_shared += info.shared_clone_bytes
+                }
+            } else {
                 existing.push(p.clone())
-                total_size += info.size_bytes
-                total_shared += info.shared_clone_bytes
             }
         }
     }
@@ -33,7 +42,7 @@ fn push_dir_cache_if_present(
         title: title.clone()
         subtitle: sub
         command_description: cmd_desc.clone()
-        estimated_size_bytes: .Some(total_size)
+        estimated_size_bytes: if compute_sizes { .Some(total_size) } else { .None }
         shared_clone_bytes: total_shared
         is_available: true
         is_selected: false
@@ -56,7 +65,15 @@ fn cache_base_dir() -> str needs { std.sys.Env } {
     env_or("XDG_CACHE_HOME", std.path.join(home, ".cache"))
 }
 
-pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { std.sys.Env, std.sys.Fs, MacBridgeSys } {
+fn wants_system_id(only_ids: Vec<str>, id: str) -> bool {
+    only_ids.is_empty() || vec_contains_str(only_ids, id)
+}
+
+pub fn detect_system_items_filtered(
+    nix_gc_days: u64,
+    only_ids: Vec<str>,
+    compute_sizes: bool,
+) -> Vec<SystemCleanupItem> needs { std.sys.Env, std.sys.Fs, MacBridgeSys } {
     let home = home_dir()
     let caches = cache_base_dir()
     let cargo_home = env_or("CARGO_HOME", std.path.join(home, ".cargo"))
@@ -65,6 +82,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
     // Cross-platform directory caches
     push_dir_cache_if_present(
         mut out,
+        only_ids,
+        compute_sizes,
         "bunCache",
         "Bun Global Cache",
         "",
@@ -74,6 +93,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
 
     push_dir_cache_if_present(
         mut out,
+        only_ids,
+        compute_sizes,
         "cargoCache",
         "Cargo Registry Cache",
         "",
@@ -83,6 +104,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
 
     push_dir_cache_if_present(
         mut out,
+        only_ids,
+        compute_sizes,
         "cargoSources",
         "Cargo Extracted Sources & Git Checkouts",
         "Extracted crate sources and git checkouts (re-extracted on demand)",
@@ -100,6 +123,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
     }
     push_dir_cache_if_present(
         mut out,
+        only_ids,
+        compute_sizes,
         "npmCache",
         "npm Cache",
         "",
@@ -116,6 +141,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
     }
     push_dir_cache_if_present(
         mut out,
+        only_ids,
+        compute_sizes,
         "pnpmStore",
         "pnpm Content-Addressable Store",
         "",
@@ -132,6 +159,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
     }
     push_dir_cache_if_present(
         mut out,
+        only_ids,
+        compute_sizes,
         "yarnCache",
         "Yarn Cache",
         "",
@@ -141,6 +170,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
 
     push_dir_cache_if_present(
         mut out,
+        only_ids,
+        compute_sizes,
         "gradleCache",
         "Gradle Global Cache",
         "",
@@ -150,6 +181,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
 
     push_dir_cache_if_present(
         mut out,
+        only_ids,
+        compute_sizes,
         "mavenCache",
         "Maven Local Repository",
         "",
@@ -162,41 +195,43 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
     } else {
         std.path.join(caches, "uv")
     }
-    push_dir_cache_if_present(mut out, "uvCache", "uv Python Cache", "", "Remove ${abbreviate_home(uv_dir)}", [uv_dir])
+    push_dir_cache_if_present(mut out, only_ids, compute_sizes, "uvCache", "uv Python Cache", "", "Remove ${abbreviate_home(uv_dir)}", [uv_dir])
 
     let pip_dir = if std.os.windows() {
         std.path.join(caches, "pip/Cache")
     } else {
         std.path.join(caches, "pip")
     }
-    push_dir_cache_if_present(mut out, "pipCache", "pip Cache", "", "Remove ${abbreviate_home(pip_dir)}", [pip_dir])
+    push_dir_cache_if_present(mut out, only_ids, compute_sizes, "pipCache", "pip Cache", "", "Remove ${abbreviate_home(pip_dir)}", [pip_dir])
 
     let poetry_dir = if std.os.windows() {
         std.path.join(caches, "pypoetry/Cache")
     } else {
         std.path.join(caches, "pypoetry")
     }
-    push_dir_cache_if_present(mut out, "poetryCache", "Poetry Cache", "", "Remove ${abbreviate_home(poetry_dir)}", [poetry_dir])
+    push_dir_cache_if_present(mut out, only_ids, compute_sizes, "poetryCache", "Poetry Cache", "", "Remove ${abbreviate_home(poetry_dir)}", [poetry_dir])
 
     let go_build_dir = std.path.join(caches, "go-build")
-    push_dir_cache_if_present(mut out, "goCache", "Go Build Cache", "", "Remove ${abbreviate_home(go_build_dir)}", [go_build_dir])
+    push_dir_cache_if_present(mut out, only_ids, compute_sizes, "goCache", "Go Build Cache", "", "Remove ${abbreviate_home(go_build_dir)}", [go_build_dir])
 
     let go_mod_dir = std.path.join(env_or("GOPATH", std.path.join(home, "go")), "pkg/mod/cache")
-    push_dir_cache_if_present(mut out, "goModCache", "Go Module Cache", "", "Remove ${abbreviate_home(go_mod_dir)}", [go_mod_dir])
+    push_dir_cache_if_present(mut out, only_ids, compute_sizes, "goModCache", "Go Module Cache", "", "Remove ${abbreviate_home(go_mod_dir)}", [go_mod_dir])
 
     let pw_dir = std.path.join(caches, "ms-playwright")
-    push_dir_cache_if_present(mut out, "playwrightCache", "Playwright Browsers", "", "Remove ${abbreviate_home(pw_dir)}", [pw_dir])
+    push_dir_cache_if_present(mut out, only_ids, compute_sizes, "playwrightCache", "Playwright Browsers", "", "Remove ${abbreviate_home(pw_dir)}", [pw_dir])
 
     let hf_dir = std.path.join(home, ".cache/huggingface/hub")
-    push_dir_cache_if_present(mut out, "huggingFaceCache", "HuggingFace Model Cache", "", "Remove ${abbreviate_home(hf_dir)}", [hf_dir])
+    push_dir_cache_if_present(mut out, only_ids, compute_sizes, "huggingFaceCache", "HuggingFace Model Cache", "", "Remove ${abbreviate_home(hf_dir)}", [hf_dir])
 
     let ollama_dir = std.path.join(home, ".ollama/models")
-    push_dir_cache_if_present(mut out, "ollamaModels", "Ollama Models", "", "Remove ${abbreviate_home(ollama_dir)}", [ollama_dir])
+    push_dir_cache_if_present(mut out, only_ids, compute_sizes, "ollamaModels", "Ollama Models", "", "Remove ${abbreviate_home(ollama_dir)}", [ollama_dir])
 
     // macOS-specific caches
     if std.os.macos() {
         push_dir_cache_if_present(
             mut out,
+            only_ids,
+            compute_sizes,
             "xcodeDerivedData",
             "Xcode DerivedData",
             "Rebuilt automatically by Xcode",
@@ -205,6 +240,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
         )
         push_dir_cache_if_present(
             mut out,
+            only_ids,
+            compute_sizes,
             "xcodeSimulators",
             "Xcode Simulator Caches",
             "",
@@ -213,6 +250,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
         )
         push_dir_cache_if_present(
             mut out,
+            only_ids,
+            compute_sizes,
             "xcodeArchives",
             "Xcode Archives",
             "Historical Xcode app archive builds",
@@ -221,6 +260,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
         )
         push_dir_cache_if_present(
             mut out,
+            only_ids,
+            compute_sizes,
             "cocoapodsCache",
             "CocoaPods Cache",
             "",
@@ -234,6 +275,8 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
         let scoop_cache = std.path.join(env_or("SCOOP", std.path.join(home, "scoop")), "cache")
         push_dir_cache_if_present(
             mut out,
+            only_ids,
+            compute_sizes,
             "scoopCache",
             "Scoop Download Cache",
             "",
@@ -243,7 +286,9 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
     }
 
     // CLI cleanup tasks
-    if find_executable("docker", ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"]) is .Some(_) {
+    if wants_system_id(only_ids, "dockerPrune")
+        && find_executable("docker", ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"]) is .Some(_)
+    {
         out.push(SystemCleanupItem {
             id: "dockerPrune"
             id_str: "dockerPrune"
@@ -256,7 +301,9 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
     }
 
     if !std.os.windows() {
-        if find_executable("brew", ["/opt/homebrew/bin/brew", "/usr/local/bin/brew", "/home/linuxbrew/.linuxbrew/bin/brew"]) is .Some(_) {
+        if wants_system_id(only_ids, "homebrew")
+            && find_executable("brew", ["/opt/homebrew/bin/brew", "/usr/local/bin/brew", "/home/linuxbrew/.linuxbrew/bin/brew"]) is .Some(_)
+        {
             out.push(SystemCleanupItem {
                 id: "homebrew"
                 id_str: "homebrew"
@@ -268,7 +315,9 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
             })
         }
 
-        if find_executable("nix-collect-garbage", ["/nix/var/nix/profiles/default/bin/nix-collect-garbage", "/run/current-system/sw/bin/nix-collect-garbage"]) is .Some(_) {
+        if wants_system_id(only_ids, "nixGc")
+            && find_executable("nix-collect-garbage", ["/nix/var/nix/profiles/default/bin/nix-collect-garbage", "/run/current-system/sw/bin/nix-collect-garbage"]) is .Some(_)
+        {
             out.push(SystemCleanupItem {
                 id: "nixGc"
                 id_str: "nixGC"
@@ -280,7 +329,9 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
             })
         }
 
-        if find_executable("nix", ["/nix/var/nix/profiles/default/bin/nix", "/run/current-system/sw/bin/nix"]) is .Some(_) {
+        if wants_system_id(only_ids, "nixOptimise")
+            && find_executable("nix", ["/nix/var/nix/profiles/default/bin/nix", "/run/current-system/sw/bin/nix"]) is .Some(_)
+        {
             out.push(SystemCleanupItem {
                 id: "nixOptimise"
                 id_str: "nixOptimise"
@@ -294,7 +345,9 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
     }
 
     if std.os.linux() {
-        if find_executable("flatpak", ["/usr/bin/flatpak"]) is .Some(_) {
+        if wants_system_id(only_ids, "flatpakUnused")
+            && find_executable("flatpak", ["/usr/bin/flatpak"]) is .Some(_)
+        {
             out.push(SystemCleanupItem {
                 id: "flatpakUnused"
                 id_str: "flatpakUnused"
@@ -310,72 +363,513 @@ pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { s
     out
 }
 
-pub fn delete_directory(path: str, mode: CleanMode, expected_size: u64) -> CleanupOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
-    if !file_exists(path) {
-        return CleanupOutcome {
-            target: path.clone()
-            freed_bytes: .Some(0u64)
-            moved_to_trash: false
-            succeeded: true
-            detail: "Already clean"
-        }
+pub fn detect_system_items(nix_gc_days: u64) -> Vec<SystemCleanupItem> needs { std.sys.Env, std.sys.Fs, MacBridgeSys } {
+    detect_system_items_filtered(nix_gc_days, [], true)
+}
+
+const DELETE_MAX_EXPAND_DEPTH: u64 = 4u64
+const DELETE_MAX_EXPANDED_DIRS_PER_TARGET: u64 = 64u64
+const DELETE_FILE_CHUNK_SIZE: u64 = 64u64
+const DELETE_FLAT_SPLIT_MIN_FILES: u64 = 128u64
+
+@derive(Eq)
+pub struct DeleteTarget {
+    pub target_name: str
+    pub label: str
+    pub paths: Vec<str>
+    pub expected_size: u64
+    pub is_system_cache: bool = false
+}
+
+enum DeleteUnitKind {
+    RemoveTree { path: str }
+    RemoveFiles { paths: Vec<str> }
+}
+
+struct DeleteUnit {
+    target_idx: u64
+    kind: DeleteUnitKind
+}
+
+struct DeleteBatchState {
+    remaining: Vec<u64>
+    first_errors: Vec<str>
+    outcomes: Vec<CleanupOutcome>
+}
+
+pub fn delete_worker_count() -> u64 needs { std.tasks.Tasks } {
+    let w = std.tasks.Tasks.width()
+    if std.os.macos() {
+        // APFS metadata/journal locks peak around 4-6 concurrent deleters;
+        // higher concurrency contends and slows down on Apple Silicon SSDs.
+        std.num.clamp(w, 2u64, 6u64)
+    } else if std.os.windows() {
+        // NTFS delete-on-close handle churn and antivirus minifilter latency
+        // benefit from oversubscribing cores up to 16 workers.
+        std.num.clamp(w * 2u64, 4u64, 16u64)
+    } else {
+        // Linux VFS locks per-directory (i_rwsem), so distinct subtrees scale
+        // cleanly with CPU count up to 16 workers.
+        std.num.clamp(w, 2u64, 16u64)
     }
-    match mode {
-        .MoveToTrash => {
-            let res = try {
-                move_to_trash(path)?
-                ""
-            } catch {
-                e => e.message
+}
+
+fn split_flat_files_in_dir() -> bool {
+    // On macOS (APFS) and Windows (NTFS), unlinking chunks of files in a single
+    // large flat directory (e.g. target/debug/deps) in parallel yields ~2x-5x
+    // speedups. On Linux, VFS serializes same-directory unlinks on one i_rwsem,
+    // so keeping a flat directory's files on a single worker avoids lock bouncing.
+    std.os.macos() || std.os.windows()
+}
+
+fn push_file_units(target_idx: u64, move files: Vec<str>, mut units: Vec<DeleteUnit>) {
+    if files.is_empty() { return }
+    if split_flat_files_in_dir() && files.len() >= DELETE_FLAT_SPLIT_MIN_FILES {
+        let i: u64 = 0u64
+        while i < files.len() {
+            let end = std.num.min(i + DELETE_FILE_CHUNK_SIZE, files.len())
+            let chunk: Vec<str> = []
+            for j in i..end {
+                chunk.push(files[j].clone())
             }
-            if res.is_empty() {
-                CleanupOutcome {
-                    target: path.clone()
-                    freed_bytes: .Some(expected_size)
-                    moved_to_trash: true
-                    succeeded: true
-                    detail: if std.os.windows() {
-                        "Moved to Recycle Bin (empty Recycle Bin to reclaim space)"
-                    } else {
-                        "Moved to Trash (empty Trash to reclaim space)"
-                    }
-                }
-            } else {
-                CleanupOutcome {
-                    target: path.clone()
-                    freed_bytes: .None
-                    moved_to_trash: false
-                    succeeded: false
-                    detail: res
-                }
-            }
+            units.push(DeleteUnit {
+                target_idx
+                kind: .RemoveFiles { paths: chunk }
+            })
+            i = end
         }
-        .DeletePermanently => {
-            let err = try {
+    } else {
+        units.push(DeleteUnit {
+            target_idx
+            kind: .RemoveFiles { paths: files }
+        })
+    }
+}
+
+fn is_container_dir_name(name: str) -> bool {
+    // Expand pnpm stores and scoped package namespaces (e.g. @aws-sdk, @types)
+    // even after hitting the breadth target so one container does not stall a worker.
+    name == ".pnpm" || name.starts_with("@")
+}
+
+fn plan_dir_tree(
+    target_idx: u64,
+    root_path: str,
+    goal_subtrees: u64,
+    mut units: Vec<DeleteUnit>,
+) -> bool needs { std.sys.Fs } {
+    let start_len = units.len()
+    let level: Vec<str> = [root_path.clone()]
+    let depth: u64 = 0u64
+    let expanded_dirs: u64 = 0u64
+    let root_expanded = false
+
+    while !level.is_empty() {
+        if depth >= DELETE_MAX_EXPAND_DEPTH || expanded_dirs >= DELETE_MAX_EXPANDED_DIRS_PER_TARGET {
+            for d in level {
+                units.push(DeleteUnit {
+                    target_idx
+                    kind: .RemoveTree { path: d.clone() }
+                })
+            }
+            break
+        }
+
+        let breadth_reached = root_expanded && level.len() >= goal_subtrees
+        let to_expand: Vec<str> = if breadth_reached {
+            let containers: Vec<str> = []
+            for d in level {
+                if depth <= 2u64 && is_container_dir_name(path_file_name(d)) {
+                    containers.push(d.clone())
+                } else {
+                    units.push(DeleteUnit {
+                        target_idx
+                        kind: .RemoveTree { path: d.clone() }
+                    })
+                }
+            }
+            containers
+        } else {
+            level
+        }
+        if to_expand.is_empty() {
+            break
+        }
+
+        let next_level: Vec<str> = []
+        for d in to_expand {
+            if expanded_dirs >= DELETE_MAX_EXPANDED_DIRS_PER_TARGET {
+                units.push(DeleteUnit {
+                    target_idx
+                    kind: .RemoveTree { path: d.clone() }
+                })
+                continue
+            }
+
+            // Always lstat before listing so we never follow a symlink into an external directory.
+            let st_opt: Option<std.sys.Stat> = try {
+                .Some(std.sys.Fs.lstat(d)?)
+            } catch {
+                e => {
+                    if !(e.kind is .NotFound) {
+                        units.push(DeleteUnit {
+                            target_idx
+                            kind: .RemoveTree { path: d.clone() }
+                        })
+                    }
+                    .None
+                }
+            }
+            let st = match st_opt {
+                .Some(s) => s
+                .None => continue
+            }
+            if !(st.kind is .Dir) {
+                units.push(DeleteUnit {
+                    target_idx
+                    kind: .RemoveTree { path: d.clone() }
+                })
+                continue
+            }
+
+            let entries_opt: Option<Vec<std.sys.DirEntry>> = try {
+                .Some(std.sys.Fs.list(d)?)
+            } catch {
+                e => {
+                    if !(e.kind is .NotFound) {
+                        units.push(DeleteUnit {
+                            target_idx
+                            kind: .RemoveTree { path: d.clone() }
+                        })
+                    }
+                    .None
+                }
+            }
+            let entries = match entries_opt {
+                .Some(es) => es
+                .None => continue
+            }
+
+            let child_dirs: Vec<str> = []
+            let child_files: Vec<str> = []
+            let child_other: Vec<str> = []
+            for ent in entries {
+                let child = std.path.join(d, ent.name)
+                match ent.kind {
+                    .Dir => child_dirs.push(child)
+                    .File | .Symlink => child_files.push(child)
+                    .Other => child_other.push(child)
+                }
+            }
+
+            if depth == 0u64
+                && !root_expanded
+                && child_dirs.is_empty()
+                && child_other.is_empty()
+                && child_files.len() < DELETE_FLAT_SPLIT_MIN_FILES
+            {
+                units.push(DeleteUnit {
+                    target_idx
+                    kind: .RemoveTree { path: d.clone() }
+                })
+                return false
+            }
+
+            expanded_dirs += 1u64
+            root_expanded = true
+            for o in child_other {
+                units.push(DeleteUnit {
+                    target_idx
+                    kind: .RemoveTree { path: o.clone() }
+                })
+            }
+            for cd in child_dirs {
+                next_level.push(cd.clone())
+            }
+            push_file_units(target_idx, move child_files, mut units)
+        }
+
+        level = next_level
+        depth += 1u64
+    }
+
+    if units.len() == start_len {
+        units.push(DeleteUnit {
+            target_idx
+            kind: .RemoveTree { path: root_path.clone() }
+        })
+        return false
+    }
+
+    root_expanded
+}
+
+fn execute_delete_unit(unit: DeleteUnit) -> str needs { std.sys.Fs } {
+    match unit.kind {
+        .RemoveTree { path } => {
+            try {
                 std.sys.Fs.remove_tree(path)?
                 ""
             } catch {
-                e => io_err_msg(e)
+                e => if e.kind is .NotFound { "" } else { io_err_msg(e) }
             }
-            if err.is_empty() {
-                CleanupOutcome {
-                    target: path.clone()
-                    freed_bytes: .Some(expected_size)
-                    moved_to_trash: false
-                    succeeded: true
-                    detail: "Deleted permanently"
+        }
+        .RemoveFiles { paths } => {
+            let first_err = ""
+            for p in paths {
+                let err = try {
+                    std.sys.Fs.remove(p)?
+                    ""
+                } catch {
+                    e => {
+                        if e.kind is .NotFound {
+                            ""
+                        } else {
+                            try {
+                                std.sys.Fs.remove_tree(p)?
+                                ""
+                            } catch {
+                                e2 => if e2.kind is .NotFound { "" } else { io_err_msg(e2) }
+                            }
+                        }
+                    }
                 }
-            } else {
-                CleanupOutcome {
-                    target: path.clone()
-                    freed_bytes: .None
-                    moved_to_trash: false
-                    succeeded: false
-                    detail: err
+                if first_err.is_empty() && !err.is_empty() {
+                    first_err = err
                 }
+            }
+            first_err
+        }
+    }
+}
+
+fn remove_cleanup_roots(roots: Vec<str>) -> str needs { std.sys.Fs } {
+    let first_err = ""
+    for root in roots {
+        let err = try {
+            std.sys.Fs.remove_tree(root)?
+            ""
+        } catch {
+            e => if e.kind is .NotFound { "" } else { io_err_msg(e) }
+        }
+        if first_err.is_empty() && !err.is_empty() {
+            first_err = err
+        }
+    }
+    first_err
+}
+
+fn build_delete_outcome(target: DeleteTarget, err: str) -> CleanupOutcome {
+    if err.is_empty() {
+        CleanupOutcome {
+            target: target.target_name.clone()
+            freed_bytes: .Some(target.expected_size)
+            succeeded: true
+            detail: if target.is_system_cache { "Cleaned" } else { "Deleted" }
+        }
+    } else {
+        CleanupOutcome {
+            target: target.target_name.clone()
+            freed_bytes: .None
+            succeeded: false
+            detail: err.clone()
+        }
+    }
+}
+
+fn run_delete_unit(
+    unit: DeleteUnit,
+    targets: Vec<DeleteTarget>,
+    cleanup_roots: Vec<Vec<str>>,
+    state_mu: view std.sync.Mutex<DeleteBatchState>,
+    progress_mu: view std.sync.Mutex<u64>,
+    progress_req_id: str,
+    progress_total: u64,
+) needs { std.sys.Fs, std.sys.Stdio } {
+    let tidx = unit.target_idx
+    let unit_err = execute_delete_unit(unit)
+
+    let finished_target = state_mu.with { mut st =>
+        if !unit_err.is_empty() && st.first_errors[tidx].is_empty() {
+            st.first_errors[tidx] = unit_err.clone()
+        }
+        st.remaining[tidx] -= 1u64
+        st.remaining[tidx] == 0u64
+    }
+
+    if finished_target {
+        let root_err = remove_cleanup_roots(cleanup_roots[tidx])
+        state_mu.with { mut st =>
+            if !root_err.is_empty() && st.first_errors[tidx].is_empty() {
+                st.first_errors[tidx] = root_err.clone()
+            }
+            let final_err = st.first_errors[tidx].clone()
+            st.outcomes[tidx] = build_delete_outcome(targets[tidx], final_err)
+        }
+        if !progress_req_id.is_empty() {
+            progress_mu.with { mut done =>
+                done += 1u64
+                emit_worker_progress(
+                    "clean",
+                    progress_req_id,
+                    "{${ju64_field("done", done)},${ju64_field("total", progress_total)},${jstr_field("message", "Cleaned ($done/$progress_total): ${targets[tidx].label}")}}",
+                )
             }
         }
     }
+}
+
+pub fn delete_directories_parallel(
+    targets: Vec<DeleteTarget>,
+    progress_req_id: str,
+    progress_total: u64,
+) -> Vec<CleanupOutcome> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let n_targets = targets.len()
+    if n_targets == 0u64 { return [] }
+
+    let workers = delete_worker_count()
+    let goal_subtrees = std.num.max(16u64, (workers * 8u64) / n_targets)
+
+    let units: Vec<DeleteUnit> = []
+    let remaining: Vec<u64> = []
+    let first_errors: Vec<str> = []
+    let cleanup_roots: Vec<Vec<str>> = []
+    let outcomes: Vec<CleanupOutcome> = []
+    let pre_completed: u64 = 0u64
+
+    for i in 0..n_targets {
+        let target = targets[i]
+        let before = units.len()
+        let roots_for_target: Vec<str> = []
+        let plan_err = ""
+        let any_existing = false
+
+        for p in target.paths {
+            let st_opt: Option<std.sys.Stat> = try {
+                .Some(std.sys.Fs.lstat(p)?)
+            } catch {
+                e => {
+                    if !(e.kind is .NotFound) && plan_err.is_empty() {
+                        plan_err = if target.is_system_cache { "$p: ${io_err_msg(e)}" } else { io_err_msg(e) }
+                    }
+                    .None
+                }
+            }
+            let st = match st_opt {
+                .Some(s) => s
+                .None => continue
+            }
+            any_existing = true
+            if st.kind is .Dir {
+                if plan_dir_tree(i, p, goal_subtrees, mut units) {
+                    roots_for_target.push(p.clone())
+                }
+            } else {
+                units.push(DeleteUnit {
+                    target_idx: i
+                    kind: .RemoveTree { path: p.clone() }
+                })
+            }
+        }
+
+        let added = units.len() - before
+        remaining.push(added)
+        first_errors.push(plan_err.clone())
+        cleanup_roots.push(roots_for_target)
+
+        if added == 0u64 {
+            pre_completed += 1u64
+            if !plan_err.is_empty() {
+                outcomes.push(build_delete_outcome(target, plan_err))
+            } else if !any_existing {
+                outcomes.push(CleanupOutcome {
+                    target: target.target_name.clone()
+                    freed_bytes: .Some(0u64)
+                    succeeded: true
+                    detail: "Already clean"
+                })
+            } else {
+                outcomes.push(build_delete_outcome(target, ""))
+            }
+            if !progress_req_id.is_empty() {
+                emit_worker_progress(
+                    "clean",
+                    progress_req_id,
+                    "{${ju64_field("done", pre_completed)},${ju64_field("total", progress_total)},${jstr_field("message", "Cleaned ($pre_completed/$progress_total): ${target.label}")}}",
+                )
+            }
+        } else {
+            outcomes.push(CleanupOutcome {
+                target: target.target_name.clone()
+                freed_bytes: .None
+                succeeded: false
+                detail: ""
+            })
+        }
+    }
+
+    if units.is_empty() {
+        return outcomes
+    }
+
+    if !progress_req_id.is_empty() {
+        let active_targets = n_targets - pre_completed
+        let start_msg = if active_targets == 1u64 {
+            let first_label = targets[0].label.clone()
+            for i in 0..n_targets {
+                if remaining[i] > 0u64 {
+                    first_label = targets[i].label.clone()
+                    break
+                }
+            }
+            "Cleaning (${pre_completed + 1u64}/$progress_total): $first_label..."
+        } else {
+            "Cleaning $active_targets folder(s) in parallel..."
+        }
+        emit_worker_progress(
+            "clean",
+            progress_req_id,
+            "{${ju64_field("done", pre_completed)},${ju64_field("total", progress_total)},${jstr_field("message", start_msg)}}",
+        )
+    }
+
+    let state_mu = std.sync.Mutex.new(DeleteBatchState {
+        remaining
+        first_errors
+        outcomes
+    })
+    let progress_mu = std.sync.Mutex.new(pre_completed)
+
+    std.tasks.for_n_unordered(units.len(), workers, |idx| -> () {
+        run_delete_unit(
+            units[idx],
+            targets,
+            cleanup_roots,
+            state_mu,
+            progress_mu,
+            progress_req_id,
+            progress_total,
+        )
+    })
+
+    let _ = std.sync.Mutex.into_inner(move progress_mu)
+    let final_state = std.sync.Mutex.into_inner(move state_mu)
+    final_state.outcomes
+}
+
+pub fn delete_directory(path: str, expected_size: u64) -> CleanupOutcome needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let outcomes = delete_directories_parallel(
+        [DeleteTarget {
+            target_name: path.clone()
+            label: path.clone()
+            paths: [path.clone()]
+            expected_size
+            is_system_cache: false
+        }],
+        "",
+        1u64,
+    )
+    outcomes[0].clone()
 }
 
 fn run_host_cmd(exe: str, args: Vec<str>) -> RunResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
@@ -387,37 +881,20 @@ fn run_host_cmd(exe: str, args: Vec<str>) -> RunResult needs { std.sys.Env, std.
     run_capturing(exe, args, "")?
 }
 
-pub fn run_system_cleanup(item: SystemCleanupItem, mode: CleanMode, nix_gc_days: u64) -> CleanupOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+pub fn run_system_cleanup(item: SystemCleanupItem, nix_gc_days: u64) -> CleanupOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     if !item.is_cli_task {
-        let freed: u64 = 0
-        let errors: Vec<str> = []
-        let any_trashed = false
-        for p in item.paths {
-            let sz = directory_size_info(p).size_bytes
-            let o = delete_directory(p, mode, sz)
-            if o.succeeded {
-                freed += o.freed_bytes ?? 0u64
-                if o.moved_to_trash { any_trashed = true }
-            } else {
-                errors.push("$p: ${o.detail}")
-            }
-        }
-        if errors.is_empty() {
-            return CleanupOutcome {
-                target: item.title.clone()
-                freed_bytes: .Some(if freed > 0u64 { freed } else { item.estimated_size_bytes ?? 0u64 })
-                moved_to_trash: any_trashed
-                succeeded: true
-                detail: if any_trashed { "Moved to Trash" } else { "Cleaned" }
-            }
-        }
-        return CleanupOutcome {
-            target: item.title.clone()
-            freed_bytes: .None
-            moved_to_trash: false
-            succeeded: false
-            detail: std.text.join(errors, "; ")
-        }
+        let outcomes = delete_directories_parallel(
+            [DeleteTarget {
+                target_name: item.title.clone()
+                label: item.title.clone()
+                paths: item.paths.clone()
+                expected_size: item.estimated_size_bytes ?? 0u64
+                is_system_cache: true
+            }],
+            "",
+            1u64,
+        )
+        return outcomes[0].clone()
     }
 
     if item.id == "homebrew" {

@@ -16,7 +16,7 @@ internal static class Dialogs
         var body = new StackPanel { Spacing = 10, MinWidth = 440 };
         body.Children.Add(new TextBlock
         {
-            Text = $"Estimated size: {FormatHelpers.FormatBytes(win.SelectedBytes())}. Mode: {win.Config.CleanModeDisplayName}.",
+            Text = $"Estimated size: {FormatHelpers.FormatBytes(win.SelectedBytes())}.",
             TextWrapping = TextWrapping.Wrap
         });
 
@@ -61,9 +61,7 @@ internal static class Dialogs
 
         body.Children.Add(new TextBlock
         {
-            Text = win.Config.IsPermanentDelete
-                ? "Permanent deletion cannot be undone."
-                : "Folders and directory caches move to Recycle Bin (empty Recycle Bin to reclaim disk space). CLI tasks run immediately.",
+            Text = "Permanent deletion cannot be undone.",
             TextWrapping = TextWrapping.Wrap,
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         });
@@ -73,7 +71,7 @@ internal static class Dialogs
             XamlRoot = win.Content.XamlRoot,
             Title = $"Clean {artifacts.Count} folder(s) and {sysItems.Count} system task(s)?",
             Content = body,
-            PrimaryButtonText = win.Config.CleanModeDisplayName,
+            PrimaryButtonText = "Delete",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close
         };
@@ -197,17 +195,6 @@ internal static class Dialogs
 
         // 3. Cleanup
         root.Children.Add(SectionHeading("Cleanup"));
-        var modeCombo = new ComboBox { Header = "Cleanup mode", HorizontalAlignment = HorizontalAlignment.Stretch };
-        modeCombo.Items.Add("Move to Recycle Bin");
-        modeCombo.Items.Add("Delete Permanently");
-        modeCombo.SelectedIndex = win.Config.IsPermanentDelete ? 1 : 0;
-        modeCombo.SelectionChanged += (_, _) =>
-        {
-            win.Config.CleanMode = modeCombo.SelectedIndex == 1 ? "deletePermanently" : "moveToTrash";
-            _ = win.PersistConfigAsync();
-            win.RefreshUi();
-        };
-        root.Children.Add(modeCombo);
 
         var staleToggle = new ToggleSwitch
         {
@@ -242,7 +229,7 @@ internal static class Dialogs
 
         var autoCargoToggle = new ToggleSwitch
         {
-            Header = "Automatically clean Cargo builds (moves stale target/ dirs to Recycle Bin)",
+            Header = "Automatically clean Cargo builds (deletes stale target/ dirs)",
             IsOn = win.Config.AutoClean.CargoEnabled
         };
         autoCargoToggle.Toggled += (_, _) =>

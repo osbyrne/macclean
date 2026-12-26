@@ -17,7 +17,7 @@ public sealed partial class MainWindow : Window
 
     internal AppConfig Config = new();
     internal List<string> SuggestedFolders = [];
-    internal string AppVersion = "0.8.1";
+    internal string AppVersion = "0.9.0";
     internal string InstallChannel = "windowsMsi";
     internal string InstallChannelDisplayName = "Windows Installer";
     internal bool SupportsInAppInstall = true;
@@ -30,7 +30,6 @@ public sealed partial class MainWindow : Window
 
     internal bool IsScanning;
     internal bool IsCleaning;
-    internal bool LastCleanupTrashed;
     internal string StatusMessage = "Ready to scan";
 
     internal string SearchQuery = "";
@@ -326,7 +325,6 @@ public sealed partial class MainWindow : Window
     {
         if (IsCleaning || !HasSelection()) return;
         IsCleaning = true;
-        LastCleanupTrashed = false;
         StatusMessage = "Cleaning selected items...";
         RefreshUi();
 
@@ -339,20 +337,28 @@ public sealed partial class MainWindow : Window
                 ["sizeBytes"] = a.SizeBytes
             })
             .ToList();
-        var sysIds = SystemItems
+        var selectedSys = SystemItems
             .Where(i => i.IsAvailable && i.IsSelected)
-            .Select(i => i.Id)
             .ToList();
+        var sysIds = selectedSys.Select(i => i.Id).ToList();
+        var sysSizes = new Dictionary<string, ulong>();
+        foreach (var item in selectedSys)
+        {
+            if (item.EstimatedSizeBytes.HasValue)
+            {
+                sysSizes[item.Id] = item.EstimatedSizeBytes.Value;
+            }
+        }
 
         try
         {
-            var (payload, message) = await Core.CallDecodedAsync<WorkerCleanPayload>(
+            var (_, message) = await Core.CallDecodedAsync<WorkerCleanPayload>(
                 "clean",
                 new Dictionary<string, object?>
                 {
                     ["artifacts"] = artifacts,
                     ["systemIds"] = sysIds,
-                    ["cleanMode"] = Config.CleanMode
+                    ["systemSizes"] = sysSizes
                 },
                 onProgress: data =>
                 {
@@ -374,7 +380,6 @@ public sealed partial class MainWindow : Window
                 });
 
             IsCleaning = false;
-            LastCleanupTrashed = payload.AnyTrashed;
             StatusMessage = message;
             RefreshUi();
             _ = ScanNowAsync();
@@ -549,13 +554,6 @@ public sealed partial class MainWindow : Window
 
     private void OnRescanClicked(object sender, RoutedEventArgs e) => _ = ScanNowAsync();
 
-    private void OnCancelClicked(object sender, RoutedEventArgs e)
-    {
-        StatusMessage = "Cancelling...";
-        RefreshUi();
-        _ = Core.CallAsync("cancel", new Dictionary<string, object?> { ["target"] = "active" });
-    }
-
     private async void OnSettingsClicked(object sender, RoutedEventArgs e)
     {
         await Dialogs.ShowSettingsAsync(this);
@@ -569,18 +567,6 @@ public sealed partial class MainWindow : Window
     private void OnLowDiskDismissed(InfoBar sender, object args)
     {
         LowDiskBannerDismissed = true;
-    }
-
-    private void OnCleanModeToggleClicked(object sender, RoutedEventArgs e)
-    {
-        Config.CleanMode = Config.IsPermanentDelete ? "moveToTrash" : "deletePermanently";
-        _ = PersistConfigAsync();
-        RefreshUi();
-    }
-
-    private void OnOpenTrashClicked(object sender, RoutedEventArgs e)
-    {
-        _ = Core.CallAsync("open_trash");
     }
 
     private async void OnCleanSelectedClicked(object sender, RoutedEventArgs e)
@@ -643,11 +629,10 @@ public sealed partial class MainWindow : Window
         SelectedSummaryText.Text = selectedCount > 0
             ? $"{FormatHelpers.FormatBytes(selectedBytes)} selected ({selectedCount} item{(selectedCount == 1 ? "" : "s")})"
             : $"{FormatHelpers.FormatBytes(0)} selected";
-        CleanModeButton.Content = Config.CleanModeDisplayName;
 
         if (DiskSpace is not null)
         {
-            DiskFreeText.Text = Config.IsPermanentDelete && selectedBytes > 0
+            DiskFreeText.Text = selectedBytes > 0
                 ? $"{FormatHelpers.FormatBytes(DiskSpace.AvailableBytes)} -> {FormatHelpers.FormatBytes(DiskSpace.AvailableBytes + selectedBytes)} free"
                 : $"{FormatHelpers.FormatBytes(DiskSpace.AvailableBytes)} free";
             DiskFreeText.Visibility = Visibility.Visible;
@@ -673,7 +658,6 @@ public sealed partial class MainWindow : Window
             ScheduleHintText.Visibility = Visibility.Collapsed;
         }
 
-        OpenTrashButton.Visibility = LastCleanupTrashed && !IsCleaning ? Visibility.Visible : Visibility.Collapsed;
         CleanSelectedButton.Content = IsCleaning ? "Cleaning..." : "Clean Selected";
         CleanSelectedButton.IsEnabled = HasSelection() && !busy;
 

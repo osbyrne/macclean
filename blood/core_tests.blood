@@ -36,7 +36,6 @@ test "config round trips to disk" {
                 nix_gc_days: 30u64
             }
             pinned_repo_paths: ["/tmp/code/pinned"]
-            clean_mode: .DeletePermanently
             show_stale_only: false
             notifications: NotificationConfig {
                 enabled: true
@@ -187,4 +186,204 @@ test "autoclean targets only stale unpinned rust artifacts" {
     let targets = cargo_auto_clean_targets([stale_rust, pinned_rust, js_repo])
     assert targets.len() == 1u64
     assert targets[0].path == "/tmp/rust/target"
+}
+
+fn write_test_file(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(content)
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateTrunc)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes.view_of())?
+}
+
+test "parallel deletion handles nested, flat, empty, missing, and multi-path targets in order" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let w = delete_worker_count()
+        assert w >= 2u64 && w <= 16u64
+
+        let tmp = std.r#test.TempDir.with_prefix("macclean-pardel-")?
+        let dir = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+
+        // Target 0: Cargo-like nested tree (subtrees + flat deps dir with >128 files)
+        let cargo_target = std.path.join(dir, "target")
+        let deps = std.path.join(cargo_target, "debug/deps")
+        std.sys.Fs.make_dir_all(deps)?
+        for i in 0..160u64 {
+            write_test_file(std.path.join(deps, "crate_$i.rlib"), "rlib")?
+        }
+        for i in 0..24u64 {
+            let bdir = std.path.join(cargo_target, "debug/build/pkg-$i")
+            std.sys.Fs.make_dir_all(bdir)?
+            write_test_file(std.path.join(bdir, "out.rs"), "fn main() {}")?
+        }
+
+        // Target 1: node_modules with scoped packages
+        let nm = std.path.join(dir, "node_modules")
+        for i in 0..20u64 {
+            let pkg = std.path.join(nm, "@scope/pkg-$i")
+            std.sys.Fs.make_dir_all(pkg)?
+            write_test_file(std.path.join(pkg, "index.js"), "module.exports = 1;")?
+        }
+
+        // Target 2: missing path
+        let missing = std.path.join(dir, "does-not-exist")
+
+        // Target 3: empty dir
+        let empty_dir = std.path.join(dir, "empty")
+        std.sys.Fs.make_dir_all(empty_dir)?
+
+        // Target 4: multi-path system cache
+        let cache_a = std.path.join(dir, "cache-src")
+        let cache_b = std.path.join(dir, "cache-git")
+        std.sys.Fs.make_dir_all(std.path.join(cache_a, "crate-a"))?
+        std.sys.Fs.make_dir_all(std.path.join(cache_b, "repo-b"))?
+        write_test_file(std.path.join(cache_a, "crate-a/lib.rs"), "")?
+        write_test_file(std.path.join(cache_b, "repo-b/lib.rs"), "")?
+
+        let targets: Vec<DeleteTarget> = [
+            DeleteTarget { target_name: cargo_target.clone(), label: "target", paths: [cargo_target.clone()], expected_size: 1000u64, is_system_cache: false },
+            DeleteTarget { target_name: nm.clone(), label: "node_modules", paths: [nm.clone()], expected_size: 2000u64, is_system_cache: false },
+            DeleteTarget { target_name: missing.clone(), label: "missing", paths: [missing.clone()], expected_size: 500u64, is_system_cache: false },
+            DeleteTarget { target_name: empty_dir.clone(), label: "empty", paths: [empty_dir.clone()], expected_size: 0u64, is_system_cache: false },
+            DeleteTarget { target_name: "Cargo Sources", label: "Cargo Sources", paths: [cache_a.clone(), cache_b.clone()], expected_size: 3000u64, is_system_cache: true },
+        ]
+
+        let outcomes = delete_directories_parallel(targets, "", 5u64)
+        assert outcomes.len() == 5u64
+
+        assert outcomes[0].succeeded && outcomes[0].target == cargo_target && outcomes[0].freed_bytes == .Some(1000u64)
+        assert outcomes[1].succeeded && outcomes[1].target == nm && outcomes[1].freed_bytes == .Some(2000u64)
+        assert outcomes[2].succeeded && outcomes[2].detail == "Already clean" && outcomes[2].freed_bytes == .Some(0u64)
+        assert outcomes[3].succeeded && outcomes[3].target == empty_dir
+        assert outcomes[4].succeeded && outcomes[4].target == "Cargo Sources" && outcomes[4].detail == "Cleaned"
+
+        assert !file_exists(cargo_target)
+        assert !file_exists(nm)
+        assert !file_exists(empty_dir)
+        assert !file_exists(cache_a)
+        assert !file_exists(cache_b)
+    }
+}
+
+test "parallel deletion unlinks symlinks without following them" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("macclean-symlink-")?
+        let dir = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+
+        let outside = std.path.join(dir, "outside")
+        let secret = std.path.join(outside, "secret.txt")
+        std.sys.Fs.make_dir_all(outside)?
+        write_test_file(secret, "do-not-delete")?
+
+        // Target 0: directory containing symlinks to outside dir and file
+        let nm = std.path.join(dir, "node_modules")
+        std.sys.Fs.make_dir_all(std.path.join(nm, "real-pkg"))?
+        write_test_file(std.path.join(nm, "real-pkg/index.js"), "ok")?
+        std.sys.Fs.symlink(outside, std.path.join(nm, "linked-dir"))?
+        std.sys.Fs.symlink(secret, std.path.join(nm, "linked-file"))?
+
+        // Target 1: root itself is a symlink to outside dir
+        let root_link = std.path.join(dir, "root-link")
+        std.sys.Fs.symlink(outside, root_link)?
+
+        let outcomes = delete_directories_parallel(
+            [
+                DeleteTarget { target_name: nm.clone(), label: "node_modules", paths: [nm.clone()], expected_size: 100u64 },
+                DeleteTarget { target_name: root_link.clone(), label: "root-link", paths: [root_link.clone()], expected_size: 100u64 },
+            ],
+            "",
+            2u64,
+        )
+        assert outcomes.len() == 2u64
+        assert outcomes[0].succeeded
+        assert outcomes[1].succeeded
+        assert !file_exists(nm)
+        assert !file_exists(root_link)
+        assert file_exists(outside)
+        assert file_exists(secret)
+        assert std.sys.Fs.read_text(secret)? == "do-not-delete"
+    }
+}
+
+test "clean_cargo_stale deletes multiple stale targets in parallel" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("macclean-autoclean-")?
+        let dir = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+
+        let t1 = std.path.join(dir, "r1/target")
+        let t2 = std.path.join(dir, "r2/target")
+        let pinned_t = std.path.join(dir, "r3/target")
+        std.sys.Fs.make_dir_all(std.path.join(t1, "debug"))?
+        std.sys.Fs.make_dir_all(std.path.join(t2, "release"))?
+        std.sys.Fs.make_dir_all(std.path.join(pinned_t, "debug"))?
+        write_test_file(std.path.join(t1, "debug/app"), "bin1")?
+        write_test_file(std.path.join(t2, "release/app"), "bin2")?
+        write_test_file(std.path.join(pinned_t, "debug/app"), "keep")?
+
+        let repos: Vec<RepoGroup> = [
+            RepoGroup {
+                id: std.path.join(dir, "r1"), root_path: std.path.join(dir, "r1"), display_name: "r1", parent_path: dir.clone(),
+                last_activity_secs: 0u64, days_since_activity: 40u64, is_pinned: false,
+                artifacts: [ArtifactItem { id: t1.clone(), path: t1.clone(), relative_path: "target", kind: .Rust, size_bytes: 100u64, is_stale: true, is_selected: true }],
+            },
+            RepoGroup {
+                id: std.path.join(dir, "r2"), root_path: std.path.join(dir, "r2"), display_name: "r2", parent_path: dir.clone(),
+                last_activity_secs: 0u64, days_since_activity: 40u64, is_pinned: false,
+                artifacts: [ArtifactItem { id: t2.clone(), path: t2.clone(), relative_path: "target", kind: .Rust, size_bytes: 200u64, is_stale: true, is_selected: true }],
+            },
+            RepoGroup {
+                id: std.path.join(dir, "r3"), root_path: std.path.join(dir, "r3"), display_name: "r3", parent_path: dir.clone(),
+                last_activity_secs: 0u64, days_since_activity: 40u64, is_pinned: true,
+                artifacts: [ArtifactItem { id: pinned_t.clone(), path: pinned_t.clone(), relative_path: "target", kind: .Rust, size_bytes: 300u64, is_stale: true, is_selected: false }],
+            },
+        ]
+
+        let report = clean_cargo_stale(repos, false)
+        assert report.deleted_count == 2u64
+        assert report.failed_count == 0u64
+        assert report.deleted_bytes == 300u64
+        assert !file_exists(t1)
+        assert !file_exists(t2)
+        assert file_exists(pinned_t)
+    }
+}
+
+test "parallel deletion expands pnpm and scoped containers past breadth cap" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("macclean-pnpm-")?
+        let dir = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+
+        let nm = std.path.join(dir, "node_modules")
+        // Create 60 top-level packages (exceeding goal_subtrees) plus .pnpm and @aws-sdk containers
+        for i in 0..60u64 {
+            let p = std.path.join(nm, "tiny-$i")
+            std.sys.Fs.make_dir_all(p)?
+            write_test_file(std.path.join(p, "index.js"), "1")?
+        }
+        for i in 0..25u64 {
+            let p = std.path.join(nm, ".pnpm/pkg@$i/node_modules/pkg")
+            std.sys.Fs.make_dir_all(p)?
+            write_test_file(std.path.join(p, "index.js"), "2")?
+        }
+        for i in 0..15u64 {
+            let p = std.path.join(nm, "@aws-sdk/client-$i")
+            std.sys.Fs.make_dir_all(p)?
+            write_test_file(std.path.join(p, "index.js"), "3")?
+        }
+
+        let outcome = delete_directory(nm.clone(), 4096u64)
+        assert outcome.succeeded
+        assert !file_exists(nm)
+    }
+}
+
+test "detect_system_items_filtered skips non-requested ids" {
+    provide { std.sys.Host, MacBridgeSys } {
+        let items = detect_system_items_filtered(14u64, ["__nonexistent_system_id__"], false)
+        assert items.is_empty()
+    }
 }

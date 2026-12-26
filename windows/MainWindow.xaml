@@ -60,7 +60,6 @@
                     Visibility="Collapsed"
                     VerticalAlignment="Center">
                     <ProgressRing x:Name="BusyRing" Width="18" Height="18" IsActive="False" />
-                    <Button Content="Cancel" Click="OnCancelClicked" />
                 </StackPanel>
 
                 <Button
@@ -123,12 +122,6 @@
                         Style="{StaticResource BodyStrongTextBlockStyle}"
                         VerticalAlignment="Center" />
 
-                    <Button
-                        x:Name="CleanModeButton"
-                        Content="Move to Recycle Bin"
-                        ToolTipService.ToolTip="Click to toggle Move to Recycle Bin / Delete Permanently"
-                        Click="OnCleanModeToggleClicked" />
-
                     <TextBlock
                         x:Name="DiskFreeText"
                         Visibility="Collapsed"
@@ -145,12 +138,6 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <Button
-                        x:Name="OpenTrashButton"
-                        Content="Open Recycle Bin"
-                        Visibility="Collapsed"
-                        Click="OnOpenTrashClicked" />
-
                     <Button
                         x:Name="CleanSelectedButton"
                         Content="Clean Selected"
