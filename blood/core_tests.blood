@@ -433,7 +433,8 @@ test "linked agent worktrees are deduplicated and require review" {
             std.sys.Fs.make_dir_all(std.path.join(repo, "node_modules"))?
             let marker = std.path.join(repo, ".git")
             write_test_file(marker, "gitdir: $admin\n")?
-            write_test_file(std.path.join(admin, "gitdir"), "$marker\n")?
+            let git_path = if std.os.windows() { marker.replace("\\", "/") } else { "$repo/./.git" }
+            write_test_file(std.path.join(admin, "gitdir"), "$git_path\n")?
             write_test_file(std.path.join(repo, "node_modules/mod"), "dep")?
         }
         let now = now_unix_secs() + 10u64 * 86400u64
@@ -445,6 +446,9 @@ test "linked agent worktrees are deduplicated and require review" {
         }
         let overlap = scan_repos_with_worktrees([std.path.join(home, ".t3/worktrees")], ScanThresholds {}, [], now, "", .Some(home.clone()))
         assert overlap.len() == 2u64
+        write_test_file(std.path.join(main, ".git/worktrees/task-.t3/gitdir"), "$main/.git\n")?
+        let remaining = scan_repos_with_worktrees([], ScanThresholds {}, [], now, "", .Some(home.clone()))
+        assert remaining.len() == 1u64 && remaining[0].display_name.contains("Codex")
         exclude_repo(main)?
         assert scan_repos_with_worktrees([], ScanThresholds {}, [], now, "", .Some(home)).is_empty()
     }
