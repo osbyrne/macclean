@@ -146,6 +146,7 @@ pub enum ArtifactKind {
     Android
     Swift
     Python
+    Blood
 }
 
 pub fn artifact_kind_json(kind: ArtifactKind) -> str {
@@ -155,6 +156,7 @@ pub fn artifact_kind_json(kind: ArtifactKind) -> str {
         .Android => "android"
         .Swift => "swift"
         .Python => "python"
+        .Blood => "blood"
     }
 }
 
@@ -165,6 +167,7 @@ pub fn artifact_kind_display_name(kind: ArtifactKind) -> str {
         .Android => "Android"
         .Swift => "Swift"
         .Python => "Python"
+        .Blood => "Blood"
     }
 }
 
@@ -175,6 +178,7 @@ pub fn artifact_kind_default_days(kind: ArtifactKind) -> u64 {
         .Android => 14u64
         .Swift => 14u64
         .Python => 14u64
+        .Blood => 14u64
     }
 }
 
@@ -306,6 +310,7 @@ pub fn threshold_max_age_days(t: ScanThresholds, kind: ArtifactKind) -> u64 {
         .Android => t.android_days
         .Swift => t.swift_days
         .Python => t.python_days
+        .Blood => 14u64
     }
 }
 

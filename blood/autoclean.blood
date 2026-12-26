@@ -47,7 +47,7 @@ pub fn cargo_auto_clean_targets(repos: Vec<RepoGroup>) -> Vec<AutoCleanTarget> {
     for repo in repos {
         if repo.is_pinned { continue }
         for art in repo.artifacts {
-            if art.kind == .Rust && art.is_stale {
+            if art.kind == .Rust && art.is_stale && path_file_name(art.path) == "target" {
                 out.push(AutoCleanTarget {
                     path: art.path.clone()
                     size_bytes: art.size_bytes

@@ -387,3 +387,65 @@ test "detect_system_items_filtered skips non-requested ids" {
         assert items.is_empty()
     }
 }
+
+test "mixed target only exposes verified Cargo profiles and Blood leaves packages alone" {
+    provide { std.sys.Host, MacBridgeSys } {
+        let tmp = std.r#test.TempDir.with_prefix("macclean-mixed-")?
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+        let root = tmp.path().clone()
+        write_test_file(std.path.join(root, "package.blood"), "Package {}")?
+        for dir in ["target/debug/deps", "target/debug/.fingerprint", "target/release/deps", "target/sdk", ".blood/store-main/k2-cache", ".blood/pkgs"] {
+            let path = std.path.join(root, dir)
+            std.sys.Fs.make_dir_all(path)?
+            write_test_file(std.path.join(path, "data"), "value")?
+        }
+        let now = now_unix_secs() + 40u64 * 86400u64
+        let tag = std.path.join(root, "target/CACHEDIR.TAG")
+        write_test_file(tag, "unrelated")?
+        let before = scan_repos([root.clone()], ScanThresholds {}, [], now, "")
+        assert before.len() == 1u64 && before[0].artifacts.len() == 1u64
+        assert before[0].artifacts[0].relative_path == ".blood/store-main"
+        assert before[0].artifacts[0].kind == .Blood
+        write_test_file(tag, "Signature: 8a477f597d28d172789f06886806bc55\n")?
+        let after = scan_repos([root.clone()], ScanThresholds {}, [], now, "")
+        assert after[0].artifacts.len() == 2u64
+        for a in after[0].artifacts {
+            assert a.relative_path == ".blood/store-main" || a.relative_path == "target/debug"
+        }
+        assert cargo_auto_clean_targets(after).is_empty()
+        write_test_file(std.path.join(root, "Cargo.toml"), "")?
+        let current = scan_repos([root], ScanThresholds {}, [], now, "")
+        assert current[0].artifacts.len() == 2u64
+        assert cargo_auto_clean_targets(current).len() == 1u64
+    }
+}
+
+test "linked agent worktrees are deduplicated and require review" {
+    provide { std.sys.Host, MacBridgeSys } {
+        let tmp = std.r#test.TempDir.with_prefix("macclean-linked-")?
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+        let home = std.sys.Fs.resolve(tmp.path())?
+        let main = std.path.join(home, "project")
+        for tool in [".t3", ".codex"] {
+            let repo = std.path.join(home, "$tool/worktrees/group/task")
+            let admin = std.path.join(main, ".git/worktrees/task-$tool")
+            std.sys.Fs.make_dir_all(admin)?
+            std.sys.Fs.make_dir_all(std.path.join(repo, "node_modules"))?
+            let marker = std.path.join(repo, ".git")
+            write_test_file(marker, "gitdir: $admin\n")?
+            write_test_file(std.path.join(admin, "gitdir"), "$marker\n")?
+            write_test_file(std.path.join(repo, "node_modules/mod"), "dep")?
+        }
+        let now = now_unix_secs() + 10u64 * 86400u64
+        let found = scan_repos_with_worktrees([], ScanThresholds {}, [], now, "", .Some(home.clone()))
+        assert found.len() == 2u64
+        for repo in found {
+            assert repo.artifacts.len() == 1u64
+            assert repo.artifacts[0].is_stale && !repo.artifacts[0].is_selected
+        }
+        let overlap = scan_repos_with_worktrees([std.path.join(home, ".t3/worktrees")], ScanThresholds {}, [], now, "", .Some(home.clone()))
+        assert overlap.len() == 2u64
+        exclude_repo(main)?
+        assert scan_repos_with_worktrees([], ScanThresholds {}, [], now, "", .Some(home)).is_empty()
+    }
+}

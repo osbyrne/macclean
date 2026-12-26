@@ -112,7 +112,8 @@ fn has_git_marker(dir: str) -> bool needs { std.sys.Fs } {
 }
 
 fn has_project_manifest(dir: str) -> bool needs { std.sys.Fs } {
-    file_exists(std.path.join(dir, "package.json"))
+    file_exists(std.path.join(dir, "package.blood"))
+        || file_exists(std.path.join(dir, "package.json"))
         || file_exists(std.path.join(dir, "Cargo.toml"))
         || file_exists(std.path.join(dir, "Package.swift"))
         || file_exists(std.path.join(dir, "pyproject.toml"))
@@ -130,7 +131,7 @@ fn discover_repos_walk(dir: str, depth: u64, mut out: Vec<str>, mut seen: Set<st
     let resolved = try { std.sys.Fs.resolve(dir)? } catch { _ => dir.clone() }
     if !seen.insert(resolved.clone()) { return }
 
-    if depth > 0u64 && (has_git_marker(resolved) || has_project_manifest(resolved)) {
+    if has_git_marker(resolved) || has_project_manifest(resolved) {
         out.push(resolved)
         return
     }
@@ -144,8 +145,40 @@ fn discover_repos_walk(dir: str, depth: u64, mut out: Vec<str>, mut seen: Set<st
     }
 }
 
+fn worktree_admin_dir(root: str) -> Option<str> needs { std.sys.Fs } {
+    let marker = std.path.join(root, ".git")
+    if !is_regular_file(marker) { return .None }
+    let text = try { std.sys.Fs.read_text(marker)? } catch { _ => return .None }
+    if !text.starts_with("gitdir: ") { return .None }
+    let admin = text[8u64..text.len()].trim()
+    let registrations = path_parent(admin)
+    if path_file_name(registrations) != "worktrees" || path_file_name(path_parent(registrations)) != ".git" {
+        return .None
+    }
+    let back = try { std.sys.Fs.read_text(std.path.join(admin, "gitdir"))? } catch { _ => return .None }
+    if back.trim() != marker { return .None }
+    .Some(admin)
+}
+
+fn discover_worktrees(home: str, mut seen: Set<str>, mut discovered: Vec<str>, mut pinned: Vec<str>) needs { std.sys.Fs } {
+    for base in [".t3/worktrees", ".codex/worktrees"] {
+        let dir = std.path.join(home, base)
+        if !is_directory(dir) { continue }
+        let candidates: Vec<str> = []
+        let visited: Set<str> = Set.new()
+        discover_repos_walk(dir, 0u64, mut candidates, mut visited)
+        for root in candidates {
+            let .Some(admin) = worktree_admin_dir(root) else { continue }
+            let main = path_parent(path_parent(path_parent(admin)))
+            if has_noclean_marker(main) || !seen.insert(root.clone()) { continue }
+            if vec_contains_str(pinned, main) { pinned.push(root.clone()) }
+            discovered.push(root.clone())
+        }
+    }
+}
+
 fn newest_git_activity_secs(repo_root: str) -> Option<u64> needs { std.sys.Fs } {
-    let git_dir = std.path.join(repo_root, ".git")
+    let git_dir = worktree_admin_dir(repo_root) ?? std.path.join(repo_root, ".git")
     let best: u64 = 0
     let probe_files: Vec<str> = [
         std.path.join(git_dir, "HEAD"),
@@ -204,6 +237,17 @@ fn repo_last_activity_secs(repo_root: str, now_secs: u64) -> u64 needs { std.sys
     best
 }
 
+fn cargo_profile(dir: str, profile: str) -> bool needs { std.sys.Fs } {
+    if path_file_name(dir) != "target" || (profile != "debug" && profile != "release") { return false }
+    let tag = std.path.join(dir, "CACHEDIR.TAG")
+    if !is_regular_file(tag) { return false }
+    let text = try { std.sys.Fs.read_text(tag)? } catch { _ => return false }
+    let path = std.path.join(dir, profile)
+    text.starts_with("Signature: 8a477f597d28d172789f06886806bc55")
+        && is_directory(std.path.join(path, ".fingerprint"))
+        && is_directory(std.path.join(path, "deps"))
+}
+
 fn classify_artifact_dir(dir_name: str, parent_dir: str) -> Option<ArtifactKind> needs { std.sys.Fs } {
     if dir_name == "node_modules"
         || dir_name == ".next"
@@ -214,6 +258,7 @@ fn classify_artifact_dir(dir_name: str, parent_dir: str) -> Option<ArtifactKind>
     {
         return .Some(.Javascript)
     }
+    if cargo_profile(parent_dir, dir_name) { return .Some(.Rust) }
     if dir_name == "target" {
         if file_exists(std.path.join(parent_dir, "Cargo.toml")) {
             return .Some(.Rust)
@@ -263,12 +308,20 @@ fn collect_artifacts_walk(
         if ent.name == ".git" { continue }
         let child = std.path.join(cur_dir, ent.name)
         let rel = if rel_prefix.is_empty() { ent.name.clone() } else { "$rel_prefix/${ent.name}" }
-        if classify_artifact_dir(ent.name, cur_dir) is .Some(kind) {
+        if has_noclean_marker(child) { continue }
+        let candidate = classify_artifact_dir(ent.name, cur_dir)
+        if ent.name == ".blood" && is_regular_file(std.path.join(cur_dir, "package.blood")) {
+            child = std.path.join(child, "store-main")
+            if !is_directory(child) || has_noclean_marker(child) || !is_directory(std.path.join(child, "k2-cache")) { continue }
+            rel = "$rel/store-main"
+            candidate = .Some(.Blood)
+        }
+        if candidate is .Some(kind) {
             let info = directory_size_info(child)
             if info.size_bytes == 0u64 && info.shared_clone_bytes == 0u64 {
                 continue
             }
-            let art_activity: Option<u64> = if kind == .Rust { info.newest_mtime_secs } else { .None }
+            let art_activity: Option<u64> = if kind == .Rust || kind == .Blood { info.newest_mtime_secs } else { .None }
             let age_days = match art_activity {
                 .Some(mt) => days_between(mt, now_secs)
                 .None => repo_age_days
@@ -290,7 +343,7 @@ fn collect_artifacts_walk(
             continue
         }
         if ent.name.starts_with(".") { continue }
-        if has_noclean_marker(child) { continue }
+        if path_file_name(cur_dir) == "target" { continue }
         collect_artifacts_walk(
             repo_root,
             child,
@@ -320,6 +373,17 @@ pub fn scan_repos(
     now_secs: u64,
     progress_req_id: str,
 ) -> Vec<RepoGroup> needs { std.sys.Fs, std.sys.Stdio, MacBridgeSys } {
+    scan_repos_with_worktrees(roots, thresholds, pinned_paths, now_secs, progress_req_id, .None)
+}
+
+pub fn scan_repos_with_worktrees(
+    roots: Vec<str>,
+    thresholds: ScanThresholds,
+    pinned_paths: Vec<str>,
+    now_secs: u64,
+    progress_req_id: str,
+    worktree_home: Option<str>,
+) -> Vec<RepoGroup> needs { std.sys.Fs, std.sys.Stdio, MacBridgeSys } {
     let discovered: Vec<str> = []
     let seen: Set<str> = Set.new()
     for root in roots {
@@ -328,6 +392,11 @@ pub fn scan_repos(
         }
     }
 
+    let watched_count = discovered.len()
+    let pins = pinned_paths.clone()
+    if worktree_home is .Some(home) {
+        discover_worktrees(home, mut seen, mut discovered, mut pins)
+    }
     let total = discovered.len()
     let groups: Vec<RepoGroup> = []
     for idx in 0..total {
@@ -340,7 +409,7 @@ pub fn scan_repos(
             )
         }
         let repo_root = discovered[idx].clone()
-        let is_pinned = vec_contains_str(pinned_paths, repo_root)
+        let is_pinned = vec_contains_str(pins, repo_root)
         let last_act = repo_last_activity_secs(repo_root, now_secs)
         let age_days = days_between(last_act, now_secs)
         let artifacts: Vec<ArtifactItem> = []
@@ -358,6 +427,11 @@ pub fn scan_repos(
         if artifacts.is_empty() { continue }
 
         let display_name = path_file_name(repo_root)
+        if idx >= watched_count {
+            let tool = if repo_root.contains(".t3/") || repo_root.contains(".t3\\") { "T3" } else { "Codex" }
+            display_name = "$display_name ($tool worktree)"
+            for i in 0..artifacts.len() { artifacts[i].is_selected = false }
+        }
         let parent_path = path_parent(repo_root)
         groups.push(RepoGroup {
             id: repo_root.clone()

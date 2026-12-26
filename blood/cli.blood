@@ -71,9 +71,10 @@ fn cli_scan(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
     }
 
     let cfg = load_config()
+    let worktree_home: Option<str> = if roots.is_empty() { .Some(home_dir()) } else { .None }
     let scan_roots = if roots.is_empty() { cfg.watched_folders.clone() } else { roots }
     let now_secs = now_unix_secs()
-    let repos = scan_repos(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "")
+    let repos = scan_repos_with_worktrees(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "", worktree_home)
     let system_items = detect_system_items(cfg.thresholds.nix_gc_days)
     let visible: Vec<RepoGroup> = []
     for r in repos {

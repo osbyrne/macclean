@@ -6,6 +6,7 @@ enum ArtifactKind: String, Codable, CaseIterable, Hashable {
     case android
     case swift
     case python
+    case blood
 
     var displayName: String {
         switch self {
@@ -14,6 +15,7 @@ enum ArtifactKind: String, Codable, CaseIterable, Hashable {
         case .android: return "Android"
         case .swift: return "Swift"
         case .python: return "Python"
+        case .blood: return "Blood"
         }
     }
 
@@ -24,6 +26,7 @@ enum ArtifactKind: String, Codable, CaseIterable, Hashable {
         case .android: return "smartphone"
         case .swift: return "swift"
         case .python: return "terminal"
+        case .blood: return "hammer"
         }
     }
 }
@@ -99,6 +102,7 @@ struct ScanThresholds: Codable, Equatable {
         case .android: return androidDays
         case .swift: return swiftDays
         case .python: return pythonDays
+        case .blood: return 14
         }
     }
 }
