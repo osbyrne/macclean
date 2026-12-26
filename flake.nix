@@ -180,18 +180,7 @@
         }:
         let
           core = mkBloodCore { inherit pkgs blood; };
-          updaterHelper = rustPlatform.buildRustPackage {
-            pname = "mac-app-updater";
-            version = "0.1.0";
-            src = updater;
-            cargoBuildFlags = [ "--lib" ];
-            checkFlags = [ "--skip=cryptokit_signatures_interoperate_and_are_isolated_per_app" ];
-            installPhase = ''
-              mkdir -p "$out/lib"
-              cp target/*/release/libmac_app_updater.dylib "$out/lib/"
-            '';
-            cargoLock.lockFile = "${updater}/Cargo.lock";
-          };
+          updaterHelper = pkgs.callPackage updater { inherit blood; };
           ui = pkgs.stdenv.mkDerivation {
             pname = "macclean-ui";
             inherit version;

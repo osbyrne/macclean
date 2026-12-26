@@ -46,8 +46,6 @@ if [[ -z "$BLOOD_BIN" ]]; then
   BLOOD_BIN="$SDK_DIR/blood"
 fi
 
-CARGO_BIN="$(command -v cargo 2>/dev/null || true)"
-
 echo "Building $APP_NAME $APP_VERSION (Apple Silicon arm64, Blood core + SwiftUI)..."
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Frameworks" "$APP_DIR/Contents/Resources"
@@ -57,15 +55,15 @@ if [[ -f "$ROOT_DIR/Assets/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 fi
 
-# Bundle libmac_app_updater.dylib when cargo is available (or reuse cached build)
+# Bundle libmac_app_updater.dylib (built with Blood or reused from cache)
 UPDATER_REV="$(awk '
   /"updater": \{/ { in_upd=1; next }
   in_upd && /"rev":/ { gsub(/.*"rev": "|".*/, ""); print; exit }
 ' "$ROOT_DIR/flake.lock")"
 UPDATER_DYLIB="$ROOT_DIR/target/libmac_app_updater-${UPDATER_REV:-local}.dylib"
-if [[ ! -f "$UPDATER_DYLIB" && -n "$UPDATER_REV" && -n "$CARGO_BIN" ]]; then
+if [[ ! -f "$UPDATER_DYLIB" && -n "$UPDATER_REV" ]]; then
   UPDATER_SRC="$ROOT_DIR/target/mac-app-updater-$UPDATER_REV"
-  if [[ ! -f "$UPDATER_SRC/Cargo.toml" ]]; then
+  if [[ ! -f "$UPDATER_SRC/package.blood" ]]; then
     mkdir -p "$ROOT_DIR/target"
     TMP_UPD="$(mktemp -d "$ROOT_DIR/target/updater.XXXXXX")"
     curl -fsSL "https://github.com/osbyrne/mac-app-updater/archive/$UPDATER_REV.tar.gz" -o "$TMP_UPD/updater.tar.gz"
@@ -74,10 +72,7 @@ if [[ ! -f "$UPDATER_DYLIB" && -n "$UPDATER_REV" && -n "$CARGO_BIN" ]]; then
     mv "$TMP_UPD/mac-app-updater-$UPDATER_REV" "$UPDATER_SRC"
     rmdir "$TMP_UPD"
   fi
-  (cd "$UPDATER_SRC" && "$CARGO_BIN" build --locked --release --lib --target-dir "$ROOT_DIR/target/mac-app-updater-build")
-  if [[ -f "$ROOT_DIR/target/mac-app-updater-build/release/libmac_app_updater.dylib" ]]; then
-    cp "$ROOT_DIR/target/mac-app-updater-build/release/libmac_app_updater.dylib" "$UPDATER_DYLIB"
-  fi
+  BLOOD_BIN="$BLOOD_BIN" "$UPDATER_SRC/build-library.sh" "$UPDATER_DYLIB"
 fi
 if [[ -f "$UPDATER_DYLIB" ]]; then
   cp "$UPDATER_DYLIB" "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
