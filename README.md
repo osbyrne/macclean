@@ -37,7 +37,9 @@ A cross-platform desktop utility built on a shared headless **Blood** core with 
 
 Open **Mac cleanup** in the macOS toolbar to scan independently of developer cleanup. The sheet checks selected browser profiles, app caches, old diagnostics, and installers in Desktop and Downloads. Files subject to the 14-day rule must have both creation and modification dates older than 14 days. Possible leftovers are inferred from cache names and missing app registrations. Review them individually because extensions and apps on disconnected disks can appear uninstalled.
 
-Review the paths, exclude anything to keep, then confirm **Move to Trash**. Rescan after quitting apps. Running app detection uses bundle identifiers and may miss background helpers. History stores up to 500 local results including paths. The **System** tab separately offers permanent Finder Trash emptying across volumes and removal of local Time Machine snapshots by date. Neither runs during normal cleanup.
+The scan also checks sandboxed app caches, Messages previews, browser shader caches, stale updater downloads, old Claude Code versions, Xcode builds for missing workspaces, and Android Quick Boot snapshots. Review Android system images carefully. MacClean only knows about local device configurations it can read in the default location.
+
+Review the paths, exclude anything to keep, then confirm **Move to Trash**. The System tab can enable permanent deletion for user files. This setting persists. System files still go to Trash and Finder may request authorization. Rescan after quitting apps. Running app detection uses bundle identifiers and may miss background helpers. History stores up to 500 local results including paths. The **System** tab separately offers permanent Finder Trash emptying across volumes and removal of local Time Machine snapshots by date. Neither runs during normal cleanup.
 
 The existing developer cleanup still deletes directly. The new sheet does not change the CLI or scheduled cleanup. To run the scanner fixtures on macOS, compile with `swiftc macos/MacCleanup.swift scripts/test-mac-cleanup.swift -o /tmp/macclean-fixtures` and run `/tmp/macclean-fixtures`.
 
