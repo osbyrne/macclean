@@ -24,5 +24,7 @@
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>MacClean asks Finder to empty the Trash only after you confirm permanent deletion.</string>
 </dict>
 </plist>

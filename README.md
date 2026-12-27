@@ -31,7 +31,15 @@ A cross-platform desktop utility built on a shared headless **Blood** core with 
   - **macOS**: Xcode `DerivedData`, Simulators & caches, Archives, CocoaPods cache, Homebrew (`brew cleanup --prune=all`), Nix garbage collection, and `nix store optimise`.
   - **Linux**: Homebrew (Linuxbrew), Nix garbage collection, `nix store optimise`, and Flatpak unused runtimes.
   - **Windows**: Scoop download cache.
-- **Full visibility before deletion**: Only rebuildable build artifacts and package caches are targeted, with a confirmation list before deleting directly. Pin a repo to prevent automatic selection, or choose **Never clean** to write an empty `.noclean` marker file at the repo root after confirmation.
+- **Full visibility before deletion**: Developer cleanup targets build artifacts and package caches, with a confirmation list before deleting directly. Pin a repo to prevent automatic selection, or choose **Never clean** to write an empty `.noclean` marker file at the repo root after confirmation.
+
+## Mac cleanup
+
+Open **Mac cleanup** in the macOS toolbar to scan independently of developer cleanup. The sheet checks selected browser profiles, app caches, old diagnostics, and installers in Desktop and Downloads. Files subject to the 14-day rule must have both creation and modification dates older than 14 days. Possible leftovers are inferred from cache names and missing app registrations. Review them individually because extensions and apps on disconnected disks can appear uninstalled.
+
+Review the paths, exclude anything to keep, then confirm **Move to Trash**. Rescan after quitting apps. Running app detection uses bundle identifiers and may miss background helpers. History stores up to 500 local results including paths. The **System** tab separately offers permanent Finder Trash emptying across volumes and removal of local Time Machine snapshots by date. Neither runs during normal cleanup.
+
+The existing developer cleanup still deletes directly. The new sheet does not change the CLI or scheduled cleanup. To run the scanner fixtures on macOS, compile with `swiftc macos/MacCleanup.swift scripts/test-mac-cleanup.swift -o /tmp/macclean-fixtures` and run `/tmp/macclean-fixtures`.
 
 ## Install
 
