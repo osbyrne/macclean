@@ -35,15 +35,21 @@ A cross-platform desktop utility built on a shared headless **Blood** core with 
 
 ## Mac cleanup
 
-Open **Mac cleanup** in the macOS toolbar to scan independently of developer cleanup. The sheet checks selected browser profiles, app caches, old diagnostics, and installers in Desktop and Downloads. Files subject to the 14-day rule must have both creation and modification dates older than 14 days. Possible leftovers are inferred from cache names and missing app registrations. Review them individually because extensions and apps on disconnected disks can appear uninstalled.
+Open **Mac cleanup** in the macOS toolbar. Use the filter to find an app or category. **Review selection** shows the path and action for every item. The selection includes checked items hidden by a filter.
 
-The scan also checks sandboxed app caches, Messages previews, browser shader caches, stale updater downloads, old Claude Code versions, Xcode builds for missing workspaces, and Android Quick Boot snapshots. Review Android system images carefully. MacClean only knows about local device configurations it can read in the default location.
+- **Review** covers browser and app caches, offline website data, opened Mail attachment copies, app leftovers, logs, installers, temporary files, downloaded wallpapers, and developer tools. Most additions start unchecked. Check possible leftovers carefully because an app on a disconnected drive can appear uninstalled.
+- **Previous Codex versions** lists old CLI and app-server packages separately. MacClean checks the current link, update marker, installer lock, manifest and open files. These versions may be useful for rollback. Sessions, plugins and worktrees are outside this rule.
+- **Exclusions** accepts files, folders and absolute paths with wildcards. For example, `~/Library/Caches/com.example.*` protects matching folders and their contents. An excluded child also protects a selected parent directory. A `.noclean` marker protects a folder and its descendants.
+- **History** records the latest 500 results on this Mac, including paths and skipped items. Clear it from the History tab.
+- **System** offers opt-in iCloud Drive download removal, simulator cleanup, Time Machine snapshot removal, emptying Trash and erasing unified logs. These actions have separate controls. Measuring managed storage leaves backups, live macOS installation data and other managed files in place.
 
-**Previous Codex versions** lists old standalone and app-server daemon packages separately under `~/.codex/packages`. These start unchecked because they may be used for rollback. MacClean checks the active link, update marker, package manifest, installer lock and open files again before removal. Sessions, plugins and worktrees are outside this rule.
+MacClean checks selected items again before removal. You can quit a running app from its row and rescan. MacClean reopens apps it quit when cleanup finishes or the sheet closes. Save your work first. Active helpers, changing files and permissions can still prevent cleanup. The access indicator probes a protected location. It cannot guarantee access to every directory.
 
-Review the paths, exclude anything to keep, then confirm **Move to Trash**. The System tab can enable permanent deletion for user files. This setting persists. System files still go to Trash and Finder may request authorization. Rescan after quitting apps. Running app detection uses bundle identifiers and may miss background helpers. History stores up to 500 local results including paths. The **System** tab separately offers permanent Finder Trash emptying across volumes and removal of local Time Machine snapshots by date. Neither runs during normal cleanup.
+The default action moves files to Trash. Space may only become available after emptying Trash. **System** can enable permanent deletion for eligible user files. This preference persists. Sensitive review items and system files still use Trash. Finder may request authorization. Emptying a large log clears its contents permanently. Removing an iCloud download uses the macOS eviction API only after verifying upload and sync status.
 
-The existing developer cleanup still deletes directly. The new sheet does not change the CLI or scheduled cleanup. To run the scanner fixtures on macOS, compile with `swiftc macos/MacCleanup.swift scripts/test-mac-cleanup.swift -o /tmp/macclean-fixtures` and run `/tmp/macclean-fixtures`.
+The main developer cleanup still deletes directly. Mac cleanup exclusions and removal preferences apply only to this sheet. Scheduled cleanup and the CLI are unchanged.
+
+Run the macOS fixtures with `swiftc macos/MacCleanup*.swift scripts/test-mac-cleanup.swift -o /tmp/macclean-fixtures && /tmp/macclean-fixtures`.
 
 ## Install
 

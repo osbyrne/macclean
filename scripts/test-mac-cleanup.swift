@@ -107,6 +107,98 @@ struct CleanupTests {
         try ("0.10.0-" + target).write(to: update, atomically: true, encoding: .utf8)
         let deleted = try MacCleanupView.remove(candidate, home: root, permanent: true)
         precondition(deleted == "Deleted permanently" && fm.fileExists(atPath: current.path))
+        try fixture("Library/Application Support/t3code-v2/Partitions/demo/GPUCache/data")
+        try fixture("Library/Application Support/t3code-v2/Partitions/demo/IndexedDB/data")
+        try fixture("Library/Application Support/Google/Chrome/Profile 1/Service Worker/CacheStorage/asset")
+        try fixture("Library/Application Support/Example/Local State")
+        try fixture("Library/Application Support/Example/Code Cache/data")
+        try fixture("Library/Application Support/Example/Cache/Local Storage/private")
+        try fixture("Library/Application Support/Random/Cache/data")
+        try fixture("Library/Caches/com.example.password-manager/cache")
+        try fixture("Library/Caches/com.example.protected/cache")
+        try fixture("Library/Caches/com.example.inuse/socket")
+        let pipe = root.appendingPathComponent("Library/Caches/com.example.inuse/pipe")
+        precondition(mkfifo(pipe.path, 0o600) == 0)
+        try fixture("Library/Logs/Sample/app.log.1.gz")
+        try fixture("Library/Logs/Sample/data.gz")
+        try fixture("Library/Logs/Sample/big.log")
+        let big = root.appendingPathComponent("Library/Logs/Sample/big.log")
+        let writer = try FileHandle(forWritingTo: big)
+        try writer.truncate(atOffset: 105 * 1024 * 1024)
+        try writer.close()
+        let currentScan = MacInventory.scan(home: root, system: false)
+        let log = currentScan.items.first { $0.id == big.path }!
+        precondition(log.removal == .truncate && log.review)
+        let emptied = try MacCleanupView.remove(log, home: root, permanent: false)
+        let logSize = try big.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        precondition(emptied == "Emptied log" && logSize == 0)
+        try fixture("Library/Developer/Xcode/iOS DeviceSupport/17.0/symbols")
+        try fixture("Library/Developer/Xcode/DeviceInstallDeltas/phone/app")
+        try fixture("Library/Developer/Xcode/TemporaryItems/partial")
+        try fixture("Library/Containers/com.apple.mail/Data/Library/Mail Downloads/12345678-ABCD-1234-BBBB-123456789012/file.pdf")
+        try fixture("Library/Mail/V10/Attachments/file.pdf")
+        try fixture(".conda/pkgs/test.conda")
+        try fixture(".gradle/caches/8.1/data")
+        try fixture("Developer/Example/package.json")
+        try fixture("Developer/Example/node_modules/module.js")
+        try fixture("Developer/Keep/.noclean")
+        try fixture("Developer/Keep/package.json")
+        try fixture("Developer/Keep/dist/bundle.js")
+        try fixture("Library/Mobile Documents/com~apple~CloudDocs/unsynced")
+        func writePlist(_ path: String, _ dict: [String: String]) throws {
+            try fixture(path)
+            let data = try PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
+            try data.write(to: root.appendingPathComponent(path))
+        }
+        let wall = "Library/Application Support/com.apple.wallpaper/"
+        let used = UUID().uuidString
+        let unused = UUID().uuidString
+        try writePlist(wall + "Store/Index.plist", ["Provider": "com.apple.wallpaper.choice.aerial", "Asset": used])
+        try fixture(wall + "aerials/videos/" + used + ".mov")
+        try fixture(wall + "aerials/videos/" + unused + ".mov")
+        try writePlist("Applications/Foo.app/Contents/Info.plist", ["CFBundleIdentifier": "com.example.foo", "CFBundleVersion":"2"])
+        try writePlist("Applications/Foo old.app/Contents/Info.plist", ["CFBundleIdentifier": "com.example.foo", "CFBundleVersion":"1"])
+        for (label, program) in [
+            ("org.example.missing", "/Applications/Missing-Test-993045.app/Contents/MacOS/Missing"),
+            ("org.example.external", "/Volumes/Unplugged/Test.app/Contents/MacOS/Test"),
+            ("org.example.existing", root.path + "/Applications/Foo.app/Contents/MacOS/Foo")
+        ] {
+            try writePlist("Library/LaunchAgents/" + label + ".plist", ["Label":label, "Program":program])
+        }
+        let future = Date().addingTimeInterval(95 * 86400)
+        let blocked = root.appendingPathComponent("Library/Caches/com.example.protected/cache").path
+        let scan2 = MacInventory.scan(home: root, system: false, now: future, excluded: [blocked], includeCloud: true)
+        let offered = Set(scan2.items.map { String($0.id.dropFirst(root.path.count + 1)) })
+        let expected = ["Library/Application Support/t3code-v2/Partitions/demo/GPUCache",
+            "Library/Application Support/Google/Chrome/Profile 1/Service Worker/CacheStorage",
+            "Library/Application Support/Example/Code Cache", "Library/Logs/Sample/app.log.1.gz",
+            "Library/Developer/Xcode/iOS DeviceSupport/17.0", "Library/Developer/Xcode/DeviceInstallDeltas/phone",
+            "Library/Developer/Xcode/TemporaryItems/partial", ".conda/pkgs/test.conda", ".gradle/caches/8.1",
+            "Developer/Example/node_modules", "Library/LaunchAgents/org.example.missing.plist",
+            "Applications/Foo old.app", wall + "aerials/videos/" + unused + ".mov",
+            "Library/Containers/com.apple.mail/Data/Library/Mail Downloads/12345678-ABCD-1234-BBBB-123456789012/file.pdf"]
+        for path in expected { precondition(offered.contains(path), "Missing " + path) }
+        for suffix in ["inuse", "unsynced", "Example/Cache", "Random/Cache", "com.example.password-manager",
+                       "protected", "org.example.external.plist", "org.example.existing.plist", used + ".mov",
+                       "Developer/Keep/dist", "Foo.app", "data.gz", "V10/Attachments/file.pdf", "IndexedDB"] {
+            precondition(!offered.contains { $0.hasSuffix("/" + suffix) || $0 == suffix }, "Protected " + suffix)
+        }
+        precondition(!offered.contains("Library/Caches/com.example.inuse"))
+        precondition(!offered.contains("Library/Caches/com.example.protected"))
+        precondition(scan2.items.filter { $0.group == "Offline website data" }.allSatisfy { $0.review && $0.removal == .trashOnly })
+        let wildcard = root.path + "/Library/Application Support/t3*/Partitions/*"
+        let exclusionScan = MacInventory.scan(home: root, system: false, excluded: [wildcard])
+        precondition(!exclusionScan.items.contains { $0.id.contains("t3code-v2/Partitions") })
+        let project = scan2.items.first { $0.id.hasSuffix("Example/node_modules") }!
+        try fixture("Developer/Example/.noclean")
+        let refused = try MacCleanupView.remove(project, home: root, permanent: true)
+        precondition(refused.hasPrefix("Skipped"))
+        precondition(!MacMaintenance.canRemove("No matching images found to delete"))
+        precondition(!MacMaintenance.canRemove("Failed · Xcode unavailable"))
+        let openFile = try FileHandle(forReadingFrom: big)
+        let live = MacSafety.openFiles()
+        try openFile.close()
+        precondition(live?.contains(big.path) == true && live?.contains(root.path) == true)
         print("Cleanup fixtures passed")
     }
 }

@@ -11,11 +11,22 @@ struct MacCandidate: Identifiable, Equatable, Sendable {
     let modified: Date
     let bytes: Int
     let fingerprint: Int
+    var removal: MacRemoval = .standard
     var id: String { url.path }
+
+    func actionTitle(permanent: Bool) -> String {
+        switch removal {
+        case .evict: return "Remove download only · Keep in iCloud"
+        case .truncate: return "Permanently empty log · Keep the file"
+        case .trashOnly: return "Move to Trash"
+        case .standard:
+            return permanent && id.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.path + "/") ? "Delete permanently" : "Move to Trash"
+        }
+    }
 
     func busy(_ apps: Set<String>) -> Bool {
         guard let owner else { return false }
-        return apps.contains { $0 == owner || $0.hasPrefix(owner + ".") }
+        return apps.contains { $0 == owner || $0.hasPrefix(owner + ".") || owner.hasPrefix($0 + ".") }
     }
 }
 
@@ -78,9 +89,13 @@ enum CodexRelease {
 struct MacInventory: Sendable {
     var items = [MacCandidate]()
     var denied = Set<String>()
+    var protectedAccess: Bool?
+    var managed = [String: Int]()
 
-    static func scan(home: URL, system: Bool = true, now: Date = Date()) -> Self {
+    static func scan(home: URL, system: Bool = true, now: Date = Date(), excluded: Set<String> = [], includeCloud: Bool = false) -> Self {
         var result = Self()
+        if system { result.protectedAccess = MacSafety.canReadProtectedData() }
+        let exclusions = MacExclusions(paths: excluded)
         var seen = Set<String>()
         let fm = FileManager.default
         let library = home.appendingPathComponent("Library")
@@ -91,48 +106,50 @@ struct MacInventory: Sendable {
             url.resolvingSymlinksInPath().path == url.path
         }
         func children(_ url: URL) -> [URL] {
-            guard valid(url) else { return [] }
+            guard valid(url), !excluded.contains(url.path) else { return [] }
             do { return try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: .skipsHiddenFiles).map { url.appendingPathComponent($0.lastPathComponent, isDirectory: $0.hasDirectoryPath) } }
             catch {
                 if (error as NSError).code != NSFileReadNoSuchFileError { result.denied.insert(url.path) }
                 return []
             }
         }
-        func add(_ url: URL, _ group: String, _ owner: String? = nil, review: Bool = false, oldFile: Bool = false) {
-            guard valid(url), let attr = try? fm.attributesOfItem(atPath: url.path),
-                  attr[.type] as? FileAttributeType == (oldFile ? .typeRegular : .typeDirectory),
+        func add(_ url: URL, _ group: String, _ owner: String? = nil, review: Bool = false, oldFile: Bool = false, removal: MacRemoval = .standard, recentFile: Bool = false) {
+            guard !exclusions.covers(url.path), !MacSafety.protectedBundle(owner ?? ""),
+                  valid(url), let attr = try? fm.attributesOfItem(atPath: url.path),
+                  attr[.type] as? FileAttributeType == (oldFile || recentFile ? .typeRegular : .typeDirectory),
                   let modified = attr[.modificationDate] as? Date,
                   let inode = attr[.systemFileNumber] as? NSNumber,
                   let device = attr[.systemNumber] as? NSNumber else { return }
             if oldFile && max(modified, attr[.creationDate] as? Date ?? modified) >= cutoff { return }
-            guard seen.insert(url.path).inserted, !fm.fileExists(atPath: url.deletingLastPathComponent().appendingPathComponent(".noclean").path) else { return }
+            if group == "Installers older than 14 days",
+               let lastUse = try? url.resourceValues(forKeys: [.contentAccessDateKey]).contentAccessDate, lastUse >= cutoff { return }
+            if removal != .evict, (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true { return }
+            guard seen.insert(url.path).inserted, MacSafety.permitted(url, home: home) else { return }
             var fingerprint = 0
             var size = 0
-            if oldFile {
+            if oldFile || recentFile {
                 size = (attr[.size] as? NSNumber)?.intValue ?? 0
             } else {
-                var failed = false
-                guard let files = fm.enumerator(at: url, includingPropertiesForKeys: [.fileAllocatedSizeKey, .isRegularFileKey, .isSymbolicLinkKey, .isMountTriggerKey, .contentModificationDateKey, .fileResourceIdentifierKey], errorHandler: { _, _ in failed = true; return false }) else { return }
-                for case let file as URL in files {
-                    guard let info = try? file.resourceValues(forKeys: [.fileAllocatedSizeKey, .isRegularFileKey, .isSymbolicLinkKey, .isMountTriggerKey, .contentModificationDateKey, .fileResourceIdentifierKey]),
-                          info.isMountTrigger != true else { failed = true; break }
-                    if [".noclean", "Cookies", "Login Data", "History", "Local Storage", "IndexedDB", "Sessions", "org.sparkle-project.Sparkle"].contains(file.lastPathComponent) { return }
-                    if info.isSymbolicLink != true && info.isRegularFile == true {
-                        var hash = Hasher()
-                        hash.combine(file.path)
-                        hash.combine(info.contentModificationDate)
-                        hash.combine(info.fileResourceIdentifier?.hash)
-                        fingerprint ^= hash.finalize()
-                        size += info.fileAllocatedSize ?? 0
-                    }
-                }
-                if failed { result.denied.insert(url.path); return }
+                do {
+                    guard let contents = try MacSafety.measure(url, exclusions: exclusions) else { return }
+                    size = contents.bytes
+                    fingerprint = contents.fingerprint
+                } catch { result.denied.insert(url.path); return }
             }
             guard size > 0 else { return }
             result.items.append(MacCandidate(url: url, group: group, owner: owner, review: review,
-                inode: inode.uint64Value, device: device.int32Value, modified: modified, bytes: size, fingerprint: fingerprint))
+                inode: inode.uint64Value, device: device.int32Value, modified: modified, bytes: size, fingerprint: fingerprint, removal: removal))
         }
-        let browsers = ["Google/Chrome":"com.google.Chrome", "BraveSoftware/Brave-Browser":"com.brave.Browser",
+        let rules = MacRules(home: home, system: system, now: now)
+        func offer(_ url: URL, _ group: String, _ owner: String?, _ file: Bool, _ action: MacRemoval) {
+            add(url, group, owner, review: true, removal: action, recentFile: file)
+        }
+        let services = rules.services(children, offer)
+        let browsers = ["BrowserOS":"org.browseros.browseros", "Helium":"net.imput.helium",
+                        "Dia":"company.thebrowser.dia", "Google/Chrome Dev":"com.google.Chrome.dev",
+                        "Microsoft Edge Canary":"com.microsoft.edgemac.Canary", "Microsoft Edge Dev":"com.microsoft.edgemac.Dev",
+                        "BraveSoftware/Brave-Browser-Nightly":"com.brave.Browser.nightly",
+                        "Opera Software/com.operasoftware.OperaGX":"com.operasoftware.OperaGX","Google/Chrome":"com.google.Chrome", "BraveSoftware/Brave-Browser":"com.brave.Browser",
                         "Microsoft Edge":"com.microsoft.edgemac", "Arc":"company.thebrowser.Browser",
                         "Google/Chrome Beta":"com.google.Chrome.beta", "Google/Chrome Canary":"com.google.Chrome.canary",
                         "Microsoft Edge Beta":"com.microsoft.edgemac.Beta", "BraveSoftware/Brave-Browser-Beta":"com.brave.Browser.beta",
@@ -144,7 +161,8 @@ struct MacInventory: Sendable {
                     add(root.appendingPathComponent(folder + "/" + leaf), "Browsers", owner)
                 }
                 for profile in children(root.appendingPathComponent(folder)) where profile.lastPathComponent == "Default" || profile.lastPathComponent.hasPrefix("Profile ") {
-                    for leaf in ["Cache", "Code Cache", "GPUCache", "DawnCache", "image_cache", "GrShaderCache", "GraphiteDawnCache", "DawnGraphiteCache"] {
+                    offer(profile.appendingPathComponent("Service Worker/CacheStorage"), "Offline website data", owner, false, .trashOnly)
+                    for leaf in ["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnWebGPUCache", "GPUPersistentCache", "image_cache", "GrShaderCache", "GraphiteDawnCache", "DawnGraphiteCache"] {
                         add(profile.appendingPathComponent(leaf), "Browsers", owner)
                     }
                 }
@@ -162,6 +180,17 @@ struct MacInventory: Sendable {
         add(caches.appendingPathComponent("com.apple.Safari"), "Browsers", "com.apple.Safari")
         add(library.appendingPathComponent("Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari"), "Browsers", "com.apple.Safari")
         let apps = [
+            ("t3code-v2", "com.t3tools.t3code", "Developer tools"),
+            ("T3 Code", "com.t3tools.t3code", "Developer tools"),
+            ("Code - Insiders", "com.microsoft.VSCodeInsiders", "Developer tools"),
+            ("Zed", "dev.zed.Zed", "Developer tools"),
+            ("OpenCode", "ai.opencode.desktop", "AI tools"),
+            ("Linear", "com.linear", "Applications"),
+            ("Raycast", "com.raycast.macos", "Applications"),
+            ("VSCodium", "com.vscodium", "Developer tools"),
+            ("Teams", "com.microsoft.teams", "Messaging"),
+            ("Viber", "com.viber.osx", "Messaging"),
+            ("DiscordCanary", "com.hnc.DiscordCanary", "Messaging"),
             ("iDingTalk", "com.alibaba.DingTalkMac", "Messaging"),
             ("WeChat", "com.tencent.xinWeChat", "Messaging"),
             ("Signal", "org.whispersystems.signal-desktop", "Messaging"),
@@ -204,7 +233,7 @@ struct MacInventory: Sendable {
             let apple = ["com.apple.mediaanalysisd", "com.apple.AppStore", "com.apple.stocks", "com.apple.AvatarUI.AvatarPickerMemojiPicker", "com.apple.AMPArtworkAgent", "com.apple.CoreDevice.CoreDeviceService", "com.apple.wallpaper.agent"]
             guard apple.contains(id) || apps.contains(where: { $0.1 == id }) else { continue }
             let root = container.appendingPathComponent("Data/Library/Caches")
-            for dir in children(root) {
+            for dir in children(root) where dir.lastPathComponent != "com.apple.wallpaper.caches" {
                 add(dir, "Sandboxed app caches", id, review: true)
             }
         }
@@ -272,6 +301,7 @@ struct MacInventory: Sendable {
         }
         for state in children(library.appendingPathComponent("Saved Application State")) where state.pathExtension == "savedState" {
             let id = state.deletingPathExtension().lastPathComponent
+            guard !services.contains(where: { $0 == id || $0.hasPrefix(id + ".") }) else { continue }
             guard id.contains("."), !id.hasPrefix("com.apple."),
                   let date = try? state.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   date < cutoff, NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) == nil else { continue }
@@ -288,7 +318,8 @@ struct MacInventory: Sendable {
             let id = dir.lastPathComponent
             guard id.range(of: #"^(com|org|io|net|app)\.[\w-]+\.[\w.-]+$"#, options: .regularExpression) != nil,
                   !id.lowercased().hasPrefix("com.apple."), !known.contains(id) else { continue }
-            let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil
+            let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil ||
+                services.contains { $0 == id || $0.hasPrefix(id + ".") }
             if !installed && !id.hasSuffix(".ShipIt") && !id.hasPrefix("com.microsoft.") && !id.hasPrefix("com.google.") {
                 let preferences = library.appendingPathComponent("Preferences/\(id).plist")
                 add(preferences, "Possible leftover settings", id, review: true, oldFile: true)
@@ -304,31 +335,25 @@ struct MacInventory: Sendable {
         for path in ["com.apple.helpd", "com.apple.iconservices.store", "com.apple.QuickLook.thumbnailcache", "com.apple.MediaAnalysis"] {
             add(caches.appendingPathComponent(path), "System caches", path, review: true)
         }
+        rules.installersAndAttachments(children, offer)
         for folder in ["Desktop", "Downloads"] {
             for file in children(home.appendingPathComponent(folder)) where ["dmg","pkg","mpkg"].contains(file.pathExtension.lowercased()) {
                 add(file, "Installers older than 14 days", review: true, oldFile: true)
             }
         }
-        var logs = [library.appendingPathComponent("Logs"), library.appendingPathComponent("Developer/CoreSimulator/Logs")]
-        logs.append(library.appendingPathComponent("Logs/Homebrew"))
-        if system {
-            logs += ["/Library/Logs", "/private/var/log", "/Library/Logs/DiagnosticReports", "/private/var/db/DiagnosticPipeline", "/private/var/db/powerlog", "/private/var/db/reportmemoryexception/MemoryLimitViolations"].map { URL(fileURLWithPath: $0) }
-            func inspectCaches(_ root: URL, depth: Int) {
-                for entry in children(root) {
-                    if entry.hasDirectoryPath {
-                        if depth > 1 { inspectCaches(entry, depth: depth - 1) }
-                    } else if ["cache", "log"].contains(entry.pathExtension.lowercased()) {
-                        add(entry, "Old system cache files", review: true, oldFile: true)
-                    }
-                }
+        rules.applications(children, offer)
+        rules.developer(children, offer)
+        rules.wallpapers(children, offer)
+        rules.logsAndTemp(children, offer)
+        if includeCloud { rules.cloud(children, offer) }
+        let allPaths = Set(result.items.map(\.id))
+        result.items.removeAll { item in
+            var ancestor = item.url.deletingLastPathComponent()
+            while ancestor.path.count > 1 {
+                if allPaths.contains(ancestor.path) { return true }
+                ancestor.deleteLastPathComponent()
             }
-            inspectCaches(URL(fileURLWithPath: "/Library/Caches"), depth: 5)
-        }
-        for root in logs {
-            let entries = children(root)
-            for file in entries + entries.filter({ $0.hasDirectoryPath }).flatMap(children) where ["log","ips","crash","spin","diag","hang","panic"].contains(file.pathExtension.lowercased()) {
-                add(file, "Old logs and diagnostics", review: true, oldFile: true)
-            }
+            return false
         }
         result.items.sort { $0.bytes > $1.bytes }
         return result
@@ -348,7 +373,14 @@ struct MacCleanupView: View {
     @State private var status = "Scanning…"
 
     @State private var snapshots = [String]()
-    @State private var action: String?
+    @State private var action: MacMaintenance.Operation?
+    @State private var includeCloud = false
+    @State private var query = ""
+    @State private var pattern = ""
+    @State private var reopen = Set<URL>()
+    @State private var quitting: NSRunningApplication?
+    @State private var force = false
+    @State private var accessDetails = false
     @State private var systemMessage = ""
 
     @AppStorage("macCleanupPermanent") private var permanent = false
@@ -357,17 +389,46 @@ struct MacCleanupView: View {
         List {
             Section("Removal method") {
                 Toggle("Permanently delete selected user files", isOn: $permanent)
-                Text("By default, items move to Trash. System files always use Trash. Developer cleanup in the main window has its own removal policy.")
+                Text("System files and sensitive selections always go to Trash. The confirmation shows each action. Developer cleanup in the main window deletes directly.")
             }
             Section("Manage separately") {
                 Button("Open macOS storage settings") {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!)
                 }
-                Text("Manage device backups, iCloud documents, Mail and system updates in their apps. MacClean leaves them in place.")
+                Text("Active installation data and backups stay with macOS. These estimates are excluded from cleanup totals.")
+                Button("Measure managed storage") {
+                    Task {
+                        busy = true
+                        inventory.managed = await Task.detached {
+                            MacMaintenance.managedSizes(home: FileManager.default.homeDirectoryForCurrentUser)
+                        }.value
+                        busy = false
+                    }
+                }
+                ForEach(inventory.managed.keys.sorted(), id: \.self) { key in
+                    LabeledContent(key, value: (inventory.managed[key] ?? 0).formatted(.byteCount(style: .file)))
+                }
+            }
+            Section("iCloud Drive") {
+                Text("Review downloaded files that have finished syncing. Removing a local download keeps the iCloud copy.")
+                Button(includeCloud ? "Stop scanning iCloud Drive" : "Scan iCloud Drive downloads") {
+                    includeCloud.toggle()
+                    page = 0
+                    Task { await scan() }
+                }
+            }
+            Section("Xcode simulators") {
+                Button("Review runtimes unused for 60 days…") { simulatorPreview(true) }
+                Button("Review unavailable simulators…") { simulatorPreview(false) }
+
+            }
+            Section("Unified logs") {
+                Text("Erases stored diagnostic history for all users. Requires administrator authorization.")
+                Button("Erase unified logs…", role: .destructive) { action = .unifiedLogs }
             }
             Section("Trash") {
                 Text("Emptying Finder’s Trash permanently deletes all trashed files, including those on connected volumes.")
-                Button("Empty Trash…", role: .destructive) { action = "Empty Trash" }
+                Button("Empty Trash…", role: .destructive) { action = .emptyTrash }
             }
             Section("Local Time Machine snapshots") {
                 Text("Removing a snapshot permanently removes that local restore point. Backup disks are unaffected.")
@@ -375,13 +436,13 @@ struct MacCleanupView: View {
                     HStack {
                         Text(date)
                         Spacer()
-                        Button("Remove…", role: .destructive) { action = date }
+                        Button("Remove…", role: .destructive) { action = .snapshot(date) }
                     }
                 }
                 Button("List snapshots") {
                     Task {
                         busy = true
-                        let output = await Task.detached { Self.command("/usr/bin/tmutil", ["listlocalsnapshots", "/"]) }.value
+                        let output = await Task.detached { MacMaintenance.command("/usr/bin/tmutil", ["listlocalsnapshots", "/"]) }.value
                         snapshots = output.components(separatedBy: .newlines).compactMap(Self.snapshotDate)
                         systemMessage = output
                         busy = false
@@ -390,22 +451,38 @@ struct MacCleanupView: View {
             }
             Text(systemMessage).textSelection(.enabled)
         }
-        .alert("Permanently remove this data?", isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } }), presenting: action) { value in
-            Button("Cancel", role: .cancel) {}
-            Button("Remove permanently", role: .destructive) {
+        .buttonStyle(.borderless)
+        .alert(item: $action) { operation in
+            Alert(title: Text(operation.title + "?"), message: Text(operation.warning),
+                  primaryButton: .destructive(Text("Remove permanently")) {
                 Task {
                     busy = true
-                    let result = await Task.detached { Self.perform(value) }.value
+                    let result = await Task.detached { MacMaintenance.perform(operation) }.value
                     systemMessage = result
                     snapshots = []
-                    history.insert("\(Date().formatted()) · \(value) · \(result)", at: 0)
-                    UserDefaults.standard.set(Array(history.prefix(500)), forKey: "macCleanupHistory")
+                    history.insert("\(Date().formatted()) · \(operation.title) · \(result)", at: 0)
+                    saveHistory()
                     busy = false
                 }
-            }
-        } message: { value in
-            Text(value == "Empty Trash" ? "All items in Finder’s Trash will be lost. This cannot be undone." : "Delete the local Time Machine restore point dated \(value)? This cannot be undone.")
+            }, secondaryButton: .cancel())
         }
+    }
+
+    private func simulatorPreview(_ runtimes: Bool) {
+        Task {
+            busy = true
+            let preview = await Task.detached { MacMaintenance.simulatorPreview(runtimes: runtimes) }.value
+            systemMessage = preview
+            if MacMaintenance.canRemove(preview) {
+                action = runtimes ? .runtimes(preview) : .unavailable(preview)
+            }
+            busy = false
+        }
+    }
+
+    private func saveHistory() {
+        history = Array(history.prefix(500))
+        UserDefaults.standard.set(history, forKey: "macCleanupHistory")
     }
 
     nonisolated static func snapshotDate(_ line: String) -> String? {
@@ -413,34 +490,11 @@ struct MacCleanupView: View {
         return String(line.dropLast(6).suffix(17))
     }
 
-    nonisolated private static func perform(_ value: String) -> String {
-        if value == "Empty Trash" {
-            return command("/usr/bin/osascript", ["-e", "tell application id \"com.apple.finder\" to empty trash"])
-        }
-        guard snapshotDate("com.apple.TimeMachine.\(value).local") == value else { return "Invalid snapshot" }
-        return command("/usr/bin/osascript", ["-e", "do shell script \"/usr/bin/tmutil deletelocalsnapshots \(value)\" with administrator privileges"])
-    }
-
-    nonisolated private static func command(_ path: String, _ arguments: [String]) -> String {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: path)
-        task.arguments = arguments
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = pipe
-        do {
-            try task.run()
-            let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            task.waitUntilExit()
-            if task.terminationStatus != 0 { return "Failed · " + output }
-            return output.isEmpty ? "Completed" : output
-        } catch { return error.localizedDescription }
-    }
-
-    nonisolated static func remove(_ item: MacCandidate, home: URL, permanent: Bool) throws -> String {
+    nonisolated static func remove(_ item: MacCandidate, home: URL, permanent: Bool, excluded: Set<String> = []) throws -> String {
         let fm = FileManager.default
         let path = item.id
-        guard item.url.resolvingSymlinksInPath().path == path,
+        let exclusions = MacExclusions(paths: excluded)
+        guard !exclusions.covers(path), MacSafety.permitted(item.url, home: home),
               let attrs = try? fm.attributesOfItem(atPath: path),
               (attrs[.systemFileNumber] as? NSNumber)?.uint64Value == item.inode,
               (attrs[.systemNumber] as? NSNumber)?.int32Value == item.device,
@@ -451,28 +505,113 @@ struct MacCleanupView: View {
         if codex && (fd < 0 || !CodexRelease.eligible(item.url)) {
             return "Skipped · Codex version active, updating or in use"
         }
+        if attrs[.type] as? FileAttributeType == .typeDirectory {
+            guard let contents = try MacSafety.measure(item.url, exclusions: exclusions),
+                  contents.bytes == item.bytes, contents.fingerprint == item.fingerprint else { return "Skipped · contents changed" }
+        }
+        if let owner = item.owner, item.busy(Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))) {
+            return "Skipped · " + owner + " is running"
+        }
+        if item.removal == .evict {
+            guard path.hasPrefix(home.path + "/Library/Mobile Documents/com~apple~CloudDocs/"),
+                  MacRules.canEvict(item.url) else { return "Skipped · iCloud sync changed" }
+            try fm.evictUbiquitousItem(at: item.url)
+            return "Removed local download"
+        }
+        if item.removal == .truncate {
+            guard path.hasPrefix(home.path + "/Library/Logs/"), item.url.pathExtension.lowercased() == "log" else { return "Skipped · protected" }
+            let handle = open(path, O_WRONLY | O_NOFOLLOW | O_NONBLOCK)
+            guard handle >= 0 else { throw POSIXError(.EACCES) }
+            defer { close(handle) }
+            var st = stat()
+            guard fstat(handle, &st) == 0, st.st_ino == item.inode, st.st_dev == item.device,
+                  st.st_nlink == 1, st.st_uid == getuid(), st.st_size == item.bytes,
+                  st.st_mode & S_IFMT == S_IFREG, st.st_size >= 100 * 1024 * 1024 else { return "Skipped · log changed" }
+            guard ftruncate(handle, 0) == 0 else { throw POSIXError(.EIO) }
+            return "Emptied log"
+        }
         if path.hasPrefix(home.path + "/") {
-            if permanent {
+            guard !path.hasPrefix(home.path + "/Library/Mobile Documents/"),
+                  !path.hasPrefix(home.path + "/Library/CloudStorage/") else { return "Skipped · cloud file" }
+            if permanent && item.removal == .standard {
                 try fm.removeItem(at: item.url)
                 return "Deleted permanently"
             }
         } else {
-            guard ["/Library/Caches/", "/Library/Logs/", "/private/var/log/", "/private/var/db/"].contains(where: path.hasPrefix),
-                  attrs[.type] as? FileAttributeType == .typeRegular else { return "Skipped · protected" }
-            if !fm.isWritableFile(atPath: item.url.deletingLastPathComponent().path) {
+            let systemRoots = ["/Library/Caches/", "/Library/Logs/", "/var/log/",
+                "/var/db/DiagnosticPipeline/", "/var/db/powerlog/", "/var/db/reportmemoryexception/",
+                "/Library/LaunchAgents/", "/Library/LaunchDaemons/", "/Library/Application Support/com.apple.idleassetsd/Customer/",
+                "/tmp/", "/var/tmp/", fm.temporaryDirectory.resolvingSymlinksInPath().path + "/"]
+            let simulator = path.hasPrefix("/Library/Developer/CoreSimulator/Caches/dyld/") && item.removal == .trashOnly
+            let installer = path.hasPrefix("/Applications/") && item.url.deletingLastPathComponent().path == "/Applications" &&
+                ["app", "pkg"].contains(item.url.pathExtension) && item.removal == .trashOnly
+            let xcodeTemp = item.group == "Xcode temporary files" && item.removal == .trashOnly &&
+                ["/tmp/", "/var/tmp/", fm.temporaryDirectory.resolvingSymlinksInPath().path + "/"].contains(where: path.hasPrefix)
+            guard installer || simulator || xcodeTemp || (systemRoots.contains(where: path.hasPrefix) &&
+                  attrs[.type] as? FileAttributeType == .typeRegular) else { return "Skipped · protected" }
+            if installer || !fm.isWritableFile(atPath: item.url.deletingLastPathComponent().path) ||
+                (attrs[.ownerAccountID] as? NSNumber)?.uint32Value != getuid() {
                 let script = """
                 on run argv
                     set targetFile to POSIX file (item 1 of argv) as alias
                     tell application id "com.apple.finder" to delete targetFile
                 end run
                 """
-                let result = command("/usr/bin/osascript", ["-e", script, "--", path])
-                guard !fm.fileExists(atPath: path) else { return "Skipped · " + result }
+                let result = MacMaintenance.command("/usr/bin/osascript", ["-e", script, "--", path])
+                guard !result.hasPrefix("Failed"), !fm.fileExists(atPath: path) else { return "Skipped · " + result }
                 return "Moved to Trash"
             }
         }
         try fm.trashItem(at: item.url, resultingItemURL: nil)
         return "Moved to Trash"
+    }
+
+    private func app(for item: MacCandidate) -> NSRunningApplication? {
+        NSWorkspace.shared.runningApplications.first {
+            guard let id = $0.bundleIdentifier, $0.activationPolicy == .regular,
+                  $0.processIdentifier != getpid(), id != "com.apple.finder", $0.bundleURL != nil else { return false }
+            guard item.busy([id]) else { return false }
+            return !id.hasPrefix("com.apple.") || ["com.apple.Safari", "com.apple.mail", "com.apple.dt.Xcode",
+                "com.apple.iphonesimulator", "com.apple.MobileSMS", "com.apple.Maps", "com.apple.Music",
+                "com.apple.Photos", "com.apple.AppStore", "com.apple.dt.Instruments"].contains(id)
+        }
+    }
+
+    private func quit(_ app: NSRunningApplication, forceQuit: Bool) async {
+        guard let url = app.bundleURL, !app.isTerminated else { return }
+        busy = true
+        status = "Waiting for " + (app.localizedName ?? "app") + " to quit…"
+        if forceQuit { app.forceTerminate() } else { app.terminate() }
+        for _ in 0..<80 {
+            if app.isTerminated { break }
+            try? await Task.sleep(for: .milliseconds(125))
+        }
+        guard app.isTerminated else {
+            busy = false
+            status = "App still running. Save your changes and try again."
+            if !forceQuit { quitting = app; force = true }
+            return
+        }
+        reopen.insert(url)
+        await scan()
+    }
+
+    private func reopenApps() {
+        for url in reopen {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
+                if let error { Task { @MainActor in status = error.localizedDescription } }
+            }
+        }
+        reopen.removeAll()
+    }
+
+    private var visible: [MacCandidate] {
+        inventory.items.filter { item in
+            !excluded.contains(item.id) && (query.isEmpty || item.id.localizedCaseInsensitiveContains(query) ||
+                item.group.localizedCaseInsensitiveContains(query))
+        }
     }
 
     private var chosen: [MacCandidate] {
@@ -487,29 +626,56 @@ struct MacCleanupView: View {
         busy = true
         status = pending.isEmpty ? "Scanning…" : "Checking selected items again…"
         let home = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
-        var fresh = await Task.detached { MacInventory.scan(home: home) }.value
+        let rules = excluded
+        let cloud = includeCloud
+        var fresh = await Task.detached {
+            MacInventory.scan(home: home, excluded: rules, includeCloud: cloud)
+        }.value
+        var openPaths = pending.isEmpty ? nil : await Task.detached { MacSafety.openFiles() }.value
+        var lastCheck = ContinuousClock.now
+        let before = try? home.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
         var moved = Set<String>()
         let byPath = Dictionary(uniqueKeysWithValues: fresh.items.map { ($0.id, $0) })
         for item in pending {
+            if lastCheck.duration(to: .now) > .seconds(3) {
+                openPaths = await Task.detached { MacSafety.openFiles() }.value
+                lastCheck = .now
+            }
             var outcome = "Skipped · changed, excluded or in use"
-            if byPath[item.id] == item, !excluded.contains(item.id), !item.busy(liveApps()) {
+            let projectInUse = item.group == "Old project output" && (openPaths.map {
+                MacSafety.inUse(item.url.deletingLastPathComponent().path, paths: $0)
+            } ?? true)
+            if !projectInUse, byPath[item.id] == item, !excluded.contains(item.id), !item.busy(liveApps()),
+               let openPaths, item.removal == .truncate || !MacSafety.inUse(item.id, paths: openPaths) {
                 do {
                     let direct = permanent
                     outcome = try await Task.detached {
-                        try Self.remove(item, home: home, permanent: direct)
+                        try Self.remove(item, home: home, permanent: direct, excluded: rules)
                     }.value
-                    if outcome == "Moved to Trash" || outcome == "Deleted permanently" { moved.insert(item.id) }
+                    if ["Moved to Trash", "Deleted permanently", "Emptied log", "Removed local download"].contains(outcome) { moved.insert(item.id) }
                 } catch { outcome = error.localizedDescription }
             }
             history.insert("\(Date().formatted()) · \(outcome)\n\(item.id)", at: 0)
         }
-        history = Array(history.prefix(500))
-        UserDefaults.standard.set(history, forKey: "macCleanupHistory")
+        saveHistory()
         fresh.items.removeAll { moved.contains($0.id) }
         inventory = fresh
         running = liveApps()
         selected = Set(fresh.items.filter { pending.isEmpty && !$0.review && !$0.busy(running) }.map(\.id)).subtracting(excluded)
         status = pending.isEmpty ? "\(fresh.items.count) items found" : "\(moved.count) removed · \(pending.count - moved.count) skipped or failed"
+        if pending.isEmpty {
+            let held = fresh.items.filter { $0.busy(running) }
+            if !held.isEmpty {
+                status += " · " + held.reduce(0) { $0 + $1.bytes }.formatted(.byteCount(style: .file)) + " in use"
+            }
+        } else {
+            if openPaths == nil { status = "Skipped cleanup because open files couldn’t be checked." }
+            if let before, let after = try? home.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity, after > before {
+                status += " · Free space increased by " + (after - before).formatted(.byteCount(style: .file))
+            }
+            reopenApps()
+            if moved.count != pending.count { page = 2 }
+        }
         busy = false
     }
 
@@ -528,12 +694,30 @@ struct MacCleanupView: View {
             Text(status).foregroundStyle(.secondary)
             if page == 0 {
                 if permanent { Text("Permanent deletion is enabled for user files. Change this in System.").foregroundStyle(.red) }
-                Text("Quit running apps to select their caches. Review possible leftovers carefully. An app may still be installed.")
+                HStack {
+                    TextField("Filter by path or category", text: $query).textFieldStyle(.roundedBorder)
+                    Button("Select visible caches") {
+                        selected.formUnion(visible.filter { !$0.review && !$0.busy(running) }.map(\.id))
+                    }
+                }
+                Text("Review items start unchecked. Apps you quit here reopen after cleanup or when you close this sheet.").font(.callout)
                 List {
-                    ForEach(Array(Set(inventory.items.map(\.group))).sorted(), id: \.self) { group in
-                        Section(group) {
-                            ForEach(inventory.items.filter { $0.group == group && !excluded.contains($0.id) }) { item in
+                    let groups = Dictionary(grouping: visible, by: \.group)
+                    if groups.isEmpty && !busy { Text(query.isEmpty ? "No cleanup items found" : "No matching items").foregroundStyle(.secondary) }
+                    ForEach(groups.keys.sorted(), id: \.self) { group in
+                        let items = groups[group] ?? []
+                        Section {
+                            ForEach(items) { item in
                                 row(item)
+                            }
+                        } header: {
+                            HStack {
+                                Text(group).textCase(nil)
+                                if let note = Self.reviewNotes[group] {
+                                    Image(systemName: "info.circle").help(note).accessibilityLabel(note)
+                                }
+                                Spacer()
+                                Text(items.reduce(0) { $0 + $1.bytes }.formatted(.byteCount(style: .file)))
                             }
                         }
                     }
@@ -548,11 +732,29 @@ struct MacCleanupView: View {
             } else if page == 3 {
                 systemActions
             } else if page == 1 {
+                HStack {
+                    Button("Add file or folder…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = true
+                        panel.allowsMultipleSelection = true
+                        panel.showsHiddenFiles = true
+                        if panel.runModal() == .OK {
+                            for url in panel.urls { exclude(url.resolvingSymlinksInPath().path, true) }
+                            Task { await scan() }
+                        }
+                    }
+                    TextField("Absolute path or pattern, e.g. ~/Library/Caches/com.example.*", text: $pattern)
+                    Button("Add") {
+                        exclude(((pattern as NSString).expandingTildeInPath as NSString).standardizingPath, true)
+                        pattern = ""
+                        Task { await scan() }
+                    }.disabled(!pattern.hasPrefix("/") && !pattern.hasPrefix("~/"))
+                }
                 List(excluded.sorted(), id: \.self) { path in
                     HStack {
                         Text(path)
                         Spacer()
-                        Button("Include") { exclude(path, false) }
+                        Button("Include") { exclude(path, false); Task { await scan() } }
                     }
                 }
             } else {
@@ -564,8 +766,15 @@ struct MacCleanupView: View {
             }
             HStack {
                 if busy { ProgressView().controlSize(.small) }
-                if !inventory.denied.isEmpty {
-                    Text("\(inventory.denied.count) locations inaccessible").help(inventory.denied.sorted().joined(separator: "\n"))
+                if !inventory.denied.isEmpty || inventory.protectedAccess == false {
+                    Button("\(inventory.denied.count) inaccessible · Details") { accessDetails = true }
+                        .popover(isPresented: $accessDetails) {
+                            VStack(alignment: .leading) {
+                                Text(inventory.protectedAccess == true ? "Protected data probe succeeded" : "Full Disk Access could not be verified")
+                                Text("Rescan after changing permissions. Some locations may still require an administrator.")
+                                ScrollView { Text(inventory.denied.sorted().joined(separator: "\n")).textSelection(.enabled) }
+                            }.padding().frame(width: 440, height: 240)
+                        }
                     Button("Full Disk Access…") {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
                     }
@@ -577,15 +786,36 @@ struct MacCleanupView: View {
         .padding(20).frame(width: 780, height: 580)
         .disabled(busy).interactiveDismissDisabled(busy)
         .task { await scan() }
+        .onDisappear { reopenApps() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
+            running = liveApps()
+            selected.subtract(inventory.items.filter { $0.busy(running) }.map(\.id))
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in running = liveApps() }
+        .alert(force ? "Force quit this app?" : "Quit this app and rescan?", isPresented: Binding(
+            get: { quitting != nil }, set: { if !$0 { quitting = nil } }), presenting: quitting) { app in
+            Button("Cancel", role: .cancel) {}
+            Button(force ? "Force quit" : "Quit and rescan", role: .destructive) {
+                let forced = force
+                Task { await quit(app, forceQuit: forced) }
+            }
+        } message: { app in
+            Text((app.localizedName ?? "This app") + (force ? " may lose unsaved changes." : " will reopen after cleanup. Save your work first."))
+        }
         .sheet(isPresented: $confirming) {
             VStack(alignment: .leading) {
-                Text(permanent ? "Permanently delete selected user files?" : "Move \(chosen.count) items to Trash?").font(.headline)
-                Text(permanent ? "User files cannot be recovered. System files go to Trash and may require Finder authorization." : "Apps may need to download data again. System files may require Finder authorization.")
-                List(chosen) { Text($0.id).textSelection(.enabled) }
+                Text("Review \(chosen.count) selected items").font(.headline)
+                Text("Apps may need to download data again. Finder may request permission for system files.")
+                List(chosen) { item in
+                    VStack(alignment: .leading) {
+                        Text(item.actionTitle(permanent: permanent)).font(.headline)
+                        Text(item.id).textSelection(.enabled)
+                    }
+                }
                 HStack {
                     Spacer()
                     Button("Cancel") { confirming = false }.keyboardShortcut(.cancelAction)
-                    Button(permanent ? "Delete user files permanently" : "Move to Trash", role: .destructive) {
+                    Button(chosen.contains { $0.removal == .truncate || (permanent && $0.removal == .standard) } ? "Confirm permanent changes" : "Confirm cleanup", role: .destructive) {
                         let pending = chosen
                         confirming = false
                         Task { await scan(pending) }
@@ -594,6 +824,20 @@ struct MacCleanupView: View {
             }.padding().frame(width: 650, height: 420)
         }
     }
+
+    private static let reviewNotes = [
+        "Old project output": "Check for published or hand-edited files. These folders go to Trash.",
+        "Offline website data": "Websites may stop working offline until you download their data again.",
+        "Services for missing apps": "Only unloaded launch items pointing to a missing local app are shown.",
+        "Opened Mail attachment copies": "Check for edits you made after opening attachments.",
+        "Old Instruments recordings": "Save a copy before removing recordings you still need.",
+        "Possible leftovers": "An unregistered app or an app on another drive may still need these files.",
+        "Possible leftover settings": "Removing preferences can reset an app’s settings.",
+        "Android images outside known devices": "Only default local Android device configurations were checked.",
+        "Unused aerial videos": "macOS can download these videos again.",
+        "iCloud Drive downloads": "Only local downloads are removed. Synced files stay in iCloud.",
+        "Large recent logs": "This permanently clears the log contents, including recent diagnostics."
+    ]
 
     private func exclude(_ path: String, _ value: Bool) {
         selected.remove(path)
@@ -611,13 +855,22 @@ struct MacCleanupView: View {
                         Text(item.url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent + " · " + item.url.lastPathComponent)
                         Text("Removing this copy may prevent rollback.").font(.caption)
                     } else {
-                        Text(item.url.lastPathComponent)
+                        if let owner = item.owner, item.url.lastPathComponent != owner {
+                            Text(owner + " · " + item.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                        } else { Text(item.url.lastPathComponent).lineLimit(1).truncationMode(.middle) }
+                    }
+                    if item.removal == .truncate || item.removal == .evict || (permanent && item.removal == .trashOnly) {
+                        Text(item.actionTitle(permanent: permanent)).foregroundStyle(.orange).font(.caption)
                     }
                     Text(item.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
             }.disabled(item.busy(running)).help(item.id)
             Spacer()
-            Text(item.busy(running) ? "Running" : item.review ? "Review" : "Cache").foregroundStyle(.secondary)
+            if item.busy(running), let owner = app(for: item) {
+                Button("Quit " + (owner.localizedName ?? "app") + "…") { force = false; quitting = owner }
+            } else {
+                Text(item.busy(running) ? "Running" : item.review ? "Review" : "Cache").foregroundStyle(.secondary)
+            }
             Text(item.bytes.formatted(.byteCount(style: .file))).monospacedDigit()
             Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
             Button("Exclude") { exclude(item.id, true) }

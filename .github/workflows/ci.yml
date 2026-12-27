@@ -50,6 +50,11 @@ jobs:
           SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
           /usr/bin/swiftc -typecheck -warnings-as-errors -parse-as-library -target arm64-apple-macosx14.0 -sdk "$SDKROOT" macos/*.swift
 
+      - name: Test Mac cleanup rules on disposable fixtures
+        run: |
+          /usr/bin/swiftc -warnings-as-errors macos/MacCleanup*.swift scripts/test-mac-cleanup.swift -o target/test-mac-cleanup
+          target/test-mac-cleanup
+
   test-linux:
     name: Test Linux (Blood core + Rust GTK4/libadwaita)
     runs-on: ubuntu-latest
