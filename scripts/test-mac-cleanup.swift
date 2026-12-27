@@ -76,6 +76,37 @@ struct CleanupTests {
         precondition(old.map { $0.url.lastPathComponent } == ["1.0.2"])
         let images = tools.items.filter { $0.group.hasPrefix("Android images") }
         precondition(images.count == 1 && images[0].id.contains("android-34") && images[0].review)
+        let package = root.appendingPathComponent(".codex/packages/standalone")
+        let target = "aarch64-apple-darwin"
+        for version in ["0.9.0", "0.10.0", "0.11.0"] {
+            let path = ".codex/packages/standalone/releases/\(version)-\(target)"
+            try fixture(path + "/bin/codex")
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent(path + "/bin/codex").path)
+            let json = #"{"layoutVersion":1,"variant":"codex","entrypoint":"bin/codex","version":"\#(version)","target":"\#(target)"}"#
+            try json.write(to: root.appendingPathComponent(path + "/codex-package.json"), atomically: true, encoding: .utf8)
+        }
+        try fixture(".codex/packages/standalone/install.lock")
+        let current = package.appendingPathComponent("current")
+        let update = package.appendingPathComponent("auto-update-version")
+        try fm.createSymbolicLink(atPath: current.path, withDestinationPath: "releases/0.10.0-" + target)
+        try ("0.10.0-" + target).write(to: update, atomically: true, encoding: .utf8)
+        let previous = MacInventory.scan(home: root, system: false).items.filter { $0.group == CodexRelease.group }
+        precondition(previous.count == 1 && previous[0].review && previous[0].url.lastPathComponent == "0.9.0-" + target)
+        let candidate = previous[0]
+        let handle = try FileHandle(forReadingFrom: candidate.url.appendingPathComponent("bin/codex"))
+        precondition(!CodexRelease.eligible(candidate.url))
+        try handle.close()
+        let lock = CodexRelease.lock(candidate.url)
+        precondition(lock >= 0)
+        let locked = try MacCleanupView.remove(candidate, home: root, permanent: true)
+        precondition(locked.hasPrefix("Skipped"))
+        close(lock)
+        try ("0.9.0-" + target).write(to: update, atomically: true, encoding: .utf8)
+        let changed = try MacCleanupView.remove(candidate, home: root, permanent: true)
+        precondition(changed.hasPrefix("Skipped"))
+        try ("0.10.0-" + target).write(to: update, atomically: true, encoding: .utf8)
+        let deleted = try MacCleanupView.remove(candidate, home: root, permanent: true)
+        precondition(deleted == "Deleted permanently" && fm.fileExists(atPath: current.path))
         print("Cleanup fixtures passed")
     }
 }

@@ -39,6 +39,8 @@ Open **Mac cleanup** in the macOS toolbar to scan independently of developer cle
 
 The scan also checks sandboxed app caches, Messages previews, browser shader caches, stale updater downloads, old Claude Code versions, Xcode builds for missing workspaces, and Android Quick Boot snapshots. Review Android system images carefully. MacClean only knows about local device configurations it can read in the default location.
 
+**Previous Codex versions** lists old standalone and app-server daemon packages separately under `~/.codex/packages`. These start unchecked because they may be used for rollback. MacClean checks the active link, update marker, package manifest, installer lock and open files again before removal. Sessions, plugins and worktrees are outside this rule.
+
 Review the paths, exclude anything to keep, then confirm **Move to Trash**. The System tab can enable permanent deletion for user files. This setting persists. System files still go to Trash and Finder may request authorization. Rescan after quitting apps. Running app detection uses bundle identifiers and may miss background helpers. History stores up to 500 local results including paths. The **System** tab separately offers permanent Finder Trash emptying across volumes and removal of local Time Machine snapshots by date. Neither runs during normal cleanup.
 
 The existing developer cleanup still deletes directly. The new sheet does not change the CLI or scheduled cleanup. To run the scanner fixtures on macOS, compile with `swiftc macos/MacCleanup.swift scripts/test-mac-cleanup.swift -o /tmp/macclean-fixtures` and run `/tmp/macclean-fixtures`.

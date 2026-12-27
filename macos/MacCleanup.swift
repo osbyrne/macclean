@@ -19,6 +19,62 @@ struct MacCandidate: Identifiable, Equatable, Sendable {
     }
 }
 
+enum CodexRelease {
+    static let group = "Previous Codex versions"
+
+    private struct Manifest: Decodable {
+        let version, target, variant, entrypoint: String
+        let layoutVersion: Int
+    }
+
+    private static func manifest(_ directory: URL) -> Manifest? {
+        let file = directory.appendingPathComponent("codex-package.json")
+        let binary = directory.appendingPathComponent("bin/codex")
+        guard file.resolvingSymlinksInPath().path == file.path,
+              binary.resolvingSymlinksInPath().path == binary.path,
+              FileManager.default.isExecutableFile(atPath: binary.path),
+              let data = try? Data(contentsOf: file),
+              let info = try? JSONDecoder().decode(Manifest.self, from: data),
+              info.layoutVersion == 1, info.variant == "codex", info.entrypoint == "bin/codex",
+              ["aarch64-apple-darwin", "x86_64-apple-darwin"].contains(info.target),
+              info.version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
+              directory.lastPathComponent == info.version + "-" + info.target else { return nil }
+        return info
+    }
+
+    static func eligible(_ directory: URL) -> Bool {
+        let releases = directory.deletingLastPathComponent()
+        let package = releases.deletingLastPathComponent()
+        let current = package.appendingPathComponent("current").resolvingSymlinksInPath()
+        guard current.deletingLastPathComponent().path == releases.path,
+              let active = manifest(current), let candidate = manifest(directory),
+              candidate.target == active.target,
+              candidate.version.compare(active.version, options: .numeric) == .orderedAscending,
+              let update = try? String(contentsOf: package.appendingPathComponent("auto-update-version"), encoding: .utf8),
+              update.trimmingCharacters(in: .whitespacesAndNewlines) == current.lastPathComponent else { return false }
+        let check = Process()
+        check.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        check.arguments = ["-nP", "-t", "+D", directory.path]
+        let pipe = Pipe()
+        check.standardOutput = pipe
+        check.standardError = pipe
+        do {
+            try check.run()
+            let output = pipe.fileHandleForReading.readDataToEndOfFile()
+            check.waitUntilExit()
+            return check.terminationStatus == 1 && output.isEmpty
+        } catch { return false }
+    }
+
+    static func lock(_ directory: URL) -> Int32 {
+        let package = directory.deletingLastPathComponent().deletingLastPathComponent()
+        let fd = open(package.appendingPathComponent("install.lock").path, O_RDWR | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return -1 }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { close(fd); return -1 }
+        return fd
+    }
+}
+
 struct MacInventory: Sendable {
     var items = [MacCandidate]()
     var denied = Set<String>()
@@ -154,6 +210,17 @@ struct MacInventory: Sendable {
         }
         for (folder, owner) in [("GeoServices", "com.apple.Maps"), ("Quick Look", "com.apple.quicklook"), ("com.apple.photoanalysisd", "com.apple.Photos"), ("com.apple.AppleMediaServices", "com.apple.Music"), ("com.apple.bird", "com.apple.bird"), ("com.apple.cloudd", "com.apple.cloudd")] {
             add(caches.appendingPathComponent(folder), "System caches", owner, review: true)
+        }
+        for package in ["standalone", "app-server-daemon"] {
+            let releases = home.appendingPathComponent(".codex/packages/\(package)/releases")
+            for directory in children(releases) where valid(directory) && directory.hasDirectoryPath {
+                let fd = CodexRelease.lock(directory)
+                guard fd >= 0 else { continue }
+                defer { close(fd) }
+                if CodexRelease.eligible(directory) {
+                    add(directory, CodexRelease.group, review: true)
+                }
+            }
         }
         let claude = home.appendingPathComponent(".local/bin/claude")
         let versions = home.appendingPathComponent(".local/share/claude/versions")
@@ -378,6 +445,12 @@ struct MacCleanupView: View {
               (attrs[.systemFileNumber] as? NSNumber)?.uint64Value == item.inode,
               (attrs[.systemNumber] as? NSNumber)?.int32Value == item.device,
               attrs[.modificationDate] as? Date == item.modified else { return "Skipped · changed" }
+        let codex = item.group == CodexRelease.group
+        let fd = codex ? CodexRelease.lock(item.url) : -1
+        defer { if fd >= 0 { close(fd) } }
+        if codex && (fd < 0 || !CodexRelease.eligible(item.url)) {
+            return "Skipped · Codex version active, updating or in use"
+        }
         if path.hasPrefix(home.path + "/") {
             if permanent {
                 try fm.removeItem(at: item.url)
@@ -534,7 +607,12 @@ struct MacCleanupView: View {
                 if on { selected.insert(item.id) } else { selected.remove(item.id) }
             })) {
                 VStack(alignment: .leading) {
-                    Text(item.url.lastPathComponent)
+                    if item.group == CodexRelease.group {
+                        Text(item.url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent + " · " + item.url.lastPathComponent)
+                        Text("Removing this copy may prevent rollback.").font(.caption)
+                    } else {
+                        Text(item.url.lastPathComponent)
+                    }
                     Text(item.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
             }.disabled(item.busy(running)).help(item.id)
