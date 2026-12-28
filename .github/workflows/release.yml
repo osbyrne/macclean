@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   BLOOD_VERSION: "0.0.22"
   CARGO_TERM_COLOR: always
@@ -19,7 +23,7 @@ jobs:
     runs-on: macos-15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Download Blood toolchain (macos-arm64)
         run: |
@@ -69,7 +73,7 @@ jobs:
           directory: "."
 
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos-dmg
           path: |
@@ -82,10 +86,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
 
@@ -143,7 +147,12 @@ jobs:
           $version = $env:TAG -replace '^v', ''
           $msiVersion = $version -replace '-.*$', ''
           if ($msiVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
-            $msiVersion = '0.11.2'
+            $pkgMatch = Select-String -Path "blood\package.blood" -Pattern 'version:\s*"([^"]+)"' | Select-Object -First 1
+            if ($pkgMatch) {
+              $msiVersion = $pkgMatch.Matches[0].Groups[1].Value -replace '-.*$', ''
+            } else {
+              throw "Could not determine MSI version from tag '$env:TAG' or blood/package.blood"
+            }
           }
           $msiName = "MacClean-$version-x86_64.msi"
           $publishDir = (Resolve-Path "windows-dist").Path
@@ -170,7 +179,7 @@ jobs:
           "$hash  $msiName" | Out-File -FilePath "$msiName.sha256" -Encoding ascii
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-msi
           path: |
@@ -182,7 +191,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install Linux GTK4, libadwaita, Clang, and Flatpak dependencies
         run: |
@@ -259,7 +268,7 @@ jobs:
           sha256sum "$BUNDLE_NAME" > "${BUNDLE_NAME}.sha256"
 
       - name: Upload Flatpak artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-flatpak
           path: |
@@ -271,13 +280,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@main
-
-      - name: Cache Nix store
-        uses: DeterminateSystems/magic-nix-cache-action@main
+        uses: DeterminateSystems/nix-installer-action@v23
 
       - name: Run Nix flake checks and build package
         run: |
@@ -295,10 +301,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Download all release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

@@ -3,6 +3,9 @@ name: Deploy website
 on:
   push:
     branches: [trunk]
+    paths:
+      - "docs/**"
+      - ".github/workflows/website.yml"
   # Releases created with GITHUB_TOKEN don't trigger a release event.
   workflow_run:
     workflows: ["Release"]
@@ -30,7 +33,7 @@ jobs:
       run:
         working-directory: docs
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: trunk
           persist-credentials: false
@@ -43,9 +46,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Deploy production Worker
-        run: bun alchemy deploy --stage prod --yes --adopt --no-input
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?Missing CLOUDFLARE_API_TOKEN secret}"
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing CLOUDFLARE_ACCOUNT_ID secret or variable}"
+          bun alchemy deploy --stage prod --yes --adopt --no-input
         env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - name: Verify published assets
         run: bun verify.ts

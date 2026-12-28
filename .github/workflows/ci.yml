@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   BLOOD_VERSION: "0.0.22"
   CARGO_TERM_COLOR: always
@@ -17,7 +21,7 @@ jobs:
     name: Test macOS (Blood core + SwiftUI)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Download Blood toolchain (macos-arm64)
         run: |
@@ -44,7 +48,7 @@ jobs:
     name: Test Linux (Blood core + Rust GTK4/libadwaita)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Install Linux GTK4, libadwaita, and Clang dependencies
         run: |
@@ -91,10 +95,10 @@ jobs:
     name: Test Windows (Blood core + WinUI 3)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
 
@@ -133,7 +137,7 @@ jobs:
       run:
         working-directory: docs
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
@@ -145,8 +149,7 @@ jobs:
     name: Nix Flake Check (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - uses: actions/checkout@v7
+      - uses: DeterminateSystems/nix-installer-action@v23
       - name: Run nix flake check
         run: nix flake check --print-build-logs
