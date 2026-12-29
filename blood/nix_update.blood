@@ -136,7 +136,9 @@ pub fn detect_nix_update() -> NixUpdateInfo needs { std.sys.Env, std.sys.Fs, std
     let store_resolved = try { std.sys.Fs.resolve(store_core)? } catch { _ => "" }
     let sys_core = "/Applications/Nix Apps/MacClean.app/Contents/MacOS/macclean-core"
     let sys_resolved = try { std.sys.Fs.resolve(sys_core)? } catch { _ => "" }
-    let in_store = (!store_resolved.is_empty() && store_resolved == exe)
+    let cloned = app_updater.is_apfs_managed_store_app(std.path.join(home, "Applications/Nix App Store Apps/MacClean.app"))
+        && exe == std.path.join(home, "Applications/Nix App Store Apps/MacClean.app/Contents/MacOS/macclean-core")
+    let in_store = cloned || (!store_resolved.is_empty() && store_resolved == exe)
         || (!sys_resolved.is_empty() && sys_resolved == exe
             && (store_manages_flake("/etc/nix-darwin")
                 || store_manages_flake(std.path.join(home, ".config/nix-app-store"))))
@@ -144,7 +146,7 @@ pub fn detect_nix_update() -> NixUpdateInfo needs { std.sys.Env, std.sys.Fs, std
         return NixUpdateInfo {
             kind: "store"
             heading: "Managed by Nix App Store"
-            instructions: "Open Updates in Nix App Store, click Check Now, then click Update next to MacClean. Reopen MacClean when the update finishes."
+            instructions: "Open Updates in Nix App Store, click Check Now, then click Update next to MacClean."
             command: .None
         }
     }

@@ -1,0 +1,50 @@
+namespace app_updater
+
+// Start the waiter outside the installation directory. The worker must return before
+// the GUI quits. Only Windows Installer may elevate, never the relaunched process.
+const MSI_STAGE: str = r#"
+$ErrorActionPreference = 'Stop'
+$gui = Get-Process -Id $guiPid
+$exe = $gui.Path
+if (!$exe -or !$exe.StartsWith(($env:ProgramFiles + '\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'Expected an installed application' }
+$dir = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $dir | Out-Null
+try {
+    $file = Join-Path $dir 'update.msi'
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $digest) { throw 'Installer checksum mismatch' }
+    $state = @{ id=$gui.Id; start=$gui.StartTime.Ticks.ToString(); exe=$exe; file=$file; digest=$digest } | ConvertTo-Json -Compress
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($state))
+    $waiter = @'
+$ErrorActionPreference = 'Stop'
+$s = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('STATE')) | ConvertFrom-Json
+try {
+    $gui = Get-Process -Id $s.id -ErrorAction SilentlyContinue
+    if ($gui -and ($gui.StartTime.Ticks.ToString() -ne $s.start -or !$gui.WaitForExit(30000))) { exit 1 }
+    if ((Get-FileHash -LiteralPath $s.file -Algorithm SHA256).Hash -ne $s.digest) { throw 'Installer changed' }
+    $install = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList @('/i', ('"' + $s.file + '"'), '/qb', '/norestart') -PassThru -Wait
+    if ($install.ExitCode -eq 0) { Start-Process -FilePath $s.exe -WorkingDirectory (Split-Path $s.exe) }
+    elseif ($install.ExitCode -eq 3010) { throw 'Restart Windows to complete the update.' }
+    else { throw "Windows Installer returned $($install.ExitCode)." }
+} catch {
+    Add-Type -AssemblyName System.Windows.Forms
+    [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Application update') | Out-Null
+} finally {
+    Remove-Item -LiteralPath $s.file -Force
+    [IO.Directory]::Delete((Split-Path $s.file))
+}
+'@
+    $command = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($waiter.Replace('STATE', $encoded)))
+    Start-Process -FilePath "$PSHOME\powershell.exe" -WindowStyle Hidden -WorkingDirectory $env:TEMP -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$command)
+} catch {
+    Remove-Item -LiteralPath $dir -Recurse -Force
+    throw
+}
+"#
+
+fn stage_msi(asset: Asset, gui_pid: u64) needs { std.sys.Process } fails { UpdaterError } {
+    if !asset.url.ends_with(".msi") || !is_hex_sha256(asset.digest) { fail err("Invalid installer") }
+    let url = asset.url.replace("'", "''")
+    let script = "$$guiPid=$gui_pid; $$url='$url'; $$digest='${asset.digest}';$MSI_STAGE"
+    let _ = run_cmd("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script])?
+}

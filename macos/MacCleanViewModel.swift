@@ -251,7 +251,7 @@ final class MacCleanViewModel: ObservableObject {
         guard supportsInAppInstall, let rel = updateStatus.release else {
             return false
         }
-        return rel.asset?.sha256Url != nil
+        return rel.asset != nil
     }
 
     // MARK: - Selection & Tree Controls
@@ -738,7 +738,7 @@ final class MacCleanViewModel: ObservableObject {
                 let (payload, _) = try await self.core.callDecoded(
                     InstallUpdatePayload.self,
                     op: "install_update",
-                    params: ["release": relDict],
+                    params: ["release": relDict, "parentPid": Int(ProcessInfo.processInfo.processIdentifier)],
                     onProgress: { [weak self] prog in
                         let phase = prog["phase"] as? String ?? ""
                         let dl = (prog["downloadedBytes"] as? NSNumber)?.uint64Value ?? 0

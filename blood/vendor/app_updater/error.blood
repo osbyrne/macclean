@@ -1,0 +1,10 @@
+namespace app_updater
+
+@derive(Eq)
+pub struct UpdaterError {
+    pub message: str
+}
+
+pub fn err(message: str) -> UpdaterError {
+    UpdaterError { message: message.clone() }
+}

@@ -66,7 +66,7 @@ jobs:
           rm -rf "$STAGING_DIR"
 
       - name: Sign release assets with Ed25519
-        uses: osbyrne/mac-app-updater@0c6c3ff676800a56ad4e07527d7d930244d2eedc
+        uses: osbyrne/mac-app-updater@5fa5fd76d14abc494c842c668937f84d58614c05
         env:
           MAC_APP_UPDATE_KEY: ${{ secrets.MAC_APP_UPDATE_KEY }}
         with:

@@ -1,0 +1,196 @@
+namespace app_updater
+
+@derive(Copy, Eq)
+pub enum InstallChannel {
+    MacOsApp
+    WindowsMsi
+    Nix
+    Flatpak
+    Dev
+    External
+}
+
+pub fn install_channel_json(ch: InstallChannel) -> str {
+    match ch {
+        .MacOsApp => "macOsApp"
+        .WindowsMsi => "windowsMsi"
+        .Nix => "nix"
+        .Flatpak => "flatpak"
+        .Dev => "dev"
+        .External => "external"
+    }
+}
+
+pub fn install_channel_display_name(ch: InstallChannel) -> str {
+    match ch {
+        .MacOsApp => "macOS App"
+        .WindowsMsi => "Windows Installer"
+        .Nix => "Nix"
+        .Flatpak => "Flatpak"
+        .Dev => "Development Build"
+        .External => "Standalone"
+    }
+}
+
+pub fn channel_supports_in_app_install(ch: InstallChannel) -> bool {
+    match ch {
+        .MacOsApp | .WindowsMsi => true
+        _ => false
+    }
+}
+
+pub fn detect_install_channel_from(exe_path: str, flatpak_flag: bool, os: std.os.Os) -> InstallChannel {
+    let norm = exe_path.replace("\\", "/")
+    if norm.contains("/nix/store/") { return .Nix }
+    if flatpak_flag { return .Flatpak }
+    if norm.contains("/target/debug/") || norm.contains("/target/release/") {
+        return .Dev
+    }
+    match os {
+        .MacOs => {
+            if norm.contains(".app/Contents/MacOS/") {
+                if norm.starts_with("/Volumes/") { return .External }
+                return .MacOsApp
+            }
+            .External
+        }
+        .Windows => {
+            if (norm.ends_with(".exe") || norm.ends_with(".EXE")) && norm.contains("/Program Files/") { .WindowsMsi } else { .External }
+        }
+        _ => .External
+    }
+}
+
+pub fn run_cmd(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { UpdaterError } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => fail err("$program failed")
+    }
+    if !(out.status is .Code { code: 0u8 }) {
+        let stderr = out.stderr.trim()
+        fail err("$program failed: $stderr")
+    }
+    out.stdout.trim().clone()
+}
+
+/// Fetch the complete metadata for clients that also display release notes.
+pub fn latest_release(repo: str) -> str needs { std.sys.Process } fails { UpdaterError } {
+    let api = "https://api.github.com/repos/$repo/releases/latest"
+    run_cmd(if std.os.windows() { "curl.exe" } else if std.os.macos() { "/usr/bin/curl" } else { "curl" }, ["-q", "-fsSL", "--proto", "=https", "--max-time", "20", api])?
+}
+
+pub struct Client {
+    pub repo: str
+    pub current: str
+    pub channel: InstallChannel
+    pub dmg: str
+    pub msi: str
+}
+
+pub struct Release {
+    pub version: str
+    pub tag: str
+    pub page: str
+    pub notes: str
+    pub published: Option<str>
+    pub asset: Option<Asset>
+    pub name: str
+    pub size: Option<u64>
+}
+
+pub fn Client.plan(c: Client, data: std.json.Value) -> Option<Release> fails { UpdaterError } {
+    for key in ["draft", "prerelease"] {
+        if data.get_view(key) is .Some(flag) {
+            if flag.as_bool() == .Some(true) { return .None }
+        }
+    }
+    let tag = json_str_field(data, "tag_name") ?? ""
+    let latest = parse_version(tag)?
+    if latest.cmp_precedence(parse_version(c.current)?) <= 0i32 { return .None }
+    let version = latest.to_string()
+    let pattern = match c.channel {
+        .MacOsApp => c.dmg.clone()
+        .WindowsMsi => c.msi.clone()
+        _ => ""
+    }
+    let name = pattern.replace("{version}", version)
+    let asset: Option<Asset> = if channel_supports_in_app_install(c.channel) {
+        if pattern.is_empty() { fail err("Missing installer pattern") }
+        .Some(select_artifact(data, c.repo, pattern, c.channel == .MacOsApp)?)
+    } else { .None }
+    let size: Option<u64> = .None
+    if data.get_view("assets") is .Some(files) {
+        for i in 0..files.len() {
+            if files.at_view(i) is .Some(file) {
+                if json_str_field(file, "name") == .Some(name.clone()) {
+                    size = json_u64_field(file, "size")
+                }
+            }
+        }
+    }
+    .Some(Release {
+        version, tag, name, size, asset
+        page: "https://github.com/${c.repo}/releases/tag/$tag"
+        notes: json_str_field(data, "body") ?? ""
+        published: json_str_field(data, "published_at")
+    })
+}
+
+pub fn Client.check(c: Client) -> Option<Release> needs { std.sys.Process } fails { UpdaterError } {
+    let raw = latest_release(c.repo)?
+    let data = try { std.json.Value.parse(raw)? } catch { _ => fail err("Invalid release metadata") }
+    c.plan(data)?
+}
+
+pub enum Handoff {
+    MacRequest { json: str }
+    Restarting
+}
+
+pub fn Client.install(c: Client, approved: str, gui_pid: u64, app: str) -> Handoff needs { std.sys.Process } fails { UpdaterError } {
+    if gui_pid < 2u64 || gui_pid > 2147483647u64 { fail err("Invalid GUI PID") }
+    if c.channel == .MacOsApp && std.os.macos() {
+        let json = "{\"action\":\"install\",\"repo\":${std.json.encode(c.repo)},\"pattern\":${std.json.encode(c.dmg)},\"app\":${std.json.encode(app)},\"version\":${std.json.encode(approved)},\"pid\":$gui_pid}"
+        return .MacRequest { json }
+    }
+    if c.channel == .WindowsMsi && std.os.windows() {
+        let .Some(release) = c.check()? else { fail err("No newer release") }
+        if release.version != approved { fail err("Release changed. Check again.") }
+        let .Some(asset) = release.asset else { fail err("Missing installer") }
+        stage_msi(asset, gui_pid)?
+        return .Restarting
+    }
+    fail err("Use the existing installation manager")
+}
+
+const MANAGED_APPS_INDEX_FILE: str = ".nix-app-store-managed.json"
+
+pub fn is_apfs_managed_store_app(app: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return false }
+    let store_dir_raw = std.path.join(home, "Applications/Nix App Store Apps")
+    let store_dir = try { std.sys.Fs.resolve(store_dir_raw)? } catch {
+        std.sys.IoError { .. } => return false
+    }
+    let parent = try { std.path.parent(app)? } catch {
+        std.NotFound { .. } => return false
+    }
+    if parent != store_dir {
+        return false
+    }
+    let name = try { std.path.file_name(app)? } catch {
+        std.NotFound { .. } => return false
+    }
+    let index_path = std.path.join(store_dir, MANAGED_APPS_INDEX_FILE)
+    let raw = try { std.sys.Fs.read_text(index_path)? } catch {
+        std.sys.IoError { .. } => return false
+        std.Malformed { .. } => return false
+    }
+    let parsed = try { std.json.Value.parse(raw)? } catch {
+        std.json.Bad { .. } => return false
+    }
+    managed_store_target(parsed, name) is .Some(_)
+}

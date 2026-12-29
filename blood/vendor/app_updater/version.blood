@@ -1,0 +1,217 @@
+namespace app_updater
+
+/// Pure SemVer 2.0.0 version with precedence comparison (ignoring build metadata).
+@derive(Eq)
+pub struct SemVer {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+    pub pre: Vec<str>
+    pub build: str
+}
+
+fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+fn is_ascii_alnum_dash(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 45u8
+}
+
+fn is_all_digits(s: str) -> bool {
+    let raw = std.bytes.of_str(s)
+    if raw.is_empty() { return false }
+    for b in raw {
+        if !is_ascii_digit(b) { return false }
+    }
+    true
+}
+
+fn parse_numeric_part(part: str) -> u64 fails { UpdaterError } {
+    let raw = std.bytes.of_str(part)
+    if raw.is_empty() {
+        fail err("Invalid version number")
+    }
+    if raw.len() > 1u64 && raw[0u64] == 48u8 {
+        fail err("Leading zero in version number")
+    }
+    for b in raw {
+        if !is_ascii_digit(b) {
+            fail err("Invalid character in version number")
+        }
+    }
+    try { std.num.parse_u64(part)? } catch {
+        std.Malformed { .. } => fail err("Invalid version number")
+        std.Overflow { .. } => fail err("Version number overflow")
+    }
+}
+
+fn split_once_byte(s: str, sep: u8) -> (str, Option<str>) {
+    let raw = std.bytes.of_str(s)
+    let i = 0u64
+    while i < raw.len() {
+        if raw[i] == sep {
+            let left = s[0u64..i].clone()
+            let right = s[(i + 1u64)..raw.len()].clone()
+            return (left, .Some(right))
+        }
+        i = i + 1u64
+    }
+    (s.clone(), .None)
+}
+
+fn split_dot(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let raw = std.bytes.of_str(s)
+    let start = 0u64
+    let i = 0u64
+    while i < raw.len() {
+        if raw[i] == 46u8 {
+            out.push(s[start..i].clone())
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    out.push(s[start..raw.len()].clone())
+    out
+}
+
+pub fn parse_version(raw: str) -> SemVer fails { UpdaterError } {
+    let stripped = if raw.starts_with("v") {
+        raw[1u64..raw.len()].clone()
+    } else {
+        raw.clone()
+    }
+    if stripped.is_empty() {
+        fail err("Empty version")
+    }
+
+    let (without_build, build_opt) = split_once_byte(stripped, 43u8)
+    let build = match build_opt {
+        .Some(b) => {
+            if b.is_empty() { fail err("Empty build metadata") }
+            for seg in split_dot(b) {
+                let bytes = std.bytes.of_str(seg)
+                if bytes.is_empty() { fail err("Empty build identifier") }
+                for ch in bytes {
+                    if !is_ascii_alnum_dash(ch) { fail err("Invalid build metadata") }
+                }
+            }
+            b
+        }
+        .None => ""
+    }
+
+    let (core, pre_opt) = split_once_byte(without_build, 45u8)
+    let core_parts = split_dot(core)
+
+    // Older macOS bundles (including MacUp) used a two-part short version.
+    let major = 0u64
+    let minor = 0u64
+    let patch = 0u64
+    if core_parts.len() == 2u64 && pre_opt is .None && build.is_empty() {
+        major = parse_numeric_part(core_parts[0u64])?
+        minor = parse_numeric_part(core_parts[1u64])?
+        patch = 0u64
+    } else if core_parts.len() == 3u64 {
+        major = parse_numeric_part(core_parts[0u64])?
+        minor = parse_numeric_part(core_parts[1u64])?
+        patch = parse_numeric_part(core_parts[2u64])?
+    } else {
+        fail err("Expected semantic version")
+    }
+
+    let pre: Vec<str> = []
+    if pre_opt is .Some(pre_raw) {
+        if pre_raw.is_empty() { fail err("Empty pre-release identifier") }
+        for seg in split_dot(pre_raw) {
+            let bytes = std.bytes.of_str(seg)
+            if bytes.is_empty() { fail err("Empty pre-release identifier") }
+            for ch in bytes {
+                if !is_ascii_alnum_dash(ch) { fail err("Invalid pre-release identifier") }
+            }
+            if is_all_digits(seg) && bytes.len() > 1u64 && bytes[0u64] == 48u8 {
+                fail err("Leading zero in numeric pre-release identifier")
+            }
+            pre.push(seg.clone())
+        }
+    }
+
+    SemVer { major, minor, patch, pre, build }
+}
+
+pub fn SemVer.to_string(v: SemVer) -> str {
+    let out = "${v.major}.${v.minor}.${v.patch}"
+    if !v.pre.is_empty() {
+        out.push("-")
+        out.push(std.text.join(v.pre, "."))
+    }
+    if !v.build.is_empty() {
+        out.push("+")
+        out.push(v.build)
+    }
+    out
+}
+
+fn cmp_u64(a: u64, b: u64) -> i32 {
+    if a < b { return -1i32 }
+    if a > b { return 1i32 }
+    0i32
+}
+
+fn cmp_str_lex(a: str, b: str) -> i32 {
+    let ab = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    let min_len = if ab.len() < bb.len() { ab.len() } else { bb.len() }
+    let i = 0u64
+    while i < min_len {
+        if ab[i] < bb[i] { return -1i32 }
+        if ab[i] > bb[i] { return 1i32 }
+        i = i + 1u64
+    }
+    cmp_u64(ab.len(), bb.len())
+}
+
+fn cmp_numeric_str(a: str, b: str) -> i32 {
+    let len_cmp = cmp_u64(a.len(), b.len())
+    if len_cmp != 0i32 { return len_cmp }
+    cmp_str_lex(a, b)
+}
+
+/// SemVer 2.0.0 precedence comparison (`-1`, `0`, `+1`), ignoring build metadata.
+pub fn SemVer.cmp_precedence(a: SemVer, b: SemVer) -> i32 {
+    let c = cmp_u64(a.major, b.major)
+    if c != 0i32 { return c }
+    let c2 = cmp_u64(a.minor, b.minor)
+    if c2 != 0i32 { return c2 }
+    let c3 = cmp_u64(a.patch, b.patch)
+    if c3 != 0i32 { return c3 }
+
+    if a.pre.is_empty() && b.pre.is_empty() { return 0i32 }
+    if a.pre.is_empty() { return 1i32 }
+    if b.pre.is_empty() { return -1i32 }
+
+    let min_len = if a.pre.len() < b.pre.len() { a.pre.len() } else { b.pre.len() }
+    let i = 0u64
+    while i < min_len {
+        let sa = a.pre[i]
+        let sb = b.pre[i]
+        let na = is_all_digits(sa)
+        let nb = is_all_digits(sb)
+        let diff = if na && nb {
+            cmp_numeric_str(sa, sb)
+        } else if na && !nb {
+            -1i32
+        } else if !na && nb {
+            1i32
+        } else {
+            cmp_str_lex(sa, sb)
+        }
+        if diff != 0i32 { return diff }
+        i = i + 1u64
+    }
+    cmp_u64(a.pre.len(), b.pre.len())
+}

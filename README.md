@@ -55,9 +55,11 @@ Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/
   # or use `inputs.macclean.overlays.default` for `pkgs.macclean`.
   ```
 
-### Updating MacClean on macOS
+### Updating MacClean
 
-MacClean imports [mac-app-updater](https://github.com/osbyrne/mac-app-updater) through Cargo. Its UI keeps release notes, download progress and cancellation. The library verifies the GitHub SHA-256 digest and detached Ed25519 signature before mounting an image. It also checks the approved version, bundle identity and macOS code integrity. The macOS release job signs both architecture-specific disk images using the repository’s `MAC_APP_UPDATE_KEY` secret and publishes each `.dmg.sig` beside its DMG. The trusted public key is copied from `update-ed25519.pub` into the app. Older builds without this trust key need a one-time manual upgrade. Keep the Cargo revision and the updater input in `flake.lock` aligned.
+The Blood core uses the portable [app_updater](https://github.com/osbyrne/mac-app-updater) package. For offline builds, copy its `app_updater/` directory into `blood/vendor/app_updater/` from the exact updater revision in `flake.lock`. Pin the release signing action to that revision too.
+
+The GUI sends its process ID and the approved release version. On macOS the bundled library verifies a signed DMG and waits for the GUI to quit before swapping and reopening the app. Windows verifies the exact MSI against the GitHub asset digest and starts a user-session waiter. It reopens MacClean only on Windows Installer success. Flatpak and Nix keep control of their installations.
 
 ### Updating MacClean with Nix
 

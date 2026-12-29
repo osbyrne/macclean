@@ -11,4 +11,5 @@ Package {
             frameworks: ["Foundation", "UserNotifications"]
         }
     }
+    deps: [Dep { name: "app_updater", source: .Path { path: "./vendor/app_updater" }, caps: [.Env, .Fs, .Process] }]
 }

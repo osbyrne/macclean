@@ -1,0 +1,26 @@
+namespace app_updater
+
+test "managed and development installations never select standalone artifacts" {
+    let data = std.json.Value.parse("{\"tag_name\":\"v2.0.0\"}")?
+    for ch in [InstallChannel.Nix, InstallChannel.Flatpak, InstallChannel.Dev, InstallChannel.External] {
+        let c = Client { repo: "example/app", current: "1.0.0", channel: ch, dmg: "", msi: "" }
+        assert !channel_supports_in_app_install(ch)
+        let .Some(release) = c.plan(data)? else { assert false; return }
+        assert release.asset is .None
+    }
+    assert detect_install_channel_from("/nix/store/hash/App.app/Contents/MacOS/App", false, .MacOs) == .Nix
+    assert detect_install_channel_from("/app/bin/app", true, .Linux) == .Flatpak
+    assert detect_install_channel_from("C:\\Downloads\\App.exe", false, .Windows) == .External
+}
+
+test "MSI requires exact GitHub URL and asset digest" {
+    let c = Client { repo: "example/app", current: "1.0.0", channel: .WindowsMsi, dmg: "", msi: "App-{version}.msi" }
+    let raw = r#"{"tag_name":"v2.0.0","assets":[{"name":"App-2.0.0.msi","browser_download_url":"https://github.com/example/app/releases/download/v2.0.0/App-2.0.0.msi","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#
+    let .Some(release) = c.plan(std.json.Value.parse(raw)?)? else { assert false; return }
+    assert release.asset is .Some(_)
+    for bad in [raw.replace("github.com", "example.com"), raw.replace("sha256:", "md5:")] {
+        let data = std.json.Value.parse(bad)?
+        let accepted = try { let _ = c.plan(data)?; true } catch { UpdaterError { .. } => false }
+        assert !accepted
+    }
+}

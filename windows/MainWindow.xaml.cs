@@ -476,7 +476,7 @@ public sealed partial class MainWindow : Window
         {
             var (payload, _) = await Core.CallDecodedAsync<InstallUpdatePayload>(
                 "install_update",
-                new Dictionary<string, object?> { ["release"] = AvailableRelease },
+                new Dictionary<string, object?> { ["release"] = AvailableRelease, ["parentPid"] = Environment.ProcessId },
                 onProgress: data =>
                 {
                     var phase = data.TryGetProperty("phase", out var pEl) ? pEl.GetString() ?? "" : "";

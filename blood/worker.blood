@@ -69,9 +69,9 @@ pub fn encode_state_payload_json(cfg: AppConfig) -> str needs { std.sys.Clock, s
         "\"config\":${encode_config_json_compact(cfg)}",
         "\"suggestedFolders\":${encode_str_vec_json(suggested_watched_folders())}",
         jstr_field("appVersion", APP_VERSION),
-        jstr_field("installChannel", install_channel_json(ch)),
-        jstr_field("installChannelDisplayName", install_channel_display_name(ch)),
-        jbool_field("supportsInAppInstall", channel_supports_in_app_install(ch)),
+        jstr_field("installChannel", app_updater.install_channel_json(ch)),
+        jstr_field("installChannelDisplayName", app_updater.install_channel_display_name(ch)),
+        jbool_field("supportsInAppInstall", app_updater.channel_supports_in_app_install(ch)),
         jbool_field("shouldAutoCheckUpdates", auto_check),
         jstr_field("schedulerBackend", scheduler_backend_name()),
         jopt_str_field("homeDir", .Some(home_dir())),
@@ -339,17 +339,14 @@ pub fn handle_worker_request(line: str, config_path: str) needs { std.sys.Clock,
             cfg.updates.skipped_version = .None
         }
         let ch = detect_install_channel()
-        let rel_opt = try { check_for_updates(ch, APP_VERSION)? } catch {
+        let rel_opt = try { update_client(ch).check()? } catch {
             e => { emit_worker_err(op, req_id, e.message); return }
         }
         cfg.updates.last_checked_secs = .Some(now_unix_secs())
         let _ = try { save_config_at(config_path, cfg)? } catch { _ => () }
         match rel_opt {
             .Some(rel) => {
-                let can_install = channel_supports_in_app_install(ch) && match rel.asset {
-                    .Some(a) => a.sha256_url is .Some(_)
-                    .None => false
-                }
+                let can_install = rel.asset is .Some(_)
                 let data = "{\"status\":\"available\",\"release\":${encode_release_info_json(rel)},${jbool_field("canSelfInstall", can_install)}}"
                 emit_worker_ok(op, req_id, "MacClean v${rel.version} is available", data)
             }
@@ -362,16 +359,13 @@ pub fn handle_worker_request(line: str, config_path: str) needs { std.sys.Clock,
     }
 
     if op == "install_update" {
-        let rel = match decode_release_info(jget(req, "release")) {
-            .Some(r) => r
-            .None => { emit_worker_err(op, req_id, "Invalid release payload."); return }
-        }
-        let ch = detect_install_channel()
+        let version = jstr(jget(req, "release"), "version")
+        let pid = ju64(req, "parentPid", 0u64)
         emit_worker_progress("install_update", req_id, "{\"phase\":\"installing\"}")
-        let (outcome, inst_path) = try { install_update(rel, ch)? } catch {
+        let _ = try { install_update(version, pid)? } catch {
             e => { emit_worker_err(op, req_id, e.message); return }
         }
-        let data = "{${jstr_field("outcome", outcome)},${jopt_str_field("installerPath", inst_path)}}"
+        let data = "{\"outcome\":\"restarting\",\"installerPath\":null}"
         emit_worker_ok(op, req_id, "Update action completed.", data)
         return
     }
