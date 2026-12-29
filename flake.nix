@@ -73,11 +73,21 @@
             src = ./blood;
             filter =
               path: type:
-              (type == "directory" && builtins.elem (baseNameOf path) [ "mac" "vendor" "app_updater" ])
+              (
+                type == "directory"
+                && builtins.elem (baseNameOf path) [
+                  "mac"
+                  "vendor"
+                  "app_updater"
+                ]
+              )
               || (
                 type == "regular"
                 && (
-                  baseNameOf path == "package.lock" || pkgs.lib.hasSuffix ".blood" path || pkgs.lib.hasSuffix ".m" path || pkgs.lib.hasSuffix ".h" path
+                  baseNameOf path == "package.lock"
+                  || pkgs.lib.hasSuffix ".blood" path
+                  || pkgs.lib.hasSuffix ".m" path
+                  || pkgs.lib.hasSuffix ".h" path
                 )
               );
           };
