@@ -61,13 +61,17 @@
       }
     },
     "updater": {
-      "flake": false,
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
       "locked": {
-        "lastModified": 1798637687,
-        "narHash": "sha256-Q0vHjQSmF0Y9C12f3vZOrThX8OgXWA9mD2n0TTFCT/c=",
+        "lastModified": 1798655215,
+        "narHash": "sha256-9x1YWkccgk2+mtWtOpgK/dGwE47ZhrD7rTE8vwpDO94=",
         "owner": "osbyrne",
         "repo": "app-updater",
-        "rev": "c0c19e9453799e0201823977aef87b68996c76a0",
+        "rev": "1fb58379ee7d807a98fa7a713ea4a2ebb4faf42a",
         "type": "github"
       },
       "original": {
