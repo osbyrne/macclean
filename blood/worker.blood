@@ -361,11 +361,11 @@ pub fn handle_worker_request(line: str, config_path: str) needs { std.sys.Clock,
     if op == "install_update" {
         let version = jstr(jget(req, "release"), "version")
         let pid = ju64(req, "parentPid", 0u64)
-        emit_worker_progress("install_update", req_id, "{\"phase\":\"installing\"}")
-        let _ = try { install_update(version, pid)? } catch {
+        let restarting = try { install_update(version, pid, jstr(req, "session"))? } catch {
             e => { emit_worker_err(op, req_id, e.message); return }
         }
-        let data = "{\"outcome\":\"restarting\",\"installerPath\":null}"
+        let outcome = if restarting { "restarting" } else { "cancelled" }
+        let data = "{\"outcome\":\"$outcome\",\"installerPath\":null}"
         emit_worker_ok(op, req_id, "Update action completed.", data)
         return
     }

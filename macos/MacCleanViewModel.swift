@@ -718,48 +718,46 @@ final class MacCleanViewModel: ObservableObject {
         }
     }
 
+    private var updateSession: URL?
+
     func startUpdateInstall() {
         guard !updateStatus.isBusy, canSelfInstallUpdate, let release = updateStatus.release else {
             return
         }
-        updateStatus = .downloading(
-            release: release,
-            downloadedBytes: 0,
-            totalBytes: release.asset?.size
-        )
-
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let data = try JSONEncoder().encode(release)
-                guard let relDict = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    return
+        let session = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        do {
+            try FileManager.default.createDirectory(at: session, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+        } catch {
+            updateStatus = .error(release: release, message: error.localizedDescription)
+            return
+        }
+        updateSession = session
+        updateStatus = .downloading(release: release, downloadedBytes: 0, totalBytes: nil)
+        Task {
+            let monitor = Task { @MainActor in
+                var previous = ""
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    guard !Task.isCancelled,
+                          let phase = try? String(contentsOf: session.appendingPathComponent("phase"), encoding: .utf8),
+                          phase != previous else { continue }
+                    previous = phase
+                    if phase == "verifying" { self.updateStatus = .verifying(release) }
+                    if phase == "installing" { self.updateStatus = .installing(release) }
                 }
+            }
+            defer {
+                monitor.cancel()
+                updateSession = nil
+                try? FileManager.default.removeItem(at: session)
+            }
+            do {
                 let (payload, _) = try await self.core.callDecoded(
                     InstallUpdatePayload.self,
                     op: "install_update",
-                    params: ["release": relDict, "parentPid": Int(ProcessInfo.processInfo.processIdentifier)],
-                    onProgress: { [weak self] prog in
-                        let phase = prog["phase"] as? String ?? ""
-                        let dl = (prog["downloadedBytes"] as? NSNumber)?.uint64Value ?? 0
-                        let tot = (prog["totalBytes"] as? NSNumber)?.uint64Value
-                        Task { @MainActor in
-                            switch phase {
-                            case "downloading":
-                                self?.updateStatus = .downloading(
-                                    release: release,
-                                    downloadedBytes: dl,
-                                    totalBytes: tot
-                                )
-                            case "verifying":
-                                self?.updateStatus = .verifying(release)
-                            case "installing":
-                                self?.updateStatus = .installing(release)
-                            default:
-                                break
-                            }
-                        }
-                    }
+                    params: ["release": ["version": release.version], "session": session.path,
+                             "parentPid": Int(ProcessInfo.processInfo.processIdentifier)]
                 )
                 switch payload.outcome {
                 case "restarting":
@@ -782,9 +780,9 @@ final class MacCleanViewModel: ObservableObject {
     }
 
     func cancelUpdateInstall() {
-        Task {
-            _ = try? await core.call(op: "cancel", params: ["target": "update"])
-        }
+        guard let session = updateSession else { return }
+        do { try Data().write(to: session.appendingPathComponent("cancel")) }
+        catch { statusMessage = error.localizedDescription }
     }
 
     func skipAvailableUpdate() {

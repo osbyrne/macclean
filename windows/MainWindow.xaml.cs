@@ -44,8 +44,7 @@ public sealed partial class MainWindow : Window
     internal string? UpdateLatestVersion;
     internal ReleaseInfo? AvailableRelease;
     internal bool CanSelfInstallUpdate;
-    internal ulong UpdateDownloadedBytes;
-    internal ulong? UpdateTotalBytes;
+    private System.IO.DirectoryInfo? updateSession;
     internal string? UpdateInstallerPath;
     internal string? UpdateErrorMessage;
     internal string? NotificationFeedback;
@@ -462,46 +461,42 @@ public sealed partial class MainWindow : Window
         UpdateUiChanged?.Invoke();
     }
 
+    internal void CancelUpdateInstall()
+    {
+        if (updateSession is null || UpdatePhase != "downloading") return;
+        try { System.IO.File.WriteAllText(System.IO.Path.Combine(updateSession.FullName, "cancel"), ""); }
+        catch (Exception ex) { StatusMessage = ex.Message; }
+    }
+
     internal async Task StartUpdateInstallAsync()
     {
-        if (AvailableRelease is null || !CanSelfInstallUpdate) return;
-        UpdatePhase = "downloading";
-        UpdateDownloadedBytes = 0;
-        UpdateTotalBytes = AvailableRelease.Asset?.Size;
-        UpdateErrorMessage = null;
-        RefreshUi();
-        UpdateUiChanged?.Invoke();
-
+        if (AvailableRelease is null || !CanSelfInstallUpdate || updateSession is not null) return;
+        var monitor = DispatcherQueue.CreateTimer();
+        monitor.Interval = TimeSpan.FromMilliseconds(150);
         try
         {
+            var session = System.IO.Directory.CreateTempSubdirectory("MacClean-");
+            updateSession = session;
+            UpdatePhase = "downloading";
+            UpdateErrorMessage = null;
+            RefreshUi();
+            UpdateUiChanged?.Invoke();
+            monitor.Tick += (_, _) =>
+            {
+                if (updateSession != session) return;
+                string phase;
+                try { phase = System.IO.File.ReadAllText(System.IO.Path.Combine(session.FullName, "phase")); }
+                catch (System.IO.IOException) { return; }
+                if (phase == UpdatePhase || phase is not ("verifying" or "installing")) return;
+                UpdatePhase = phase;
+                RefreshUi();
+                UpdateUiChanged?.Invoke();
+            };
+            monitor.Start();
             var (payload, _) = await Core.CallDecodedAsync<InstallUpdatePayload>(
                 "install_update",
-                new Dictionary<string, object?> { ["release"] = AvailableRelease, ["parentPid"] = Environment.ProcessId },
-                onProgress: data =>
-                {
-                    var phase = data.TryGetProperty("phase", out var pEl) ? pEl.GetString() ?? "" : "";
-                    ulong dl = data.TryGetProperty("downloadedBytes", out var dlEl) && dlEl.TryGetUInt64(out var dVal) ? dVal : 0;
-                    ulong? tot = data.TryGetProperty("totalBytes", out var totEl) && totEl.TryGetUInt64(out var tVal) ? tVal : null;
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        if (phase == "downloading")
-                        {
-                            UpdatePhase = "downloading";
-                            UpdateDownloadedBytes = dl;
-                            UpdateTotalBytes = tot;
-                        }
-                        else if (phase == "verifying")
-                        {
-                            UpdatePhase = "verifying";
-                        }
-                        else if (phase == "installing")
-                        {
-                            UpdatePhase = "installing";
-                        }
-                        RefreshUi();
-                        UpdateUiChanged?.Invoke();
-                    });
-                });
+                new Dictionary<string, object?> { ["release"] = AvailableRelease, ["parentPid"] = Environment.ProcessId,
+                    ["session"] = session.FullName });
 
             if (payload.Outcome == "restarting")
             {
@@ -522,6 +517,15 @@ public sealed partial class MainWindow : Window
         {
             UpdatePhase = "error";
             UpdateErrorMessage = ex.Message;
+        }
+
+        finally
+        {
+            monitor.Stop();
+            try { updateSession?.Delete(true); }
+            catch (System.IO.IOException) { }
+            catch (UnauthorizedAccessException) { }
+            updateSession = null;
         }
 
         RefreshUi();

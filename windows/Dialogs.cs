@@ -483,24 +483,32 @@ internal static class Dialogs
         body.Children.Add(statusText);
         body.Children.Add(progressBar);
 
+        var dialog = new ContentDialog
+        {
+            XamlRoot = win.Content.XamlRoot,
+            Title = rel is not null ? $"MacClean v{rel.Version} is available" : "Software Update",
+            Content = body,
+            PrimaryButtonText = win.CanSelfInstallUpdate ? "Download & Install" : "Open Release Page",
+            SecondaryButtonText = "Skip Version",
+            CloseButtonText = "Later",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
         void SyncUpdateControls()
         {
+            var busy = win.UpdatePhase is "downloading" or "verifying" or "installing";
+            dialog.IsPrimaryButtonEnabled = !busy;
+            dialog.IsSecondaryButtonEnabled = !busy;
+            dialog.CloseButtonText = win.UpdatePhase == "downloading" ? "Cancel" : busy ? "Hide" : "Later";
             switch (win.UpdatePhase)
             {
                 case "downloading":
-                    statusText.Text = win.UpdateTotalBytes is > 0
-                        ? $"Downloading ({FormatHelpers.FormatBytes(win.UpdateDownloadedBytes)} / {FormatHelpers.FormatBytes(win.UpdateTotalBytes.Value)})"
-                        : $"Downloading ({FormatHelpers.FormatBytes(win.UpdateDownloadedBytes)})";
+                    statusText.Text = "Downloading installer…";
                     progressBar.Visibility = Visibility.Visible;
-                    progressBar.IsIndeterminate = !(win.UpdateTotalBytes is > 0);
-                    if (win.UpdateTotalBytes is > 0)
-                    {
-                        progressBar.Maximum = win.UpdateTotalBytes.Value;
-                        progressBar.Value = win.UpdateDownloadedBytes;
-                    }
+                    progressBar.IsIndeterminate = true;
                     break;
                 case "verifying":
-                    statusText.Text = "Verifying SHA-256 checksum...";
+                    statusText.Text = "Verifying installer signature and version…";
                     progressBar.Visibility = Visibility.Visible;
                     progressBar.IsIndeterminate = true;
                     break;
@@ -519,7 +527,7 @@ internal static class Dialogs
                     break;
                 default:
                     statusText.Text = win.CanSelfInstallUpdate
-                        ? "MacClean will download the installer, verify its SHA-256 checksum, and launch the upgrade."
+                        ? "MacClean will download the installer, verify its signature and version, and launch the upgrade."
                         : "Open GitHub Releases to download the latest installer.";
                     progressBar.Visibility = Visibility.Collapsed;
                     break;
@@ -529,30 +537,24 @@ internal static class Dialogs
         SyncUpdateControls();
         win.UpdateUiChanged += SyncUpdateControls;
 
-        var dialog = new ContentDialog
+        dialog.PrimaryButtonClick += (_, args) =>
         {
-            XamlRoot = win.Content.XamlRoot,
-            Title = rel is not null ? $"MacClean v{rel.Version} is available" : "Software Update",
-            Content = body,
-            PrimaryButtonText = win.CanSelfInstallUpdate ? "Download & Install" : "Open Release Page",
-            SecondaryButtonText = "Skip Version",
-            CloseButtonText = "Later",
-            DefaultButton = ContentDialogButton.Primary
+            if (!win.CanSelfInstallUpdate) return;
+            args.Cancel = true;
+            _ = win.StartUpdateInstallAsync();
         };
-
+        dialog.CloseButtonClick += (_, args) =>
+        {
+            if (win.UpdatePhase != "downloading") return;
+            args.Cancel = true;
+            win.CancelUpdateInstall();
+            statusText.Text = "Cancelling after the current download…";
+        };
         var result = await dialog.ShowAsync();
         win.UpdateUiChanged -= SyncUpdateControls;
-
         if (result == ContentDialogResult.Primary)
         {
-            if (win.CanSelfInstallUpdate)
-            {
-                _ = win.StartUpdateInstallAsync();
-            }
-            else
-            {
-                Process.Start(new ProcessStartInfo(releaseUrl) { UseShellExecute = true });
-            }
+            Process.Start(new ProcessStartInfo(releaseUrl) { UseShellExecute = true });
         }
         else if (result == ContentDialogResult.Secondary && rel is not null)
         {

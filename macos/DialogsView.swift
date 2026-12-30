@@ -151,18 +151,10 @@ struct UpdateSheet: View {
     @ViewBuilder
     private func statusDetailsView(release: ReleaseInfo?) -> some View {
         switch viewModel.updateStatus {
-        case .downloading(let rel, let downloaded, let total):
-            let name = rel.asset?.name ?? "installer"
-            VStack(alignment: .leading, spacing: 8) {
-                if let total, total > 0 {
-                    Text("Downloading \(name) (\(formatBytes(downloaded)) / \(formatBytes(total)))")
-                        .font(.callout.monospacedDigit())
-                    ProgressView(value: Double(downloaded), total: Double(total))
-                } else {
-                    Text("Downloading \(name) (\(formatBytes(downloaded)))")
-                        .font(.callout.monospacedDigit())
-                    ProgressView()
-                }
+        case .downloading(let rel, _, _):
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("Downloading \(rel.asset?.name ?? "installer")…")
             }
         case .verifying:
             HStack(spacing: 8) {

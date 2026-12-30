@@ -45,15 +45,21 @@ fn encode_release_info_json(r: app_updater.Release) -> str {
     "{${std.text.join(fields, ",")}}"
 }
 
-fn install_update(version: str, pid: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } fails { OpError } {
+fn install_update(version: str, pid: u64, session: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } fails { OpError } {
     let client = update_client(detect_install_channel())
+    client.session = session.clone()
     let handoff = try { client.install(version, pid, mac_bundle_path())? } catch {
-        e => fail OpError { message: e.message }
+        e => {
+            if e.kind == .Cancelled { return false }
+            fail OpError { message: e.message }
+        }
     }
     if handoff is .MacRequest { json } {
         let reply = std.json.Value.parse(mac_updater_call(json)) ?? std.json.Value.Null
+        if jstr(reply, "code") == "cancelled" { return false }
         if jstr(reply, "channel") != "github" || jstr(reply, "available") != version {
             fail OpError { message: jopt_str(reply, "error") ?? "Invalid updater reply." }
         }
     }
+    true
 }
