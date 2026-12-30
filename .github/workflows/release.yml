@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -17,6 +18,10 @@ env:
   BLOOD_VERSION: "0.0.28"
 
 jobs:
+  ci:
+    name: CI Gate
+    uses: ./.github/workflows/ci.yml
+
   build-macos:
     name: Build macOS DMG (Apple Silicon arm64)
     runs-on: macos-15
@@ -51,6 +56,8 @@ jobs:
           VERSION="$VERSION" ./scripts/build-app.sh
           lipo -archs "MacClean.app/Contents/MacOS/MacClean" | grep -qw arm64
           ./scripts/check-blood-only.sh
+          ./MacClean.app/Contents/MacOS/MacClean --headless-render target/release-headless.png
+          test -s target/release-headless.png
           test "$(otool -D MacClean.app/Contents/Frameworks/libapp_updater.dylib | tail -n 1)" = "@rpath/libapp_updater.dylib"
           ! otool -L MacClean.app/Contents/MacOS/MacClean MacClean.app/Contents/Frameworks/libapp_updater.dylib | grep -E -i 'libswift|Xcode\.app|CommandLineTools'
 
@@ -90,6 +97,7 @@ jobs:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
     needs:
+      - ci
       - build-macos
     runs-on: ubuntu-latest
     steps:
@@ -105,7 +113,8 @@ jobs:
       - name: List release artifacts
         run: ls -la dist
 
-      - name: Create GitHub Release
+      - name: Create draft GitHub Release
+        id: draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -125,22 +134,53 @@ jobs:
             --repo "$GH_REPO" \
             --title "$TAG" \
             --notes-file release-notes.md \
-            --generate-notes
+            --generate-notes \
+            --draft
 
-      - name: Pin verified release image on trunk
+      - name: Verify draft release asset and open prebuilt.nix pin PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           git fetch origin trunk
           git switch --detach FETCH_HEAD
-          gh release download "$TAG" --pattern '*.dmg' --dir published
+          gh release download "$TAG" --repo "$GH_REPO" --pattern '*.dmg' --dir published
           cp dist/*.dmg.sha256 published/
           python3 scripts/pin-macos-release.py "$TAG" published
           git add packaging/macos/prebuilt.nix
           if ! git diff --cached --quiet; then
+            BRANCH="release/pin-${TAG}"
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git commit -m "Pin MacClean $TAG prebuilt image for Nix"
-            git push origin HEAD:trunk
+            git push origin "HEAD:refs/heads/${BRANCH}" --force
+            PR_URL="$(gh pr list --repo "$GH_REPO" --head "$BRANCH" --state open --json url --jq '.[0].url')"
+            if [ -z "$PR_URL" ]; then
+              PR_URL="$(gh pr create \
+                --repo "$GH_REPO" \
+                --base trunk \
+                --head "$BRANCH" \
+                --title "Pin MacClean $TAG prebuilt image for Nix" \
+                --body "Updates \`packaging/macos/prebuilt.nix\` to the verified \`$TAG\` Apple Silicon DMG.")"
+            fi
+            gh pr merge "$PR_URL" --repo "$GH_REPO" --auto --squash --delete-branch
           fi
+
+      - name: Publish GitHub Release
+        id: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release edit "$TAG" --repo "$GH_REPO" --draft=false
+
+      - name: Delete draft release on failure
+        if: failure() && steps.draft.outcome == 'success' && steps.publish.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release delete "$TAG" --repo "$GH_REPO" --yes
