@@ -4,11 +4,11 @@ pub fn detect_install_channel() -> app_updater.InstallChannel needs { std.sys.En
     if std.sys.Env.var("MACCLEAN_INSTALL_CHANNEL") is .Some(tag) {
         let low = ascii_lower(tag.trim())
         if low == "nix" { return .Nix }
-        if low == "flatpak" { return .Flatpak }
+        if low == "macos-app" || low == "macos" { return .MacOsApp }
         if low == "dev" { return .Dev }
         if low == "external" { return .External }
     }
-    app_updater.detect_channel(self_executable_path(), is_flatpak())
+    app_updater.detect_channel(self_executable_path(), false)
 }
 
 pub fn should_auto_check_updates(auto_check: bool, last_checked: Option<u64>, now_secs: u64) -> bool {

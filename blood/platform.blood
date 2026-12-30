@@ -28,15 +28,6 @@ pub fn now_unix_secs() -> u64 needs { std.sys.Clock } {
 }
 
 pub fn home_dir() -> str needs { std.sys.Env } {
-    if std.os.windows() {
-        if std.sys.Env.var("USERPROFILE") is .Some(v) {
-            if !v.is_empty() { return v }
-        }
-        if std.sys.Env.var("HOME") is .Some(v) {
-            if !v.is_empty() { return v }
-        }
-        return "C:\\"
-    }
     if std.sys.Env.var("HOME") is .Some(v) {
         if !v.is_empty() { return v }
     }
@@ -44,24 +35,7 @@ pub fn home_dir() -> str needs { std.sys.Env } {
 }
 
 pub fn config_dir_path() -> str needs { std.sys.Env } {
-    let home = home_dir()
-    if std.os.macos() {
-        return std.path.join(home, "Library/Application Support/com.osbyrne.MacClean")
-    }
-    if std.os.windows() {
-        if std.sys.Env.var("APPDATA") is .Some(app_data) {
-            if !app_data.is_empty() {
-                return std.path.join(app_data, "osbyrne\\MacClean\\config")
-            }
-        }
-        return std.path.join(home, "AppData\\Roaming\\osbyrne\\MacClean\\config")
-    }
-    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) {
-        if !xdg.is_empty() {
-            return std.path.join(xdg, "macclean")
-        }
-    }
-    std.path.join(home, ".config/macclean")
+    std.path.join(home_dir(), "Library/Application Support/com.osbyrne.MacClean")
 }
 
 pub fn default_config_path() -> str needs { std.sys.Env } {
@@ -184,9 +158,7 @@ pub fn run_capturing(
     if !cwd.is_empty() {
         std.sys.in_dir(mut cmd, cwd)
     }
-    if !std.os.windows() {
-        cmd.env = .Some(build_unix_env([]))
-    }
+    cmd.env = .Some(build_unix_env([]))
     let out = try { std.sys.Process.run_status(cmd)? } catch {
         e => fail OpError { message: "Failed to run $executable: ${io_err_msg(e)}" }
     }
@@ -202,9 +174,7 @@ pub fn spawn_detached(executable: str, args: Vec<str>) needs { std.sys.Env, std.
     for a in args {
         std.sys.arg(mut cmd, a)
     }
-    if !std.os.windows() {
-        cmd.env = .Some(build_unix_env([]))
-    }
+    cmd.env = .Some(build_unix_env([]))
     let opts = std.sys.SpawnOptions {
         stdin: .Null
         stdout: .Null
@@ -222,15 +192,6 @@ pub fn spawn_detached(executable: str, args: Vec<str>) needs { std.sys.Env, std.
     }
 }
 
-pub fn is_flatpak() -> bool needs { std.sys.Env, std.sys.Fs } {
-    if !std.os.linux() { return false }
-    if file_exists("/.flatpak-info") { return true }
-    if std.sys.Env.var("FLATPAK_ID") is .Some(v) {
-        return !v.is_empty()
-    }
-    false
-}
-
 pub fn find_executable(name: str, extra_paths: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     for candidate in extra_paths {
         if is_regular_file(candidate) {
@@ -238,28 +199,20 @@ pub fn find_executable(name: str, extra_paths: Vec<str>) -> Option<str> needs { 
         }
     }
     let path_var = std.sys.Env.var("PATH") ?? ""
-    let full_path = if std.os.windows() {
-        path_var
-    } else if path_var.is_empty() {
+    let full_path = if path_var.is_empty() {
         UNIX_DEFAULT_PATH.clone()
     } else {
         "$path_var:$UNIX_DEFAULT_PATH"
     }
     let dirs = std.path.split_paths(full_path)
-    let suffix = if std.os.windows() && !ascii_lower(name).ends_with(".exe") { ".exe" } else { "" }
     for dir in dirs {
         if dir.is_empty() { continue }
-        let candidate = std.path.join(dir, "$name$suffix")
+        let candidate = std.path.join(dir, name)
         if is_regular_file(candidate) {
             return .Some(candidate)
         }
     }
     .None
-}
-
-pub fn ps_single_quote(s: str) -> str {
-    let escaped = s.replace("'", "''")
-    "'$escaped'"
 }
 
 pub fn disk_space_for_path(path: str) -> Option<DiskSpace> needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
@@ -277,64 +230,15 @@ pub fn disk_space_for_path(path: str) -> Option<DiskSpace> needs { std.sys.Env, 
         if total == 0u64 { return .None }
         return .Some(DiskSpace { available_bytes: avail, total_bytes: total })
     }
-
-    if std.os.windows() {
-        let q = ps_single_quote(path)
-        let script = "$$root = [System.IO.Path]::GetPathRoot($q); $$d = [System.IO.DriveInfo]::new($$root); Write-Output \"$$($$d.AvailableFreeSpace) $$($$d.TotalSize)\""
-        let res = try { run_capturing("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], "")? } catch { _ => return .None }
-        if res.exit_code != 0u8 { return .None }
-        let parts = res.stdout.trim().split(" ")
-        if parts.len() < 2u64 { return .None }
-        let avail = try { std.num.parse_u64(parts[0].trim())? } catch { _ => return .None }
-        let total = try { std.num.parse_u64(parts[1].trim())? } catch { _ => return .None }
-        return .Some(DiskSpace { available_bytes: avail, total_bytes: total })
-    }
-
-    // Linux: `df -B1 -P <path>`
-    let res = try { run_capturing("df", ["-B1", "-P", path.clone()], "")? } catch { _ => return .None }
-    if res.exit_code != 0u8 { return .None }
-    let lines = res.stdout.lines()
-    if lines.len() < 2u64 { return .None }
-    let raw_cols = lines[1].split(" ")
-    let cols: Vec<str> = []
-    for c in raw_cols {
-        let t = c.trim()
-        if !t.is_empty() { cols.push(t) }
-    }
-    if cols.len() < 4u64 { return .None }
-    let total = try { std.num.parse_u64(cols[1])? } catch { _ => return .None }
-    let avail = try { std.num.parse_u64(cols[3])? } catch { _ => return .None }
-    .Some(DiskSpace { available_bytes: avail, total_bytes: total })
+    .None
 }
 
 pub fn reveal_path(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
-    if std.os.macos() {
-        spawn_detached("/usr/bin/open", ["-R", path.clone()])?
-        return
-    }
-    if std.os.windows() {
-        spawn_detached("explorer.exe", ["/select,$path"])?
-        return
-    }
-    let target = if is_directory(path) {
-        path.clone()
-    } else {
-        let parent = path_parent(path)
-        if parent.is_empty() { path.clone() } else { parent }
-    }
-    spawn_detached("xdg-open", [target])?
+    spawn_detached("/usr/bin/open", ["-R", path.clone()])?
 }
 
 pub fn open_url(url: str) needs { std.sys.Env, std.sys.Process } fails { OpError } {
-    if std.os.macos() {
-        spawn_detached("/usr/bin/open", [url.clone()])?
-        return
-    }
-    if std.os.windows() {
-        spawn_detached("cmd.exe", ["/C", "start", "", url.clone()])?
-        return
-    }
-    spawn_detached("xdg-open", [url.clone()])?
+    spawn_detached("/usr/bin/open", [url.clone()])?
 }
 
 pub fn send_notification(title: str, body: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } fails { OpError } {
@@ -351,21 +255,6 @@ pub fn send_notification(title: str, body: str) needs { std.sys.Env, std.sys.Fs,
         if res.exit_code != 0u8 {
             fail OpError { message: "osascript notification failed" }
         }
-        return
-    }
-    if std.os.linux() {
-        let res = run_capturing("notify-send", ["-a", "MacClean", title.clone(), body.clone()], "")?
-        if res.exit_code != 0u8 {
-            fail OpError { message: "notify-send failed: ${res.stderr.trim()}" }
-        }
-        return
-    }
-    if std.os.windows() {
-        let qt = ps_single_quote(title)
-        let qb = ps_single_quote(body)
-        let script = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; $$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $$nodes = $$xml.GetElementsByTagName('text'); $$nodes.Item(0).AppendChild($$xml.CreateTextNode($qt)) | Out-Null; $$nodes.Item(1).AppendChild($$xml.CreateTextNode($qb)) | Out-Null; $$toast = [Windows.UI.Notifications.ToastNotification]::new($$xml); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('MacClean').Show($$toast)"
-        let _ = run_capturing("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], "")?
-        return
     }
 }
 

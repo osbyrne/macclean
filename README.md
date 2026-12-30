@@ -1,15 +1,13 @@
 # MacClean
 
-A cross-platform desktop utility built on a shared headless **Blood** core with native platform UIs: **SwiftUI** on macOS (Apple Silicon), **Rust + GTK4 + libadwaita** on Linux, and **WinUI 3** on Windows. Review and clean stale developer build artifacts and package manager caches across **macOS**, **Windows**, and **Linux** (including **Flatpak** and **NixOS**) with full visibility before anything is deleted.
+A native **macOS (Apple Silicon)** desktop utility built on a headless **Blood** core with a **SwiftUI** interface. Review and clean stale developer build artifacts, package manager caches, and Mac caches with full visibility before anything is deleted.
 
 ![MacClean Screenshot](Assets/screenshot.png)
 
 ## Architecture
 
-- **Common Core (`blood/`, compiled as `macclean-core`)**: written in **Blood** with a minimal Objective-C ARC bridge on macOS (`blood/mac/macos_bridge.m`). Owns repository scanning, APFS copy-on-write clone sizing, direct deletion, opt-in Cargo auto-clean, system package cache detection, background scheduling (`launchd` / `systemd` / Task Scheduler), update checks, and CLI commands (`scan`, `clean`, `autoclean`, `check`, `--worker`).
+- **Common Core (`blood/`, compiled as `macclean-core`)**: written in **Blood** with a minimal Objective-C ARC bridge (`blood/mac/macos_bridge.m`). Owns repository scanning, APFS copy-on-write clone sizing, direct deletion, opt-in Cargo auto-clean, system package cache detection, background scheduling (`launchd`), update checks, and CLI commands (`scan`, `clean`, `autoclean`, `check`, `--worker`).
 - **macOS (`macos/`)**: native **SwiftUI + AppKit** desktop app communicating with sibling `macclean-core --worker` over NDJSON inside `MacClean.app/Contents/MacOS/`.
-- **Linux (`linux/`)**: native **Rust + GTK4 + libadwaita** desktop app communicating with sibling `macclean-core --worker` over NDJSON.
-- **Windows (`windows/`)**: native **WinUI 3** (Windows App SDK / .NET 8) desktop app communicating with sibling `macclean-core.exe --worker` over NDJSON.
 
 ## Features
 
@@ -24,13 +22,11 @@ A cross-platform desktop utility built on a shared headless **Blood** core with 
 - MacClean identifies **old Cargo builds** by checking Cargo’s cache tag, fingerprints and dependency folders when the parent manifest is gone. It lists `target/debug` and `target/release` separately and leaves other contents of `target` alone. These profiles are ineligible for automatic Cargo cleanup.
 - The app and default `scan` also inspect linked **T3 and Codex worktrees** under `~/.t3/worktrees` and `~/.codex/worktrees`. Newly discovered worktree artifacts start unchecked. MacClean respects exclusions on the worktree and its main repository. Use `scan --all` to see recent artifacts. Explicit `--root` scans, command-line cleanup and scheduled cleanup stay within the specified or watched folders.
 - **Opt-in automatic Cargo cleanup**: On a configurable interval (weekly by default), MacClean deletes only stale Cargo `target/` directories, never other ecosystems. Preview or run it manually with `MacClean autoclean --dry-run` / `MacClean autoclean --yes`.
-- **Cross-platform system & package manager cleanup**:
-  - **All platforms**: Bun global cache, Cargo registry cache & extracted sources, npm / pnpm / Yarn caches, Gradle & Maven caches, uv / pip / Poetry caches, Go build & module caches, Playwright browsers, HuggingFace model cache, Ollama models, and Docker / OrbStack prune.
-  - **Developer caches** include Blood compiler objects in `~/.cache/blood/objs`, npm command packages in `~/.npm/_npx` on Unix, and the current macOS user's Clang module cache.
-  - MacClean estimates **Nix store garbage** by measuring the paths listed by `nix-store --gc --print-dead`. Selecting this item runs `nix-store --gc`, which preserves profile generations. Generation pruning is a separate action. On macOS, the estimate excludes shared APFS extents and files with hard links outside each measured directory. Space reclaimed can differ if you remove several copies or other processes write to disk.
-  - **macOS**: Xcode `DerivedData`, Simulators & caches, Archives, CocoaPods cache, Homebrew (`brew cleanup --prune=all`), Nix garbage collection, and `nix store optimise`.
-  - **Linux**: Homebrew (Linuxbrew), Nix garbage collection, `nix store optimise`, and Flatpak unused runtimes.
-  - **Windows**: Scoop download cache.
+- **System & package manager cleanup**:
+  - **Package & runtime caches**: Bun global cache, Cargo registry cache & extracted sources, npm / pnpm / Yarn caches, Gradle & Maven caches, uv / pip / Poetry caches, Go build & module caches, Playwright browsers, HuggingFace model cache, Ollama models, and Docker / OrbStack prune.
+  - **Developer caches** include Blood compiler objects in `~/.cache/blood/objs`, npm command packages in `~/.npm/_npx`, and the current macOS user's Clang module cache.
+  - MacClean estimates **Nix store garbage** by measuring the paths listed by `nix-store --gc --print-dead`. Selecting this item runs `nix-store --gc`, which preserves profile generations. Generation pruning is a separate action. The estimate excludes shared APFS extents and files with hard links outside each measured directory. Space reclaimed can differ if you remove several copies or other processes write to disk.
+  - **macOS tools**: Xcode `DerivedData`, Simulators & caches, Archives, CocoaPods cache, Homebrew (`brew cleanup --prune=all`), Nix garbage collection, and `nix store optimise`.
 - **Full visibility before deletion**: Developer cleanup targets build artifacts and package caches, with a confirmation list before deleting directly. Pin a repo to prevent automatic selection, or choose **Never clean** to write an empty `.noclean` marker file at the repo root after confirmation.
 
 ## Mac cleanup
@@ -56,20 +52,15 @@ Run the macOS fixtures with `swiftc macos/MacCleanup*.swift scripts/test-mac-cle
 Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/macclean/releases/latest):
 
 - **macOS (Apple Silicon)**: Download `MacClean-<version>.dmg` and drag **MacClean** to Applications.
-- **Windows**: Download and run `MacClean-<version>-x86_64.msi`.
-- **Linux (Flatpak)**: Download `MacClean-<version>-x86_64.flatpak` and install:
-  ```sh
-  flatpak install --user MacClean-<version>-x86_64.flatpak
-  ```
-- **Nix App Store on macOS**: The store prefers `default-bin`, which downloads the signed GitHub release for your architecture and verifies its SHA-256 digest. Run it directly with `nix run github:osbyrne/macclean#default-bin`. The `macclean` output remains available for source builds.
-- **NixOS / Nix**: Run directly or add this flake to your NixOS configuration:
+- **Nix App Store on macOS**: The store prefers `default-bin`, which downloads the signed GitHub release for Apple Silicon and verifies its SHA-256 digest. Run it directly with `nix run github:osbyrne/macclean#default-bin`. The `macclean` output remains available for source builds.
+- **Nix (nix-darwin / home-manager)**: Run directly or add this flake to your configuration:
   ```sh
   nix run github:osbyrne/macclean
   ```
-  Or in your NixOS `flake.nix`:
+  Or in your `flake.nix`:
   ```nix
   inputs.macclean.url = "github:osbyrne/macclean";
-  # Then add `inputs.macclean.packages.${pkgs.system}.default` to `environment.systemPackages`,
+  # Then add `inputs.macclean.packages.aarch64-darwin.default` to `environment.systemPackages`,
   # or use `inputs.macclean.overlays.default` for `pkgs.macclean`.
   ```
 
@@ -81,7 +72,7 @@ The GUI sends its process ID and the approved release version. On macOS the bund
 
 ### Updating MacClean with Nix
 
-MacClean leaves installation to Nix. The update dialog checks the running executable against Nix App Store links and active profile entries. It also checks direct GitHub inputs in the lock files under `/etc/nix-darwin`, `/etc/nixos`, and the user’s `nix-darwin` and `home-manager` configuration directories.
+MacClean leaves installation to Nix. The update dialog checks the running executable against Nix App Store links and active profile entries. It also checks direct GitHub inputs in the lock files under `/etc/nix-darwin` and the user’s `nix-darwin` and `home-manager` configuration directories.
 
 - Choose **Open Nix App Store** in the update dialog, check for updates and click Update next to MacClean.
 - For a profile, use the installed entry name, for example `nix profile upgrade default-bin`. Launching through a custom profile path lets MacClean include `--profile`.
@@ -91,13 +82,13 @@ If the same store output belongs to multiple installations or the configuration 
 
 ## Development
 
-The Blood toolchain, Rust toolchain (for the Linux GTK4 UI), and platform dependencies are pinned with Nix in `flake.nix`, `nix/blood.nix`, and `flake.lock`.
+The Blood toolchain and platform dependencies are pinned with Nix in `flake.nix`, `nix/blood.nix`, and `flake.lock`.
 
 ```bash
 # Enter the pinned dev shell
 nix develop
 
-# Check and test the shared Blood core
+# Check and test the Blood core
 (cd blood && blood check && blood test)
 
 # Build the macOS Apple Silicon .app bundle (Blood core + SwiftUI + libmac_app_updater.dylib)
@@ -105,13 +96,6 @@ nix develop
 open --env MACCLEAN_INSTALL_CHANNEL=dev ./MacClean.app
 
 # Use ./scripts/build-app.sh --install only for a standalone copy in /Applications.
-
-# Lint, test, and run the Linux Rust GTK4 + libadwaita UI
-(cd linux && cargo fmt --all -- --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked)
-
-# Build the Windows WinUI 3 UI (on Windows with Blood + .NET 8 SDK)
-(cd blood && blood build macclean.main -o ../target/macclean-core.exe)
-dotnet build windows/MacClean.WinUI.csproj -c Release -p:Platform=x64
 
 # Verify the Nix flake build
 nix flake check
@@ -161,12 +145,10 @@ and then `bun verify.ts`.
 
 The site also rebuilds after a successful Release workflow or a manual
 GitHub release change. The build reads GitHub's latest published release and
-embeds its tag, platform installer URLs (macOS `.dmg`, Windows `.msi`, and
-Linux `.flatpak`), and SHA-256 checksum links together. The browser auto-detects
-the visitor's OS, checks again on page load and when the tab becomes visible,
-and links to all platforms (macOS, Windows, Linux Flatpak, and Nix). If
-that check fails, the built values remain in place. If a platform installer is
-missing, its button opens the latest release page.
+embeds its tag, macOS `.dmg` installer URL, and SHA-256 checksum link together.
+The browser checks again on page load and when the tab becomes visible, and
+links to macOS and Nix. If that check fails, the built values remain in place.
+If the installer is missing, its button opens the latest release page.
 
 
 ### Updating the prebuilt macOS package

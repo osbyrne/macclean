@@ -14,7 +14,6 @@ concurrency:
 
 env:
   BLOOD_VERSION: "0.0.22"
-  CARGO_TERM_COLOR: always
 
 jobs:
   test-macos:
@@ -55,92 +54,6 @@ jobs:
           /usr/bin/swiftc -warnings-as-errors macos/MacCleanup*.swift scripts/test-mac-cleanup.swift -o target/test-mac-cleanup
           target/test-mac-cleanup
 
-  test-linux:
-    name: Test Linux (Blood core + Rust GTK4/libadwaita)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Linux GTK4, libadwaita, and Clang dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config clang
-
-      - name: Download Blood toolchain (linux-x86_64)
-        run: |
-          mkdir -p target/blood
-          ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}" -o "target/${ARCHIVE}"
-          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  target/${ARCHIVE}" | sha256sum -c -
-          tar -xzf "target/${ARCHIVE}" -C target/blood
-          echo "$PWD/target/blood" >> "$GITHUB_PATH"
-
-      - name: Check, test, and build Blood core
-        env:
-          BLOOD_CC: clang
-        run: |
-          cd blood
-          blood check
-          blood test
-          blood build macclean.main -o ../target/macclean-core
-
-      - name: Install Rust toolchain for Linux GTK4 UI
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.99.1
-          components: clippy, rustfmt
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: linux
-
-      - name: Check, lint, and test Linux GTK4 + libadwaita UI
-        working-directory: linux
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
-
-  test-windows:
-    name: Test Windows (Blood core + WinUI 3)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 8.0.x
-
-      - name: Download Blood toolchain (windows-x86_64)
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path target\blood | Out-Null
-          $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
-          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/$archive" -OutFile "target\$archive"
-          $hash = (Get-FileHash -Algorithm SHA256 "target\$archive").Hash.ToLower()
-          if ($hash -ne "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff") {
-            throw "Blood checksum mismatch: $hash"
-          }
-          Expand-Archive -Path "target\$archive" -DestinationPath target\blood -Force
-          echo "$PWD\target\blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Check, test, and build Blood core
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          Push-Location blood
-          blood check
-          blood test
-          blood build macclean.main -o ..\target\macclean-core.exe
-          Pop-Location
-
-      - name: Build Windows WinUI 3 app
-        working-directory: windows
-        run: dotnet build MacClean.WinUI.csproj -c Release -p:Platform=x64
-
   docs:
     name: Docs Typecheck & Tests
     runs-on: ubuntu-latest
@@ -156,11 +69,3 @@ jobs:
       - run: bun run check
       - run: bun test
 
-  nix-check:
-    name: Nix Flake Check (Linux)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: DeterminateSystems/nix-installer-action@v23
-      - name: Run nix flake check
-        run: nix flake check --print-build-logs

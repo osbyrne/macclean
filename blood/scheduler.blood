@@ -318,86 +318,33 @@ pub fn decide_notification(
 }
 
 pub fn scheduler_backend_name() -> str {
-    if std.os.macos() { return "launchd" }
-    if std.os.linux() { return "systemd" }
-    if std.os.windows() { return "Task Scheduler" }
-    "Background"
+    "launchd"
 }
 
 fn launchd_plist_path() -> str needs { std.sys.Env } {
     std.path.join(home_dir(), "Library/LaunchAgents/$LAUNCHD_LABEL.plist")
 }
 
-fn systemd_unit_dir() -> str needs { std.sys.Env } {
-    std.path.join(home_dir(), ".config/systemd/user")
-}
-
 pub fn sync_scheduler(enabled: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
     let exe = self_executable_path()
-    if std.os.macos() {
-        let plist = launchd_plist_path()
-        if !enabled {
-            let _ = try { run_capturing("/bin/launchctl", ["unload", plist.clone()], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
-            let _ = try { std.sys.Fs.remove(plist)? } catch { _ => () }
-            return
-        }
-        let dir = path_parent(plist)
-        if !dir.is_empty() {
-            let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
-        }
-        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>$LAUNCHD_LABEL</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>$exe</string>\n    <string>check</string>\n  </array>\n  <key>StartInterval</key>\n  <integer>900</integer>\n  <key>RunAtLoad</key>\n  <false/>\n</dict>\n</plist>\n"
-        let bytes = std.bytes.of_str(xml)
-        try { std.sys.Fs.write_atomic(plist, bytes.view_of())? } catch {
-            e => fail OpError { message: "Failed to write LaunchAgent plist: ${io_err_msg(e)}" }
-        }
+    let plist = launchd_plist_path()
+    if !enabled {
         let _ = try { run_capturing("/bin/launchctl", ["unload", plist.clone()], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
-        let res = run_capturing("/bin/launchctl", ["load", plist.clone()], "")?
-        if res.exit_code != 0u8 {
-            fail OpError { message: "launchctl load failed: ${res.stderr.trim()}" }
-        }
+        let _ = try { std.sys.Fs.remove(plist)? } catch { _ => () }
         return
     }
-
-    if std.os.linux() {
-        let dir = systemd_unit_dir()
-        let svc = std.path.join(dir, "macclean-check.service")
-        let tmr = std.path.join(dir, "macclean-check.timer")
-        if !enabled {
-            let _ = try { run_capturing("systemctl", ["--user", "disable", "--now", "macclean-check.timer"], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
-            let _ = try { std.sys.Fs.remove(svc)? } catch { _ => () }
-            let _ = try { std.sys.Fs.remove(tmr)? } catch { _ => () }
-            let _ = try { run_capturing("systemctl", ["--user", "daemon-reload"], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
-            return
-        }
-        try { std.sys.Fs.make_dir_all(dir)? } catch {
-            e => fail OpError { message: "Failed to create systemd user dir: ${io_err_msg(e)}" }
-        }
-        let svc_text = "[Unit]\nDescription=MacClean background check\n\n[Service]\nType=oneshot\nExecStart=\"$exe\" check\n"
-        let tmr_text = "[Unit]\nDescription=Run MacClean background check every 15 minutes\n\n[Timer]\nOnBootSec=5m\nOnUnitActiveSec=15m\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
-        let svc_bytes = std.bytes.of_str(svc_text)
-        let tmr_bytes = std.bytes.of_str(tmr_text)
-        try {
-            std.sys.Fs.write_atomic(svc, svc_bytes.view_of())?
-            std.sys.Fs.write_atomic(tmr, tmr_bytes.view_of())?
-        } catch {
-            e => fail OpError { message: "Failed to write systemd units: ${io_err_msg(e)}" }
-        }
-        let _ = try { run_capturing("systemctl", ["--user", "daemon-reload"], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
-        let res = run_capturing("systemctl", ["--user", "enable", "--now", "macclean-check.timer"], "")?
-        if res.exit_code != 0u8 {
-            fail OpError { message: "systemctl enable failed: ${res.stderr.trim()}" }
-        }
-        return
+    let dir = path_parent(plist)
+    if !dir.is_empty() {
+        let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
     }
-
-    if std.os.windows() {
-        if !enabled {
-            let _ = try { run_capturing("schtasks.exe", ["/Delete", "/TN", "MacCleanCheck", "/F"], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
-            return
-        }
-        let res = run_capturing("schtasks.exe", ["/Create", "/SC", "MINUTE", "/MO", "15", "/TN", "MacCleanCheck", "/TR", "\"$exe\" check", "/F"], "")?
-        if res.exit_code != 0u8 {
-            fail OpError { message: "schtasks failed: ${res.stderr.trim()}" }
-        }
+    let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>$LAUNCHD_LABEL</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>$exe</string>\n    <string>check</string>\n  </array>\n  <key>StartInterval</key>\n  <integer>900</integer>\n  <key>RunAtLoad</key>\n  <false/>\n</dict>\n</plist>\n"
+    let bytes = std.bytes.of_str(xml)
+    try { std.sys.Fs.write_atomic(plist, bytes.view_of())? } catch {
+        e => fail OpError { message: "Failed to write LaunchAgent plist: ${io_err_msg(e)}" }
+    }
+    let _ = try { run_capturing("/bin/launchctl", ["unload", plist.clone()], "")? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
+    let res = run_capturing("/bin/launchctl", ["load", plist.clone()], "")?
+    if res.exit_code != 0u8 {
+        fail OpError { message: "launchctl load failed: ${res.stderr.trim()}" }
     }
 }

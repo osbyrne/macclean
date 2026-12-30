@@ -49,9 +49,7 @@ enum NotificationSchedule: String, Codable, CaseIterable, Hashable {
 
 enum InstallChannel: String, Codable, Hashable {
     case macOsApp
-    case windowsMsi
     case nix
-    case flatpak
     case dev
     case external
 }

@@ -2,7 +2,7 @@ export const repository = "https://github.com/osbyrne/macclean";
 export const latest = repository + "/releases/latest";
 export const nixRunCommand = "nix run github:osbyrne/macclean";
 
-export type DownloadTarget = "macos" | "macosX64" | "windows" | "flatpak";
+export type DownloadTarget = "macos" | "macosX64";
 
 export type ReleaseAsset = {
   readonly name: string;
@@ -27,19 +27,16 @@ export const fallbackRelease: ResolvedRelease = {
   downloads: {
     macos: { url: latest, filename: null, sha256: null },
     macosX64: { url: latest, filename: null, sha256: null },
-    windows: { url: latest, filename: null, sha256: null },
-    flatpak: { url: latest, filename: null, sha256: null },
   },
 };
 
 function resolveAsset(
   assets: readonly ReleaseAsset[],
   prefix: string,
-  extension: ".dmg" | ".msi" | ".flatpak",
   preferredNames: readonly string[],
   allowSingleFallback = true,
 ): ResolvedAsset {
-  const candidates = assets.filter((asset) => asset.name.endsWith(extension));
+  const candidates = assets.filter((asset) => asset.name.endsWith(".dmg"));
   const file =
     preferredNames
       .map((name) => candidates.find((asset) => asset.name === name))
@@ -47,8 +44,7 @@ function resolveAsset(
     (allowSingleFallback && candidates.length === 1 ? candidates[0] : undefined);
 
   const url = file?.browser_download_url;
-  const escapedExt = extension.replace(".", "\\.");
-  const validName = new RegExp(`^[\\w.%+-]+${escapedExt}$`);
+  const validName = /^[\w.%+-]+\.dmg$/;
 
   if (!file || !url?.startsWith(prefix) || !validName.test(url.slice(prefix.length))) {
     return { url: latest, filename: null, sha256: null };
@@ -68,10 +64,6 @@ function resolveAsset(
   };
 }
 
-export function flatpakInstallCommand(filename: string | null): string {
-  return `flatpak install --user ${filename ?? "MacClean-x86_64.flatpak"}`;
-}
-
 export function resolveRelease(release: {
   tag_name: string;
   assets: readonly ReleaseAsset[];
@@ -83,7 +75,7 @@ export function resolveRelease(release: {
   const clean = version.replace(/^v/, "");
   const prefix = repository + "/releases/download/" + encodeURIComponent(version) + "/";
 
-  const macos = resolveAsset(release.assets, prefix, ".dmg", [
+  const macos = resolveAsset(release.assets, prefix, [
     `MacClean-${clean}-aarch64.dmg`,
     `MacClean-${clean}-arm64.dmg`,
     `MacClean-${clean}.dmg`,
@@ -91,23 +83,14 @@ export function resolveRelease(release: {
   const macosX64 = resolveAsset(
     release.assets,
     prefix,
-    ".dmg",
     [`MacClean-${clean}-x86_64.dmg`, `MacClean-${clean}-intel.dmg`],
     false,
   );
-  const windows = resolveAsset(release.assets, prefix, ".msi", [
-    `MacClean-${clean}-x86_64.msi`,
-    `MacClean-${clean}.msi`,
-  ]);
-  const flatpak = resolveAsset(release.assets, prefix, ".flatpak", [
-    `MacClean-${clean}-x86_64.flatpak`,
-    `MacClean-${clean}.flatpak`,
-  ]);
 
   return {
     version,
     download: macos.url,
-    downloads: { macos, macosX64, windows, flatpak },
+    downloads: { macos, macosX64 },
   };
 }
 

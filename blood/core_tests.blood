@@ -80,10 +80,7 @@ test "semver comparison and channel detection" {
     assert app_updater.parse_version("0.7.0")?.cmp_precedence(app_updater.parse_version("0.7.0-rc.1")?) > 0i32
     assert app_updater.detect_install_channel_from("/nix/store/abc-macclean/bin/macclean-core", false, .MacOs) == .Nix
     assert app_updater.detect_install_channel_from("/Applications/MacClean.app/Contents/MacOS/macclean-core", false, .MacOs) == .MacOsApp
-    assert app_updater.detect_install_channel_from("/app/bin/macclean-core", true, .Linux) == .Flatpak
-    assert app_updater.detect_install_channel_from("C:\\Program Files\\MacClean\\macclean-core.exe", false, .Windows) == .External
-    assert path_file_name("C:\\Users\\dev\\code\\web-app") == "web-app"
-    assert path_parent("C:\\Users\\dev\\code\\web-app") == "C:\\Users\\dev\\code"
+    assert app_updater.detect_install_channel_from("/Volumes/MacClean/MacClean.app/Contents/MacOS/macclean-core", false, .MacOs) == .External
     assert path_file_name("/Users/dev/code/web-app/") == "web-app"
     assert path_parent("/Users/dev/code/web-app/") == "/Users/dev/code"
 }
@@ -261,7 +258,6 @@ test "parallel deletion handles nested, flat, empty, missing, and multi-path tar
 }
 
 test "parallel deletion unlinks symlinks without following them" {
-    if std.os.windows() { return }
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("macclean-symlink-")?
         let dir = tmp.path().clone()
@@ -428,8 +424,7 @@ test "linked agent worktrees are deduplicated and require review" {
             std.sys.Fs.make_dir_all(std.path.join(repo, "node_modules"))?
             let marker = std.path.join(repo, ".git")
             write_test_file(marker, "gitdir: $admin\n")?
-            let git_path = if std.os.windows() { marker.replace("\\", "/") } else { "$repo/./.git" }
-            write_test_file(std.path.join(admin, "gitdir"), "$git_path\n")?
+            write_test_file(std.path.join(admin, "gitdir"), "$repo/./.git\n")?
             write_test_file(std.path.join(repo, "node_modules/mod"), "dep")?
         }
         let now = now_unix_secs() + 10u64 * 86400u64
@@ -462,8 +457,7 @@ test "developer system caches target only disposable subdirectories" {
         }
         let items: Vec<SystemCleanupItem> = []
         push_developer_caches(mut items, [], true, home, clang)
-        let expected = if std.os.windows() { 2u64 } else { 3u64 }
-        assert items.len() == expected
+        assert items.len() == 3u64
         for item in items {
             assert !item.is_selected && !item.is_cli_task
             assert (item.estimated_size_bytes ?? 0u64) > 0u64

@@ -8,7 +8,6 @@ import {
 import {
   fallbackRelease,
   fetchRelease,
-  flatpakInstallCommand,
   nixRunCommand,
   type DownloadTarget,
   type ResolvedRelease,
@@ -98,12 +97,10 @@ for (const { box, files } of controls) {
 action.onclick = () => render(selection.toggleCleanup);
 render(selection.read);
 
-// Platform auto-detection and multi-platform download UI.
+// Platform detection and download UI.
 const heroCopy: Record<PlatformId, { readonly label: string; readonly detail: string }> = {
   macos: { label: "Download for macOS", detail: "macOS 14+ (.dmg)" },
-  windows: { label: "Download for Windows", detail: "Windows x64 (.msi)" },
-  flatpak: { label: "Download for Linux", detail: "Linux x64 (.flatpak)" },
-  nix: { label: "Run with Nix", detail: "Nix Flake (Linux & macOS)" },
+  nix: { label: "Run with Nix", detail: "Nix Flake (macOS)" },
 };
 
 function readStampedRelease(): ResolvedRelease {
@@ -111,20 +108,13 @@ function readStampedRelease(): ResolvedRelease {
   if (!raw) return fallbackRelease;
   try {
     const parsed = JSON.parse(raw) as Partial<ResolvedRelease>;
-    if (
-      typeof parsed.version === "string" &&
-      parsed.downloads?.macos &&
-      parsed.downloads?.windows &&
-      parsed.downloads?.flatpak
-    ) {
+    if (typeof parsed.version === "string" && parsed.downloads?.macos) {
       return {
         version: parsed.version,
         download: parsed.download ?? parsed.downloads.macos.url,
         downloads: {
           macos: parsed.downloads.macos,
           macosX64: parsed.downloads.macosX64 ?? fallbackRelease.downloads.macosX64,
-          windows: parsed.downloads.windows,
-          flatpak: parsed.downloads.flatpak,
         },
       };
     }
@@ -206,10 +196,6 @@ function applyRelease(release: ResolvedRelease) {
     }
   }
 
-  const flatpakCmd = flatpakInstallCommand(release.downloads.flatpak.filename);
-  for (const el of document.querySelectorAll<HTMLElement>("[data-flatpak-cmd]")) {
-    el.textContent = flatpakCmd;
-  }
   for (const el of document.querySelectorAll<HTMLElement>("[data-nix-cmd]")) {
     el.textContent = nixRunCommand;
   }
@@ -242,12 +228,7 @@ async function copyText(text: string): Promise<boolean> {
 
 for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy-target]")) {
   button.onclick = async () => {
-    const kind = button.dataset.copyTarget;
-    const text =
-      kind === "flatpak"
-        ? flatpakInstallCommand(currentRelease.downloads.flatpak.filename)
-        : nixRunCommand;
-    if (!(await copyText(text))) return;
+    if (!(await copyText(nixRunCommand))) return;
 
     const existing = copyTimers.get(button);
     if (existing !== undefined) window.clearTimeout(existing);

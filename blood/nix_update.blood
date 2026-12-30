@@ -170,7 +170,6 @@ pub fn detect_nix_update() -> NixUpdateInfo needs { std.sys.Env, std.sys.Fs, std
     // 3. Declarative flake lock check
     let flake_dirs: Vec<str> = [
         "/etc/nix-darwin",
-        "/etc/nixos",
         std.path.join(xdg_config, "nix-darwin"),
         std.path.join(xdg_config, "home-manager"),
     ]

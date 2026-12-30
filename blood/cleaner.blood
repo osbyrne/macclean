@@ -59,10 +59,7 @@ fn env_or(key: str, fallback: str) -> str needs { std.sys.Env } {
 }
 
 fn cache_base_dir() -> str needs { std.sys.Env } {
-    let home = home_dir()
-    if std.os.macos() { return std.path.join(home, "Library/Caches") }
-    if std.os.windows() { return env_or("LOCALAPPDATA", std.path.join(home, "AppData\\Local")) }
-    env_or("XDG_CACHE_HOME", std.path.join(home, ".cache"))
+    std.path.join(home_dir(), "Library/Caches")
 }
 
 fn wants_system_id(only_ids: Vec<str>, id: str) -> bool {
@@ -116,11 +113,9 @@ fn push_developer_caches(
     mut out: Vec<SystemCleanupItem>, only_ids: Vec<str>, compute_sizes: bool,
     home: str, clang_base: str,
 ) needs { std.sys.Env, std.sys.Fs, MacBridgeSys } {
-    if !std.os.windows() {
-        let npx = std.path.join(home, ".npm/_npx")
-        push_dir_cache_if_present(mut out, only_ids, compute_sizes, "npxCache", "npm npx cache",
-            "Downloaded command packages", "Remove ${abbreviate_home(npx)}", [npx])
-    }
+    let npx = std.path.join(home, ".npm/_npx")
+    push_dir_cache_if_present(mut out, only_ids, compute_sizes, "npxCache", "npm npx cache",
+        "Downloaded command packages", "Remove ${abbreviate_home(npx)}", [npx])
     let objs = std.path.join(home, ".cache/blood/objs")
     push_dir_cache_if_present(mut out, only_ids, compute_sizes, "bloodObjects", "Blood compiler objects",
         "Rebuilt on the next compilation", "Remove ${abbreviate_home(objs)}", [objs])
@@ -141,7 +136,7 @@ pub fn detect_system_items_filtered(
     let cargo_home = env_or("CARGO_HOME", std.path.join(home, ".cargo"))
     let out: Vec<SystemCleanupItem> = []
 
-    // Cross-platform directory caches
+    // Directory caches
     push_dir_cache_if_present(
         mut out,
         only_ids,
@@ -149,7 +144,7 @@ pub fn detect_system_items_filtered(
         "bunCache",
         "Bun Global Cache",
         "",
-        if std.os.windows() { "Remove %USERPROFILE%\\.bun\\install\\cache" } else { "rm -rf ~/.bun/install/cache" },
+        "rm -rf ~/.bun/install/cache",
         [std.path.join(home, ".bun/install/cache")],
     )
 
@@ -160,7 +155,7 @@ pub fn detect_system_items_filtered(
         "cargoCache",
         "Cargo Registry Cache",
         "",
-        if std.os.windows() { "Remove %USERPROFILE%\\.cargo\\registry\\cache" } else { "rm -rf ~/.cargo/registry/cache" },
+        "rm -rf ~/.cargo/registry/cache",
         [std.path.join(cargo_home, "registry/cache")],
     )
 
@@ -171,18 +166,14 @@ pub fn detect_system_items_filtered(
         "cargoSources",
         "Cargo Extracted Sources & Git Checkouts",
         "Extracted crate sources and git checkouts (re-extracted on demand)",
-        if std.os.windows() { "Remove %USERPROFILE%\\.cargo\\registry\\src & git\\checkouts" } else { "rm -rf ~/.cargo/registry/src ~/.cargo/git/checkouts" },
+        "rm -rf ~/.cargo/registry/src ~/.cargo/git/checkouts",
         [
             std.path.join(cargo_home, "registry/src"),
             std.path.join(cargo_home, "git/checkouts"),
         ],
     )
 
-    let npm_dir = if std.os.windows() {
-        std.path.join(caches, "npm-cache")
-    } else {
-        std.path.join(home, ".npm/_cacache")
-    }
+    let npm_dir = std.path.join(home, ".npm/_cacache")
     push_dir_cache_if_present(
         mut out,
         only_ids,
@@ -190,24 +181,18 @@ pub fn detect_system_items_filtered(
         "npmCache",
         "npm Cache",
         "",
-        if std.os.windows() { "Remove %LOCALAPPDATA%\\npm-cache" } else { "rm -rf ~/.npm/_cacache" },
+        "rm -rf ~/.npm/_cacache",
         [npm_dir],
     )
 
     let clang_base = ""
-    if std.os.macos() && wants_system_id(only_ids, "clangModules") {
+    if wants_system_id(only_ids, "clangModules") {
         let res = try { run_capturing("/usr/bin/getconf", ["DARWIN_USER_CACHE_DIR"], "")? } catch { _ => RunResult { exit_code: 1u8, stdout: "", stderr: "" } }
         if res.exit_code == 0u8 && res.stdout.starts_with("/") { clang_base = res.stdout.trim() }
     }
     push_developer_caches(mut out, only_ids, compute_sizes, home, clang_base)
 
-    let pnpm_dir = if std.os.macos() {
-        std.path.join(home, "Library/pnpm/store")
-    } else if std.os.windows() {
-        std.path.join(caches, "pnpm/store")
-    } else {
-        std.path.join(env_or("XDG_DATA_HOME", std.path.join(home, ".local/share")), "pnpm/store")
-    }
+    let pnpm_dir = std.path.join(home, "Library/pnpm/store")
     push_dir_cache_if_present(
         mut out,
         only_ids,
@@ -219,13 +204,7 @@ pub fn detect_system_items_filtered(
         [pnpm_dir],
     )
 
-    let yarn_dir = if std.os.macos() {
-        std.path.join(caches, "Yarn")
-    } else if std.os.windows() {
-        std.path.join(caches, "Yarn/Cache")
-    } else {
-        std.path.join(caches, "yarn")
-    }
+    let yarn_dir = std.path.join(caches, "Yarn")
     push_dir_cache_if_present(
         mut out,
         only_ids,
@@ -244,7 +223,7 @@ pub fn detect_system_items_filtered(
         "gradleCache",
         "Gradle Global Cache",
         "",
-        if std.os.windows() { "Remove %USERPROFILE%\\.gradle\\caches" } else { "rm -rf ~/.gradle/caches" },
+        "rm -rf ~/.gradle/caches",
         [std.path.join(home, ".gradle/caches")],
     )
 
@@ -255,29 +234,17 @@ pub fn detect_system_items_filtered(
         "mavenCache",
         "Maven Local Repository",
         "",
-        if std.os.windows() { "Remove %USERPROFILE%\\.m2\\repository" } else { "rm -rf ~/.m2/repository" },
+        "rm -rf ~/.m2/repository",
         [std.path.join(home, ".m2/repository")],
     )
 
-    let uv_dir = if std.os.windows() {
-        std.path.join(caches, "uv/cache")
-    } else {
-        std.path.join(caches, "uv")
-    }
+    let uv_dir = std.path.join(caches, "uv")
     push_dir_cache_if_present(mut out, only_ids, compute_sizes, "uvCache", "uv Python Cache", "", "Remove ${abbreviate_home(uv_dir)}", [uv_dir])
 
-    let pip_dir = if std.os.windows() {
-        std.path.join(caches, "pip/Cache")
-    } else {
-        std.path.join(caches, "pip")
-    }
+    let pip_dir = std.path.join(caches, "pip")
     push_dir_cache_if_present(mut out, only_ids, compute_sizes, "pipCache", "pip Cache", "", "Remove ${abbreviate_home(pip_dir)}", [pip_dir])
 
-    let poetry_dir = if std.os.windows() {
-        std.path.join(caches, "pypoetry/Cache")
-    } else {
-        std.path.join(caches, "pypoetry")
-    }
+    let poetry_dir = std.path.join(caches, "pypoetry")
     push_dir_cache_if_present(mut out, only_ids, compute_sizes, "poetryCache", "Poetry Cache", "", "Remove ${abbreviate_home(poetry_dir)}", [poetry_dir])
 
     let go_build_dir = std.path.join(caches, "go-build")
@@ -339,21 +306,6 @@ pub fn detect_system_items_filtered(
         )
     }
 
-    // Windows Scoop cache
-    if std.os.windows() {
-        let scoop_cache = std.path.join(env_or("SCOOP", std.path.join(home, "scoop")), "cache")
-        push_dir_cache_if_present(
-            mut out,
-            only_ids,
-            compute_sizes,
-            "scoopCache",
-            "Scoop Download Cache",
-            "",
-            "Remove ${abbreviate_home(scoop_cache)}",
-            [scoop_cache],
-        )
-    }
-
     // CLI cleanup tasks
     if wants_system_id(only_ids, "dockerPrune")
         && find_executable("docker", ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"]) is .Some(_)
@@ -369,76 +321,58 @@ pub fn detect_system_items_filtered(
         })
     }
 
-    if !std.os.windows() {
-        if wants_system_id(only_ids, "homebrew")
-            && find_executable("brew", ["/opt/homebrew/bin/brew", "/usr/local/bin/brew", "/home/linuxbrew/.linuxbrew/bin/brew"]) is .Some(_)
-        {
-            out.push(SystemCleanupItem {
-                id: "homebrew"
-                id_str: "homebrew"
-                title: "Homebrew Cleanup"
-                subtitle: "Remove old formula versions and downloads"
-                command_description: "brew cleanup --prune=all"
-                is_available: true
-                is_cli_task: true
-            })
-        }
-
-        if wants_system_id(only_ids, "nixStoreGc") && nix_store_executable() is .Some(_) {
-            out.push(SystemCleanupItem {
-                id: "nixStoreGc"
-                id_str: "nixStoreGc"
-                title: "Nix store garbage"
-                subtitle: "Unreferenced store paths only. Keeps all profile generations."
-                command_description: "nix-store --gc"
-                is_available: true
-                is_cli_task: true
-            })
-        }
-
-        if wants_system_id(only_ids, "nixGc")
-            && find_executable("nix-collect-garbage", ["/nix/var/nix/profiles/default/bin/nix-collect-garbage", "/run/current-system/sw/bin/nix-collect-garbage"]) is .Some(_)
-        {
-            out.push(SystemCleanupItem {
-                id: "nixGc"
-                id_str: "nixGC"
-                title: "Old Nix generations"
-                subtitle: "Delete generations older than $nix_gc_days days"
-                command_description: "nix-collect-garbage --delete-older-than ${nix_gc_days}d"
-                is_available: true
-                is_cli_task: true
-            })
-        }
-
-        if wants_system_id(only_ids, "nixOptimise")
-            && find_executable("nix", ["/nix/var/nix/profiles/default/bin/nix", "/run/current-system/sw/bin/nix"]) is .Some(_)
-        {
-            out.push(SystemCleanupItem {
-                id: "nixOptimise"
-                id_str: "nixOptimise"
-                title: "Nix Store Optimise"
-                subtitle: "Deduplicate identical files in /nix/store using hard links"
-                command_description: "nix store optimise"
-                is_available: true
-                is_cli_task: true
-            })
-        }
+    if wants_system_id(only_ids, "homebrew")
+        && find_executable("brew", ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]) is .Some(_)
+    {
+        out.push(SystemCleanupItem {
+            id: "homebrew"
+            id_str: "homebrew"
+            title: "Homebrew Cleanup"
+            subtitle: "Remove old formula versions and downloads"
+            command_description: "brew cleanup --prune=all"
+            is_available: true
+            is_cli_task: true
+        })
     }
 
-    if std.os.linux() {
-        if wants_system_id(only_ids, "flatpakUnused")
-            && find_executable("flatpak", ["/usr/bin/flatpak"]) is .Some(_)
-        {
-            out.push(SystemCleanupItem {
-                id: "flatpakUnused"
-                id_str: "flatpakUnused"
-                title: "Flatpak Unused Runtimes"
-                subtitle: "Remove unused Flatpak runtimes and extensions"
-                command_description: "flatpak uninstall --unused -y"
-                is_available: true
-                is_cli_task: true
-            })
-        }
+    if wants_system_id(only_ids, "nixStoreGc") && nix_store_executable() is .Some(_) {
+        out.push(SystemCleanupItem {
+            id: "nixStoreGc"
+            id_str: "nixStoreGc"
+            title: "Nix store garbage"
+            subtitle: "Unreferenced store paths only. Keeps all profile generations."
+            command_description: "nix-store --gc"
+            is_available: true
+            is_cli_task: true
+        })
+    }
+
+    if wants_system_id(only_ids, "nixGc")
+        && find_executable("nix-collect-garbage", ["/nix/var/nix/profiles/default/bin/nix-collect-garbage", "/run/current-system/sw/bin/nix-collect-garbage"]) is .Some(_)
+    {
+        out.push(SystemCleanupItem {
+            id: "nixGc"
+            id_str: "nixGC"
+            title: "Old Nix generations"
+            subtitle: "Delete generations older than $nix_gc_days days"
+            command_description: "nix-collect-garbage --delete-older-than ${nix_gc_days}d"
+            is_available: true
+            is_cli_task: true
+        })
+    }
+
+    if wants_system_id(only_ids, "nixOptimise")
+        && find_executable("nix", ["/nix/var/nix/profiles/default/bin/nix", "/run/current-system/sw/bin/nix"]) is .Some(_)
+    {
+        out.push(SystemCleanupItem {
+            id: "nixOptimise"
+            id_str: "nixOptimise"
+            title: "Nix Store Optimise"
+            subtitle: "Deduplicate identical files in /nix/store using hard links"
+            command_description: "nix store optimise"
+            is_available: true
+            is_cli_task: true
+        })
     }
 
     out
@@ -485,28 +419,15 @@ struct DeleteBatchState {
 }
 
 pub fn delete_worker_count() -> u64 needs { std.tasks.Tasks } {
-    let w = std.tasks.Tasks.width()
-    if std.os.macos() {
-        // APFS metadata/journal locks peak around 4-6 concurrent deleters;
-        // higher concurrency contends and slows down on Apple Silicon SSDs.
-        std.num.clamp(w, 2u64, 6u64)
-    } else if std.os.windows() {
-        // NTFS delete-on-close handle churn and antivirus minifilter latency
-        // benefit from oversubscribing cores up to 16 workers.
-        std.num.clamp(w * 2u64, 4u64, 16u64)
-    } else {
-        // Linux VFS locks per-directory (i_rwsem), so distinct subtrees scale
-        // cleanly with CPU count up to 16 workers.
-        std.num.clamp(w, 2u64, 16u64)
-    }
+    // APFS metadata/journal locks peak around 4-6 concurrent deleters;
+    // higher concurrency contends and slows down on Apple Silicon SSDs.
+    std.num.clamp(std.tasks.Tasks.width(), 2u64, 6u64)
 }
 
 fn split_flat_files_in_dir() -> bool {
-    // On macOS (APFS) and Windows (NTFS), unlinking chunks of files in a single
-    // large flat directory (e.g. target/debug/deps) in parallel yields ~2x-5x
-    // speedups. On Linux, VFS serializes same-directory unlinks on one i_rwsem,
-    // so keeping a flat directory's files on a single worker avoids lock bouncing.
-    std.os.macos() || std.os.windows()
+    // On macOS (APFS), unlinking chunks of files in a single large flat
+    // directory (e.g. target/debug/deps) in parallel yields ~2x-5x speedups.
+    true
 }
 
 fn push_file_units(target_idx: u64, move files: Vec<str>, mut units: Vec<DeleteUnit>) {
@@ -960,11 +881,6 @@ pub fn delete_directory(path: str, expected_size: u64) -> CleanupOutcome needs {
 }
 
 fn run_host_cmd(exe: str, args: Vec<str>) -> RunResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
-    if is_flatpak() {
-        let host_args: Vec<str> = ["--host", exe.clone()]
-        for a in args { host_args.push(a.clone()) }
-        return run_capturing("flatpak-spawn", host_args, "")?
-    }
     run_capturing(exe, args, "")?
 }
 
@@ -985,7 +901,7 @@ pub fn run_system_cleanup(item: SystemCleanupItem, nix_gc_days: u64) -> CleanupO
     }
 
     if item.id == "homebrew" {
-        let exe = find_executable("brew", ["/opt/homebrew/bin/brew", "/usr/local/bin/brew", "/home/linuxbrew/.linuxbrew/bin/brew"]) ?? "brew"
+        let exe = find_executable("brew", ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]) ?? "brew"
         let res = try { run_host_cmd(exe, ["cleanup", "--prune=all"])? } catch {
             e => return CleanupOutcome { target: item.title.clone(), succeeded: false, detail: e.message }
         }
@@ -1057,17 +973,6 @@ pub fn run_system_cleanup(item: SystemCleanupItem, nix_gc_days: u64) -> CleanupO
             target: item.title.clone()
             succeeded: ok
             detail: if ok { "Docker pruned" } else { "${r1.stderr.trim()} ${r2.stderr.trim()}".trim() }
-        }
-    }
-
-    if item.id == "flatpakUnused" {
-        let res = try { run_host_cmd("flatpak", ["uninstall", "--unused", "-y"])? } catch {
-            e => return CleanupOutcome { target: item.title.clone(), succeeded: false, detail: e.message }
-        }
-        return CleanupOutcome {
-            target: item.title.clone()
-            succeeded: res.exit_code == 0u8
-            detail: if res.exit_code == 0u8 { "Removed unused Flatpak runtimes" } else { res.stderr.trim() }
         }
     }
 

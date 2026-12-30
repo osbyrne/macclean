@@ -156,7 +156,6 @@ fn worktree_admin_dir(root: str) -> Option<str> needs { std.sys.Fs } {
         return .None
     }
     let back = try { std.sys.Fs.read_text(std.path.join(admin, "gitdir"))? } catch { _ => return .None }
-    // Git and the filesystem may spell the same Windows path with different separators.
     if path_file_name(back.trim()) != ".git" { return .None }
     let linked_root = try { std.sys.Fs.resolve(path_parent(back.trim()))? } catch { _ => return .None }
     if linked_root != root { return .None }

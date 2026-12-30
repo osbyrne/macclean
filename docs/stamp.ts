@@ -1,4 +1,4 @@
-import { fetchRelease, flatpakInstallCommand, type DownloadTarget } from "./release";
+import { fetchRelease, type DownloadTarget } from "./release";
 
 const release = await fetchRelease(process.env.GH_TOKEN);
 const file = Bun.file("dist/index.html");
@@ -9,7 +9,6 @@ let stampedDownloads = 0;
 let stampedVersions = 0;
 
 const serialized = JSON.stringify(release).replace(/</g, "\\u003c");
-const flatpakCmd = flatpakInstallCommand(release.downloads.flatpak.filename);
 
 const stamped = new HTMLRewriter()
   .on("#release-data", {
@@ -45,23 +44,13 @@ const stamped = new HTMLRewriter()
       el.setInnerContent(release.version, { html: false });
     },
   })
-  .on("[data-flatpak-cmd]", {
-    element(el) {
-      el.setInnerContent(flatpakCmd, { html: false });
-    },
-  })
   .transform(html);
 
-if (!stampedReleaseData || stampedDownloads < 4 || stampedVersions < 2) {
+if (!stampedReleaseData || stampedDownloads < 2 || stampedVersions < 2) {
   throw new Error(
     `Missing release placeholders in built HTML (data=${stampedReleaseData}, downloads=${stampedDownloads}, versions=${stampedVersions})`,
   );
 }
 
 await Bun.write(file, stamped);
-console.log(
-  release.version,
-  release.downloads.macos.url,
-  release.downloads.windows.url,
-  release.downloads.flatpak.url,
-);
+console.log(release.version, release.downloads.macos.url);

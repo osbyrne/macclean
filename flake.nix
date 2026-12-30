@@ -1,12 +1,8 @@
 {
-  description = "MacClean — cross-platform developer build artifact & cache cleaner with a shared Blood core and native UIs";
+  description = "MacClean — macOS developer build artifact & cache cleaner with a Blood core and native SwiftUI interface";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    rust-overlay = {
-      url = "github:oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     git-hooks = {
       url = "github:cachix/git-hooks.nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -21,40 +17,25 @@
     {
       self,
       nixpkgs,
-      rust-overlay,
       git-hooks,
       updater,
     }:
     let
       version = "0.11.2";
-      supportedSystems = [
-        "aarch64-darwin"
-        "x86_64-linux"
-        "aarch64-linux"
-      ];
+      supportedSystems = [ "aarch64-darwin" ];
 
       forAllSystems =
         f:
         nixpkgs.lib.genAttrs supportedSystems (
           system:
           let
-            pkgs = import nixpkgs {
-              inherit system;
-              overlays = [ rust-overlay.overlays.default ];
-            };
-            rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
-            rustPlatform = pkgs.makeRustPlatform {
-              cargo = rustToolchain;
-              rustc = rustToolchain;
-            };
+            pkgs = import nixpkgs { inherit system; };
             blood = pkgs.callPackage ./nix/blood.nix { };
           in
           f {
             inherit
               system
               pkgs
-              rustToolchain
-              rustPlatform
               blood
               ;
           }
@@ -62,9 +43,6 @@
 
       mkBloodCore =
         { pkgs, blood }:
-        let
-          isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
-        in
         pkgs.stdenv.mkDerivation {
           pname = "macclean-core";
           inherit version;
@@ -92,7 +70,7 @@
               );
           };
 
-          nativeBuildInputs = if isDarwin then [ pkgs.darwin.sigtool ] else [ pkgs.clang ];
+          nativeBuildInputs = [ pkgs.darwin.sigtool ];
 
           dontFixup = true;
 
@@ -105,89 +83,14 @@
 
           installPhase = ''
             runHook preInstall
-            ${pkgs.lib.optionalString isDarwin "codesign --force --sign - macclean-core"}
+            codesign --force --sign - macclean-core
             install -Dm755 macclean-core "$out/bin/macclean-core"
             runHook postInstall
           '';
         };
 
-      mkMacCleanLinux =
-        {
-          pkgs,
-          rustPlatform,
-          blood,
-        }:
-        let
-          core = mkBloodCore { inherit pkgs blood; };
-        in
-        rustPlatform.buildRustPackage {
-          pname = "macclean";
-          inherit version;
-
-          src = pkgs.lib.cleanSourceWith {
-            src = ./linux;
-            filter =
-              path: type:
-              let
-                base = baseNameOf path;
-              in
-              !(builtins.elem base [ "target" ]) && pkgs.lib.cleanSourceFilter path type;
-          };
-
-          cargoLock.lockFile = ./linux/Cargo.lock;
-
-          nativeBuildInputs = [
-            pkgs.pkg-config
-            pkgs.wrapGAppsHook4
-          ];
-
-          buildInputs = [
-            pkgs.gtk4
-            pkgs.libadwaita
-          ];
-
-          gappsWrapperArgs = [
-            "--set"
-            "MACCLEAN_CORE_BIN"
-            "${core}/bin/macclean-core"
-            "--set"
-            "MACCLEAN_INSTALL_CHANNEL"
-            "nix"
-            "--prefix"
-            "PATH"
-            ":"
-            "${pkgs.lib.makeBinPath [
-              pkgs.curl
-              pkgs.glib
-              pkgs.libnotify
-            ]}"
-          ];
-
-          postInstall = ''
-            ln -s "${core}/bin/macclean-core" "$out/bin/macclean-core"
-            install -Dm644 ${./packaging/flatpak/com.osbyrne.MacClean.desktop} \
-              $out/share/applications/com.osbyrne.MacClean.desktop
-            install -Dm644 ${./packaging/flatpak/com.osbyrne.MacClean.metainfo.xml} \
-              $out/share/metainfo/com.osbyrne.MacClean.metainfo.xml
-            install -Dm644 ${./Assets/AppIcon-512.png} \
-              $out/share/icons/hicolor/512x512/apps/com.osbyrne.MacClean.png
-          '';
-
-          meta = with pkgs.lib; {
-            description = "Cross-platform developer build artifact and package cache cleaner";
-            homepage = "https://github.com/osbyrne/macclean";
-            license = licenses.mit;
-            mainProgram = "MacClean";
-            platforms = platforms.linux;
-          };
-        };
-
-      mkMacCleanDarwin =
-        {
-          pkgs,
-          rustPlatform,
-          blood,
-        }:
+      mkMacClean =
+        { pkgs, blood }:
         let
           core = mkBloodCore { inherit pkgs blood; };
           updaterHelper = pkgs.callPackage updater { inherit blood; };
@@ -230,7 +133,7 @@
             inherit version;
             nativeBuildInputs = [ pkgs.rcodesign ];
             meta = with pkgs.lib; {
-              description = "Cross-platform developer build artifact and package cache cleaner";
+              description = "macOS developer build artifact and package cache cleaner";
               homepage = "https://github.com/osbyrne/macclean";
               license = licenses.mit;
               mainProgram = "MacClean";
@@ -260,34 +163,16 @@
             rcodesign sign "$appDir/Contents/MacOS/MacClean"
             rcodesign sign "$appDir"
           '';
-
-      mkMacClean =
-        {
-          pkgs,
-          rustPlatform,
-          blood,
-        }:
-        if pkgs.stdenv.hostPlatform.isDarwin then
-          mkMacCleanDarwin { inherit pkgs rustPlatform blood; }
-        else
-          mkMacCleanLinux { inherit pkgs rustPlatform blood; };
     in
     {
       packages = forAllSystems (
-        {
-          pkgs,
-          rustPlatform,
-          blood,
-          ...
-        }:
+        { pkgs, blood, ... }:
         let
-          macclean = mkMacClean { inherit pkgs rustPlatform blood; };
+          macclean = mkMacClean { inherit pkgs blood; };
         in
         {
           inherit blood macclean;
           default = macclean;
-        }
-        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           default-bin = pkgs.callPackage ./packaging/macos/prebuilt.nix { };
         }
       );
@@ -318,43 +203,14 @@
         {
           pkgs,
           system,
-          rustToolchain,
           blood,
           ...
         }:
         let
-          isLinux = pkgs.stdenv.hostPlatform.isLinux;
-          isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
-          linuxDeps = pkgs.lib.optionals isLinux [
-            pkgs.gtk4
-            pkgs.libadwaita
-            pkgs.clang
-          ];
-          darwinDeps = pkgs.lib.optionals isDarwin [
-            pkgs.swift
-            pkgs.darwin.sigtool
-          ];
-
           preCommit = git-hooks.lib.${system}.run {
             src = ./.;
             hooks = {
               nixfmt.enable = true;
-
-              cargo-fmt = {
-                enable = true;
-                name = "linux cargo fmt";
-                entry = "${rustToolchain}/bin/cargo fmt --manifest-path linux/Cargo.toml --all -- --check";
-                files = "^linux/.*\\.rs$";
-                pass_filenames = false;
-              };
-
-              cargo-clippy = {
-                enable = true;
-                name = "linux cargo clippy";
-                entry = "${rustToolchain}/bin/cargo clippy --manifest-path linux/Cargo.toml --all-targets --locked -- -D warnings";
-                files = "^linux/(.+\\.rs|Cargo\\.(toml|lock))$";
-                pass_filenames = false;
-              };
 
               docs-typecheck = {
                 enable = true;
@@ -406,17 +262,15 @@
           default = pkgs.mkShell {
             packages = [
               blood
-              rustToolchain
-              pkgs.pkg-config
+              pkgs.swift
+              pkgs.darwin.sigtool
               pkgs.jq
               pkgs.python3
               pkgs.bun
               pkgs.oxlint
               pkgs.oxfmt
             ]
-            ++ preCommit.enabledPackages
-            ++ linuxDeps
-            ++ darwinDeps;
+            ++ preCommit.enabledPackages;
 
             shellHook = ''
               ${preCommit.shellHook}
