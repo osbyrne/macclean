@@ -134,7 +134,7 @@ pub enum BgJob {
 }
 
 pub enum BgResult {
-    Progress { message: str }
+    Ignored
     ScanDone {
         repos: Vec<RepoGroup>
         system_items: Vec<SystemCleanupItem>
@@ -192,6 +192,8 @@ pub struct UiState {
     pub running_apps: Vec<RunningAppInfo> = []
     pub reopen_bundle_paths: Vec<str> = []
 
+    pub operation_progress: f32 = 0.0
+    pub progress_phase: u64 = 0u64
     pub is_scanning: bool = false
     pub is_cleaning: bool = false
     pub is_measuring_nix: bool = false
@@ -915,7 +917,8 @@ pub fn queue_bg_job(mut state: UiState, move job: BgJob) {
 }
 
 pub fn queue_scan(mut state: UiState) {
-    if state.is_scanning { return }
+    if state.is_scanning || state.is_cleaning { return }
+    state.operation_progress = 0.0
     state.is_scanning = true
     state.is_mac_busy = true
     state.is_measuring_nix = true
@@ -995,6 +998,7 @@ pub fn handle_ui_msg(
             state.exclude_error = .None
         }
         .OpenSettings => {
+            if state.is_cleaning { return }
             state.notification_feedback = .None
             state.active_modal = .Settings
         }
@@ -1010,10 +1014,11 @@ pub fn handle_ui_msg(
         }
         .ConfirmClean => {
             let (a, s, m) = ui_selected_counts(state)
-            if state.is_cleaning || a + s + m == 0u64 { return }
+            if state.is_scanning || state.is_cleaning || a + s + m == 0u64 { return }
             state.active_modal = .None
+            state.operation_progress = 0.0
             state.is_cleaning = true
-            state.is_mac_busy = m > 0u64
+            state.is_mac_busy = true
             state.status_message = "Cleaning selected items..."
 
             let artifacts: Vec<DeleteTarget> = []
@@ -1480,13 +1485,9 @@ pub fn handle_ui_msg(
 // Background Result Reducer & Worker Execution
 // =========================================================================
 
-pub fn apply_bg_result(mut state: UiState, move result: BgResult) needs { MacBridgeSys } {
+pub fn apply_bg_result(mut state: UiState, move result: BgResult) needs { MacAppSys } {
     match move result {
-        .Progress { message } => {
-            if state.is_scanning || state.is_cleaning {
-                state.status_message = message
-            }
-        }
+        .Ignored => ()
         .ScanDone { repos, system_items, disk_space, mac_inventory, running_apps, message } => {
             apply_scan_results(mut state, repos, system_items, disk_space, mac_inventory, running_apps, message)
         }
@@ -1634,33 +1635,60 @@ pub fn apply_bg_result(mut state: UiState, move result: BgResult) needs { MacBri
     }
 }
 
-pub fn bg_job_needs_bridge(job: BgJob) -> bool {
+pub fn bg_job_runs_on_main(job: BgJob) -> bool {
     match job {
-        .ExcludeRepo { .. }
-        | .CheckUpdates { .. }
-        | .Shutdown => false
+        .Scan { .. } | .MeasureNix | .Clean { .. } | .ExcludeRepo { .. } | .CheckUpdates { .. } => false
         .SaveConfig { sync_scheduler, .. } => sync_scheduler
-        .Clean { system_items, mac_items, .. } => {
-            if !mac_items.is_empty() { return true }
-            for item in system_items {
-                if item.is_cli_task { return true }
-            }
-            false
-        }
         _ => true
     }
 }
 
-pub fn execute_fork_job(
+pub fn execute_worker_job(
     move job: BgJob,
-    res_sink: std.sync.Sink<BgResult>,
-) -> BgResult needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    progress: view std.sync.Mutex<OperationProgress>,
+) -> BgResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     match move job {
-        .Clean { artifacts, system_items, .. } => {
+        .Scan { config, home, mac_excluded, mac_include_cloud } => {
+            report_progress(progress, 0.0, "Finding repositories...")
+            let now_secs = now_unix_secs()
+            let repos = scan_repos_reporting(
+                config.watched_folders,
+                config.thresholds,
+                config.pinned_repo_paths,
+                now_secs,
+                .Some(home.clone()),
+                progress,
+                true,
+            )
+            report_progress(progress, 1.0 / 3.0, "Measuring package caches...")
+            let sys_items = detect_system_items_filtered(config.thresholds.nix_gc_days, [], true)
+            report_progress(progress, 2.0 / 3.0, "Scanning Mac Cleanup caches...")
+            let mac_inv = scan_mac_cleanup(home.clone(), true, now_secs.to_i64(), mac_excluded, mac_include_cloud)
+            let running = mac_running_apps()
+            let probe = if config.watched_folders.is_empty() { home } else { config.watched_folders[0].clone() }
+            let ds = disk_space_for_path(probe)
+            let total_arts: u64 = 0u64
+            for r in repos { total_arts += r.artifacts.len() }
+            .ScanDone {
+                repos
+                system_items: sys_items
+                disk_space: ds
+                mac_inventory: mac_inv
+                running_apps: running
+                message: "Found $total_arts artifact folders across ${repos.len()} repos"
+            }
+        }
+        .MeasureNix => {
+            .NixSizeDone { bytes: estimate_nix_garbage() }
+        }
+        .Clean { artifacts, system_items, nix_gc_days, mac_items, home, mac_excluded, mac_include_cloud } => {
             let delete_targets: Vec<DeleteTarget> = []
             for a in artifacts { delete_targets.push(a.clone()) }
+            let cli_sys: Vec<SystemCleanupItem> = []
             for item in system_items {
-                if !item.is_cli_task {
+                if item.is_cli_task {
+                    cli_sys.push(item.clone())
+                } else {
                     delete_targets.push(DeleteTarget {
                         target_name: item.title.clone()
                         label: item.title.clone()
@@ -1670,26 +1698,52 @@ pub fn execute_fork_job(
                     })
                 }
             }
+
+            let total = delete_targets.len() + cli_sys.len() + mac_items.len()
             let outcomes: Vec<CleanupOutcome> = []
             if !delete_targets.is_empty() {
-                let _ = res_sink.try_send(.Progress { message: "Deleting ${delete_targets.len()} folder(s)..." })
-                let del_out = delete_directories_parallel(delete_targets, "", delete_targets.len())
+                report_clean_progress(progress, 0u64, total, "Cleaning selected folders...")
+                let del_out = delete_directories_reporting(delete_targets, progress, total)
                 for o in del_out { outcomes.push(o.clone()) }
             }
+            for item in cli_sys {
+                report_clean_progress(progress, outcomes.len(), total, "Running ${item.title}...")
+                outcomes.push(run_system_cleanup(item, nix_gc_days))
+                report_clean_progress(progress, outcomes.len(), total, "Finished ${item.title}")
+            }
+
+            let mac_summary: Option<MacCleanSummary> = if !mac_items.is_empty() {
+                report_clean_progress(progress, outcomes.len(), total, "Checking Mac Cleanup items...")
+                .Some(clean_mac_candidates(mac_items, home, mac_excluded, mac_include_cloud, progress, total, outcomes.len()))
+            } else {
+                .None
+            }
+
             let failures: u64 = 0u64
             let freed: u64 = 0u64
             for o in outcomes {
                 if !o.succeeded { failures += 1u64 } else { freed += o.freed_bytes ?? 0u64 }
             }
+            let total_count = outcomes.len()
+            let mac_freed: u64 = match mac_summary {
+                .Some(s) => s.freed_bytes
+                .None => 0u64
+            }
+            let mac_removed: u64 = match mac_summary {
+                .Some(s) => s.removed_count
+                .None => 0u64
+            }
             let msg = if failures > 0u64 {
                 "Finished with $failures error(s)"
+            } else if total_count == 0u64 && mac_summary is .Some(s) {
+                if s.status.is_empty() { "Cleaned $mac_removed item(s), freed ${format_bytes(mac_freed)}" } else { s.status.clone() }
             } else {
-                "Cleaned ${outcomes.len()} item(s), freed ${format_bytes(freed)}"
+                "Cleaned ${total_count + mac_removed} item(s), freed ${format_bytes(freed + mac_freed)}"
             }
             .CleanDone {
                 message: msg
-                mac_summary: .None
-                running_apps: []
+                mac_summary
+                running_apps: mac_running_apps()
                 should_rescan: true
             }
         }
@@ -1737,123 +1791,14 @@ pub fn execute_fork_job(
                 }
             }
         }
-        _ => .Progress { message: "" }
+        _ => .Ignored
     }
 }
 
-pub fn execute_bg_job(
+pub fn execute_main_job(
     move job: BgJob,
-    res_sink: std.sync.Sink<BgResult>,
-) -> BgResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
-    if !bg_job_needs_bridge(job) {
-        return execute_fork_job(move job, res_sink)
-    }
+) -> BgResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys, MacAppSys } {
     match move job {
-        .Scan { config, home, mac_excluded, mac_include_cloud } => {
-            let _ = res_sink.try_send(.Progress { message: "Scanning repositories..." })
-            let now_secs = now_unix_secs()
-            let repos = scan_repos_with_worktrees(
-                config.watched_folders,
-                config.thresholds,
-                config.pinned_repo_paths,
-                now_secs,
-                "",
-                .Some(home.clone()),
-            )
-            let _ = res_sink.try_send(.Progress { message: "Measuring package caches..." })
-            let sys_items = detect_system_items_filtered(config.thresholds.nix_gc_days, [], true)
-            let _ = res_sink.try_send(.Progress { message: "Scanning Mac Cleanup caches..." })
-            let mac_inv = scan_mac_cleanup(home.clone(), true, now_secs.to_i64(), mac_excluded, mac_include_cloud)
-            let running = mac_running_apps()
-            let probe = if config.watched_folders.is_empty() { home } else { config.watched_folders[0].clone() }
-            let ds = disk_space_for_path(probe)
-            let total_arts: u64 = 0u64
-            for r in repos { total_arts += r.artifacts.len() }
-            .ScanDone {
-                repos
-                system_items: sys_items
-                disk_space: ds
-                mac_inventory: mac_inv
-                running_apps: running
-                message: "Found $total_arts artifact folders across ${repos.len()} repos"
-            }
-        }
-        .MeasureNix => {
-            .NixSizeDone { bytes: estimate_nix_garbage() }
-        }
-        .Clean { artifacts, system_items, nix_gc_days, mac_items, home, mac_excluded, mac_include_cloud } => {
-            let delete_targets: Vec<DeleteTarget> = []
-            for a in artifacts { delete_targets.push(a.clone()) }
-            let cli_sys: Vec<SystemCleanupItem> = []
-            for item in system_items {
-                if item.is_cli_task {
-                    cli_sys.push(item.clone())
-                } else {
-                    delete_targets.push(DeleteTarget {
-                        target_name: item.title.clone()
-                        label: item.title.clone()
-                        paths: item.paths.clone()
-                        expected_size: item.estimated_size_bytes ?? 0u64
-                        is_system_cache: true
-                    })
-                }
-            }
-
-            let outcomes: Vec<CleanupOutcome> = []
-            if !delete_targets.is_empty() {
-                let _ = res_sink.try_send(.Progress { message: "Deleting ${delete_targets.len()} folder(s)..." })
-                let del_out = delete_directories_parallel(delete_targets, "", delete_targets.len())
-                for o in del_out { outcomes.push(o.clone()) }
-            }
-            for item in cli_sys {
-                let _ = res_sink.try_send(.Progress { message: "Running ${item.title}..." })
-                outcomes.push(run_system_cleanup(item, nix_gc_days))
-            }
-
-            let mac_summary: Option<MacCleanSummary> = if !mac_items.is_empty() {
-                let _ = res_sink.try_send(.Progress { message: "Cleaning ${mac_items.len()} Mac Cleanup item(s)..." })
-                .Some(clean_mac_candidates(mac_items, home, mac_excluded, mac_include_cloud))
-            } else {
-                .None
-            }
-
-            let failures: u64 = 0u64
-            let freed: u64 = 0u64
-            for o in outcomes {
-                if !o.succeeded { failures += 1u64 } else { freed += o.freed_bytes ?? 0u64 }
-            }
-            let total_count = outcomes.len()
-            let mac_freed: u64 = match mac_summary {
-                .Some(s) => s.freed_bytes
-                .None => 0u64
-            }
-            let mac_removed: u64 = match mac_summary {
-                .Some(s) => s.removed_count
-                .None => 0u64
-            }
-            let msg = if failures > 0u64 {
-                "Finished with $failures error(s)"
-            } else if total_count == 0u64 && mac_summary is .Some(s) {
-                if s.status.is_empty() { "Cleaned $mac_removed item(s), freed ${format_bytes(mac_freed)}" } else { s.status.clone() }
-            } else {
-                "Cleaned ${total_count + mac_removed} item(s), freed ${format_bytes(freed + mac_freed)}"
-            }
-            .CleanDone {
-                message: msg
-                mac_summary
-                running_apps: mac_running_apps()
-                should_rescan: true
-            }
-        }
-        .ExcludeRepo { repo_id, root_path, display_name } => {
-            let err: Option<str> = try {
-                exclude_repo(root_path)?
-                .None
-            } catch {
-                e => .Some(e.message)
-            }
-            .ExcludeRepoDone { repo_id, display_name, error: err }
-        }
         .SaveConfig { config, config_path, sync_scheduler: do_sync } => {
             let save_err: Option<str> = try {
                 save_config_at(config_path, config)?
@@ -1898,37 +1843,6 @@ pub fn execute_bg_job(
                 e => NotificationFeedback { message: "Notification failed: ${e.message}", is_error: true }
             }
             .TestNotifDone { feedback: fb }
-        }
-        .CheckUpdates { manual, config, config_path, channel } => {
-            let cfg = config
-            if manual && cfg.updates.skipped_version is .Some(_) {
-                cfg.updates.skipped_version = .None
-            }
-            let res: Result<Option<app_updater.Release>, str> = try {
-                .Ok(update_client(channel).check()?)
-            } catch {
-                e => .Err(e.message)
-            }
-            match res {
-                .Err(err) => .CheckUpdatesDone { manual, release: .None, latest_version: APP_VERSION, error: .Some(err) }
-                .Ok(rel_opt) => {
-                    cfg.updates.last_checked_secs = .Some(now_unix_secs())
-                    let _ = try { save_config_at(config_path, cfg)? } catch { _ => () }
-                    let info: Option<UpdateReleaseInfo> = match rel_opt {
-                        .None => .None
-                        .Some(r) => .Some(UpdateReleaseInfo {
-                            version: r.version
-                            tag: r.tag
-                            html_url: r.page
-                            body: r.notes
-                            asset_name: if r.asset is .Some(_) { .Some(r.name) } else { .None }
-                            asset_size: r.size
-                            can_self_install: r.asset is .Some(_)
-                        })
-                    }
-                    .CheckUpdatesDone { manual, release: info, latest_version: APP_VERSION, error: .None }
-                }
-            }
         }
         .InstallUpdate { release } => {
             let pid = std.sys.Process.pid().to_u64()
@@ -1975,7 +1889,7 @@ pub fn execute_bg_job(
                 running_apps: mac_running_apps()
             }
         }
-        .Shutdown => .Progress { message: "" }
+        _ => .Ignored
     }
 }
 

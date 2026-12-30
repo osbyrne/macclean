@@ -74,7 +74,7 @@ fn cli_scan(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
     let worktree_home: Option<str> = if roots.is_empty() { .Some(home_dir()) } else { .None }
     let scan_roots = if roots.is_empty() { cfg.watched_folders.clone() } else { roots }
     let now_secs = now_unix_secs()
-    let repos = scan_repos_with_worktrees(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "", worktree_home)
+    let repos = scan_repos_with_worktrees(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs, worktree_home)
     let system_items = detect_system_items(cfg.thresholds.nix_gc_days)
     let visible: Vec<RepoGroup> = []
     for r in repos {
@@ -171,7 +171,7 @@ fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
     let cfg = load_config()
     let scan_roots = if roots.is_empty() { cfg.watched_folders.clone() } else { roots }
     let now_secs = now_unix_secs()
-    let repos = scan_repos(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "")
+    let repos = scan_repos(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs)
     let sys_items = if include_system { detect_system_items_filtered(cfg.thresholds.nix_gc_days, [], true) } else { [] }
 
     let targets: Vec<ArtifactItem> = []
@@ -230,7 +230,7 @@ fn cli_clean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
         })
     }
 
-    let outcomes = delete_directories_parallel(delete_targets, "", delete_targets.len())
+    let outcomes = delete_directories_parallel(delete_targets)
     let failures: u64 = 0
     for i in 0..outcomes.len() {
         let o = outcomes[i]
@@ -273,7 +273,7 @@ fn cli_autoclean(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
     let cfg = load_config()
     let scan_roots = if roots.is_empty() { cfg.watched_folders.clone() } else { roots }
     let now_secs = now_unix_secs()
-    let repos = scan_repos(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "")
+    let repos = scan_repos(scan_roots, cfg.thresholds, cfg.pinned_repo_paths, now_secs)
     let preview_only = dry_run || !yes
     let report = clean_cargo_stale(repos, preview_only)
     if !preview_only {
@@ -327,7 +327,7 @@ fn cli_check(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
     let now_secs = now_unix_secs()
     let st_path = default_notify_state_path()
     let st = load_notify_state(st_path)
-    let repos = scan_repos(cfg.watched_folders, cfg.thresholds, cfg.pinned_repo_paths, now_secs, "")
+    let repos = scan_repos(cfg.watched_folders, cfg.thresholds, cfg.pinned_repo_paths, now_secs)
 
     // Run opt-in automatic Cargo cleanup if due
     if auto_clean_cargo_is_due(cfg.auto_clean, st.last_auto_cargo_clean_secs, now_secs) {

@@ -373,9 +373,8 @@ pub fn scan_repos(
     thresholds: ScanThresholds,
     pinned_paths: Vec<str>,
     now_secs: u64,
-    progress_req_id: str,
-) -> Vec<RepoGroup> needs { std.sys.Fs, std.sys.Stdio, MacBridgeSys } {
-    scan_repos_with_worktrees(roots, thresholds, pinned_paths, now_secs, progress_req_id, .None)
+) -> Vec<RepoGroup> needs { std.sys.Fs, MacBridgeSys } {
+    scan_repos_with_worktrees(roots, thresholds, pinned_paths, now_secs, .None)
 }
 
 pub fn scan_repos_with_worktrees(
@@ -383,9 +382,23 @@ pub fn scan_repos_with_worktrees(
     thresholds: ScanThresholds,
     pinned_paths: Vec<str>,
     now_secs: u64,
-    progress_req_id: str,
     worktree_home: Option<str>,
-) -> Vec<RepoGroup> needs { std.sys.Fs, std.sys.Stdio, MacBridgeSys } {
+) -> Vec<RepoGroup> needs { std.sys.Fs, MacBridgeSys } {
+    let progress = std.sync.Mutex.new(OperationProgress {})
+    let groups = scan_repos_reporting(roots, thresholds, pinned_paths, now_secs, worktree_home, progress, false)
+    let _ = std.sync.Mutex.into_inner(move progress)
+    groups
+}
+
+pub fn scan_repos_reporting(
+    roots: Vec<str>,
+    thresholds: ScanThresholds,
+    pinned_paths: Vec<str>,
+    now_secs: u64,
+    worktree_home: Option<str>,
+    progress: view std.sync.Mutex<OperationProgress>,
+    show_progress: bool,
+) -> Vec<RepoGroup> needs { std.sys.Fs, MacBridgeSys } {
     let discovered: Vec<str> = []
     let seen: Set<str> = Set.new()
     for root in roots {
@@ -402,13 +415,8 @@ pub fn scan_repos_with_worktrees(
     let total = discovered.len()
     let groups: Vec<RepoGroup> = []
     for idx in 0..total {
-        let done = idx
-        if !progress_req_id.is_empty() && total > 0u64 && (done == 0u64 || done % 3u64 == 0u64) {
-            emit_worker_progress(
-                "scan",
-                progress_req_id,
-                "{${ju64_field("done", done)},${ju64_field("total", total)},${jstr_field("message", "Scanning repositories ($done/$total)...")}}",
-            )
+        if show_progress {
+            report_progress(progress, idx.to_f32() / (3.0 * total.to_f32()), "Scanning repositories ($idx/$total)...")
         }
         let repo_root = discovered[idx].clone()
         let is_pinned = vec_contains_str(pins, repo_root)
@@ -445,13 +453,6 @@ pub fn scan_repos_with_worktrees(
             artifacts
             is_pinned
         })
-    }
-    if !progress_req_id.is_empty() && total > 0u64 {
-        emit_worker_progress(
-            "scan",
-            progress_req_id,
-            "{${ju64_field("done", total)},${ju64_field("total", total)},${jstr_field("message", "Scanning repositories ($total/$total)...")}}",
-        )
     }
     groups
 }

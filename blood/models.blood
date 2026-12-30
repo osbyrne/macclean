@@ -399,3 +399,19 @@ pub fn format_bytes(bytes: u64) -> str {
     if bytes < 1000000000000u64 { return format_scaled_2(bytes, 1000000000u64, "GB") }
     format_scaled_2(bytes, 1000000000000u64, "TB")
 }
+
+pub struct OperationProgress {
+    pub fraction: f32 = 0.0
+    pub message: str = ""
+}
+
+pub fn report_progress(progress: view std.sync.Mutex<OperationProgress>, fraction: f32, message: str) {
+    progress.with { mut status =>
+        status.fraction = fraction
+        status.message = message.clone()
+    }
+}
+
+pub fn report_clean_progress(progress: view std.sync.Mutex<OperationProgress>, done: u64, total: u64, message: str) {
+    report_progress(progress, done.to_f32() / total.to_f32(), "$message ($done/$total)")
+}

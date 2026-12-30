@@ -77,7 +77,7 @@ pub fn clean_cargo_stale(repos: Vec<RepoGroup>, dry_run: bool) -> AutoCleanRepor
             is_system_cache: false
         })
     }
-    let outcomes = delete_directories_parallel(delete_targets, "", delete_targets.len())
+    let outcomes = delete_directories_parallel(delete_targets)
     for i in 0..outcomes.len() {
         let outcome = outcomes[i]
         let target = report.targets[i]

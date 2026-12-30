@@ -409,12 +409,31 @@ fn draw_toolbar(state: UiState, mut v: ui.View<UiMsg>) {
         }
 
         if state.is_scanning || state.is_cleaning {
-            draw_mc_badge(mut v, "busy_pill", if state.is_cleaning { "Cleaning..." } else { "Scanning..." }, mc_accent())
+            let label = if state.is_cleaning { "Cleaning..." } else { "Scanning..." }
+            v.col("operation_progress", ui.Box { w: .Hug, h: .Hug, gap: 5.0 }) { mut v =>
+                let label_st = v.style(ui.Style {
+                    font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+                    color: .Some(mc_text())
+                })
+                v.text("operation_label", label, label_st)
+                if state.operation_progress > 0.0 {
+                    ui.kit.progress_bar(mut v, "operation_bar", state.operation_progress, 112.0, MC_THEME)
+                } else {
+                    let step = std.num.min(state.progress_phase, 40u64 - state.progress_phase)
+                    let track = v.style(ui.Style { bg: .Some(mc_subtle().with_alpha(0.30)), corners: .Capsule })
+                    let fill = v.style(ui.Style { bg: .Some(mc_accent()), corners: .Capsule })
+                    v.row("waiting_bar", ui.Box { style: track, w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 6.0 } }) { mut v =>
+                        v.decorative()
+                        v.spacer("offset", .Fixed { pt: step.to_f32() * 4.4 }, .Fill)
+                        v.rect("segment", ui.Box { style: fill, w: .Fixed { pt: 24.0 }, h: .Fill })
+                    }
+                }
+            }
         } else {
             draw_mc_icon_btn(mut v, "rescan_btn", "Rescan (Cmd+R)", "arrow.clockwise", mc_muted(), false, .Rescan)
         }
 
-        draw_mc_icon_btn(mut v, "settings_btn", "Settings (Cmd+,)", "gearshape", mc_muted(), false, .OpenSettings)
+        draw_mc_icon_btn(mut v, "settings_btn", "Settings (Cmd+,)", "gearshape", mc_muted(), state.is_cleaning, .OpenSettings)
     }
 }
 

@@ -332,7 +332,7 @@ test "search query filters both repos and Mac Cleanup items and auto-expands mat
 }
 
 test "headless run_gui renders offscreen frame cleanly" {
-    provide { std.sys.Host, std.tasks.PoolTasks, MacBridgeSys, ui.WindowHost, ui.desktop.DesktopSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, MacBridgeSys, MacAppSys, ui.WindowHost, ui.desktop.DesktopSys } {
         let out_path = "/tmp/macclean-headless-test.png"
         let rc = run_gui(.Some(out_path.clone()))
         assert rc == 0u8

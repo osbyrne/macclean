@@ -63,8 +63,3 @@ pub fn encode_outcome_json(o: CleanupOutcome) -> str {
     ]
     "{${std.text.join(fields, ",")}}"
 }
-
-// Internal progress sink used by scanner/cleaner. Callers pass an empty
-// request id in the CLI/GUI paths, so no out-of-process protocol is exposed.
-pub fn emit_worker_progress(_op: str, _req_id: str, _data_json: str) needs { std.sys.Stdio } {
-}

@@ -2,7 +2,7 @@ namespace macclean
 
 pub const UNIX_DEFAULT_PATH: str = "/opt/homebrew/bin:/usr/local/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-pub extern service MacBridgeSys {
+pub shareable extern service MacBridgeSys {
     @target(os = "macos")
     fn disk_space(path: [u8], mut out: [u8]) -> i32 = "mc_mac_disk_space"
 
@@ -19,19 +19,10 @@ pub extern service MacBridgeSys {
     fn bundle_path(mut out: [u8]) -> i64 = "mc_mac_bundle_path"
 
     @target(os = "macos")
-    fn updater_call(req: [u8], mut out: [u8]) -> i64 = "mc_mac_updater_call"
-
-    @target(os = "macos")
     fn running_apps(mut out: [u8]) -> i64 = "mc_mac_running_apps"
 
     @target(os = "macos")
     fn app_installed(id: [u8]) -> i32 = "mc_mac_app_installed"
-
-    @target(os = "macos")
-    fn quit_app(pid: i32, force: i32) -> i32 = "mc_mac_quit_app"
-
-    @target(os = "macos")
-    fn reopen_app(path: [u8]) -> i32 = "mc_mac_reopen_app"
 
     @target(os = "macos")
     fn stat_meta(path: [u8], mut out: [u8]) -> i32 = "mc_mac_stat_meta"
@@ -71,6 +62,17 @@ pub extern service MacBridgeSys {
 
     @target(os = "macos")
     fn is_writable(path: [u8]) -> i32 = "mc_mac_is_writable"
+}
+
+pub extern service MacAppSys {
+    @target(os = "macos")
+    fn updater_call(req: [u8], mut out: [u8]) -> i64 = "mc_mac_updater_call"
+
+    @target(os = "macos")
+    fn quit_app(pid: i32, force: i32) -> i32 = "mc_mac_quit_app"
+
+    @target(os = "macos")
+    fn reopen_app(path: [u8]) -> i32 = "mc_mac_reopen_app"
 }
 
 pub fn now_unix_secs() -> u64 needs { std.sys.Clock } {
@@ -322,12 +324,12 @@ pub fn mac_bundle_path() -> str needs { MacBridgeSys } {
     }
 }
 
-pub fn mac_updater_call(request_json: str) -> str needs { MacBridgeSys } {
+pub fn mac_updater_call(request_json: str) -> str needs { MacAppSys } {
     if std.os.target() is .MacOs {
         let req = std.bytes.of_str(request_json)
         let buf = std.buf.filled<u8>(65536, 0u8)
         let slice = std.buf.slice_mut<u8>(mut buf, 0, 65536)
-        let n = MacBridgeSys.updater_call(req.view_of(), mut slice)
+        let n = MacAppSys.updater_call(req.view_of(), mut slice)
         if n <= 0i64 {
             return "{\"error\":\"Invalid updater reply.\"}"
         }

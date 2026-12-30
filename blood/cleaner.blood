@@ -691,9 +691,9 @@ fn run_delete_unit(
     cleanup_roots: Vec<Vec<str>>,
     state_mu: view std.sync.Mutex<DeleteBatchState>,
     progress_mu: view std.sync.Mutex<u64>,
-    progress_req_id: str,
+    progress: view std.sync.Mutex<OperationProgress>,
     progress_total: u64,
-) needs { std.sys.Fs, std.sys.Stdio } {
+) needs { std.sys.Fs } {
     let tidx = unit.target_idx
     let unit_err = execute_delete_unit(unit)
 
@@ -714,24 +714,27 @@ fn run_delete_unit(
             let final_err = st.first_errors[tidx].clone()
             st.outcomes[tidx] = build_delete_outcome(targets[tidx], final_err)
         }
-        if !progress_req_id.is_empty() {
+        if progress_total > 0u64 {
             progress_mu.with { mut done =>
                 done += 1u64
-                emit_worker_progress(
-                    "clean",
-                    progress_req_id,
-                    "{${ju64_field("done", done)},${ju64_field("total", progress_total)},${jstr_field("message", "Cleaned ($done/$progress_total): ${targets[tidx].label}")}}",
-                )
+                report_clean_progress(progress, done, progress_total, "Processed ${targets[tidx].label}")
             }
         }
     }
 }
 
-pub fn delete_directories_parallel(
+pub fn delete_directories_parallel(targets: Vec<DeleteTarget>) -> Vec<CleanupOutcome> needs { std.sys.Fs, std.tasks.Tasks } {
+    let progress = std.sync.Mutex.new(OperationProgress {})
+    let outcomes = delete_directories_reporting(targets, progress, 0u64)
+    let _ = std.sync.Mutex.into_inner(move progress)
+    outcomes
+}
+
+pub fn delete_directories_reporting(
     targets: Vec<DeleteTarget>,
-    progress_req_id: str,
+    progress: view std.sync.Mutex<OperationProgress>,
     progress_total: u64,
-) -> Vec<CleanupOutcome> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+) -> Vec<CleanupOutcome> needs { std.sys.Fs, std.tasks.Tasks } {
     let n_targets = targets.len()
     if n_targets == 0u64 { return [] }
 
@@ -799,12 +802,8 @@ pub fn delete_directories_parallel(
             } else {
                 outcomes.push(build_delete_outcome(target, ""))
             }
-            if !progress_req_id.is_empty() {
-                emit_worker_progress(
-                    "clean",
-                    progress_req_id,
-                    "{${ju64_field("done", pre_completed)},${ju64_field("total", progress_total)},${jstr_field("message", "Cleaned ($pre_completed/$progress_total): ${target.label}")}}",
-                )
+            if progress_total > 0u64 {
+                report_clean_progress(progress, pre_completed, progress_total, "Processed ${target.label}")
             }
         } else {
             outcomes.push(CleanupOutcome {
@@ -818,27 +817,6 @@ pub fn delete_directories_parallel(
 
     if units.is_empty() {
         return outcomes
-    }
-
-    if !progress_req_id.is_empty() {
-        let active_targets = n_targets - pre_completed
-        let start_msg = if active_targets == 1u64 {
-            let first_label = targets[0].label.clone()
-            for i in 0..n_targets {
-                if remaining[i] > 0u64 {
-                    first_label = targets[i].label.clone()
-                    break
-                }
-            }
-            "Cleaning (${pre_completed + 1u64}/$progress_total): $first_label..."
-        } else {
-            "Cleaning $active_targets folder(s) in parallel..."
-        }
-        emit_worker_progress(
-            "clean",
-            progress_req_id,
-            "{${ju64_field("done", pre_completed)},${ju64_field("total", progress_total)},${jstr_field("message", start_msg)}}",
-        )
     }
 
     let state_mu = std.sync.Mutex.new(DeleteBatchState {
@@ -855,7 +833,7 @@ pub fn delete_directories_parallel(
             cleanup_roots,
             state_mu,
             progress_mu,
-            progress_req_id,
+            progress,
             progress_total,
         )
     })
@@ -865,7 +843,7 @@ pub fn delete_directories_parallel(
     final_state.outcomes
 }
 
-pub fn delete_directory(path: str, expected_size: u64) -> CleanupOutcome needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+pub fn delete_directory(path: str, expected_size: u64) -> CleanupOutcome needs { std.sys.Fs, std.tasks.Tasks } {
     let outcomes = delete_directories_parallel(
         [DeleteTarget {
             target_name: path.clone()
@@ -874,8 +852,6 @@ pub fn delete_directory(path: str, expected_size: u64) -> CleanupOutcome needs {
             expected_size
             is_system_cache: false
         }],
-        "",
-        1u64,
     )
     outcomes[0].clone()
 }
@@ -894,8 +870,6 @@ pub fn run_system_cleanup(item: SystemCleanupItem, nix_gc_days: u64) -> CleanupO
                 expected_size: item.estimated_size_bytes ?? 0u64
                 is_system_cache: true
             }],
-            "",
-            1u64,
         )
         return outcomes[0].clone()
     }

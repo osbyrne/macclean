@@ -45,7 +45,7 @@ fn encode_release_info_json(r: app_updater.Release) -> str {
     "{${std.text.join(fields, ",")}}"
 }
 
-fn install_update(version: str, pid: u64, session: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } fails { OpError } {
+fn install_update(version: str, pid: u64, session: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys, MacAppSys } fails { OpError } {
     let client = update_client(detect_install_channel())
     client.session = session.clone()
     let handoff = try { client.install(version, pid, mac_bundle_path())? } catch {

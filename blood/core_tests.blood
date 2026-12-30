@@ -107,7 +107,7 @@ test "scanner finds artifacts and respects noclean" {
         std.sys.Fs.write_atomic(std.path.join(nm, "index.js"), dep.view_of())?
 
         let now = now_unix_secs()
-        let found = scan_repos([dir.clone()], ScanThresholds {}, [], now + 10u64 * 86400u64, "")
+        let found = scan_repos([dir.clone()], ScanThresholds {}, [], now + 10u64 * 86400u64)
         assert found.len() == 1u64
         assert found[0].display_name == "web-app"
         assert found[0].artifacts.len() == 1u64
@@ -115,7 +115,7 @@ test "scanner finds artifacts and respects noclean" {
         assert found[0].artifacts[0].is_stale
 
         exclude_repo(repo_a)?
-        let after = scan_repos([dir], ScanThresholds {}, [], now + 10u64 * 86400u64, "")
+        let after = scan_repos([dir], ScanThresholds {}, [], now + 10u64 * 86400u64)
         assert after.is_empty()
     }
 }
@@ -240,7 +240,10 @@ test "parallel deletion handles nested, flat, empty, missing, and multi-path tar
             DeleteTarget { target_name: "Cargo Sources", label: "Cargo Sources", paths: [cache_a.clone(), cache_b.clone()], expected_size: 3000u64, is_system_cache: true },
         ]
 
-        let outcomes = delete_directories_parallel(targets, "", 5u64)
+        let progress = std.sync.Mutex.new(OperationProgress {})
+        let outcomes = delete_directories_reporting(targets, progress, targets.len())
+        let last = std.sync.Mutex.into_inner(move progress)
+        assert last.fraction == 1.0 && last.message.ends_with("(5/5)")
         assert outcomes.len() == 5u64
 
         assert outcomes[0].succeeded && outcomes[0].target == cargo_target && outcomes[0].freed_bytes == .Some(1000u64)
@@ -284,8 +287,6 @@ test "parallel deletion unlinks symlinks without following them" {
                 DeleteTarget { target_name: nm.clone(), label: "node_modules", paths: [nm.clone()], expected_size: 100u64 },
                 DeleteTarget { target_name: root_link.clone(), label: "root-link", paths: [root_link.clone()], expected_size: 100u64 },
             ],
-            "",
-            2u64,
         )
         assert outcomes.len() == 2u64
         assert outcomes[0].succeeded
@@ -393,19 +394,19 @@ test "mixed target only exposes verified Cargo profiles and Blood leaves package
         let now = now_unix_secs() + 40u64 * 86400u64
         let tag = std.path.join(root, "target/CACHEDIR.TAG")
         write_test_file(tag, "unrelated")?
-        let before = scan_repos([root.clone()], ScanThresholds {}, [], now, "")
+        let before = scan_repos([root.clone()], ScanThresholds {}, [], now)
         assert before.len() == 1u64 && before[0].artifacts.len() == 1u64
         assert before[0].artifacts[0].relative_path == ".blood/store-main"
         assert before[0].artifacts[0].kind == .Blood
         write_test_file(tag, "Signature: 8a477f597d28d172789f06886806bc55\n")?
-        let after = scan_repos([root.clone()], ScanThresholds {}, [], now, "")
+        let after = scan_repos([root.clone()], ScanThresholds {}, [], now)
         assert after[0].artifacts.len() == 2u64
         for a in after[0].artifacts {
             assert a.relative_path == ".blood/store-main" || a.relative_path == "target/debug"
         }
         assert cargo_auto_clean_targets(after).is_empty()
         write_test_file(std.path.join(root, "Cargo.toml"), "")?
-        let current = scan_repos([root], ScanThresholds {}, [], now, "")
+        let current = scan_repos([root], ScanThresholds {}, [], now)
         assert current[0].artifacts.len() == 2u64
         assert cargo_auto_clean_targets(current).len() == 1u64
     }
@@ -428,19 +429,19 @@ test "linked agent worktrees are deduplicated and require review" {
             write_test_file(std.path.join(repo, "node_modules/mod"), "dep")?
         }
         let now = now_unix_secs() + 10u64 * 86400u64
-        let found = scan_repos_with_worktrees([], ScanThresholds {}, [], now, "", .Some(home.clone()))
+        let found = scan_repos_with_worktrees([], ScanThresholds {}, [], now, .Some(home.clone()))
         assert found.len() == 2u64
         for repo in found {
             assert repo.artifacts.len() == 1u64
             assert repo.artifacts[0].is_stale && !repo.artifacts[0].is_selected
         }
-        let overlap = scan_repos_with_worktrees([std.path.join(home, ".t3/worktrees")], ScanThresholds {}, [], now, "", .Some(home.clone()))
+        let overlap = scan_repos_with_worktrees([std.path.join(home, ".t3/worktrees")], ScanThresholds {}, [], now, .Some(home.clone()))
         assert overlap.len() == 2u64
         write_test_file(std.path.join(main, ".git/worktrees/task-.t3/gitdir"), "$main/.git\n")?
-        let remaining = scan_repos_with_worktrees([], ScanThresholds {}, [], now, "", .Some(home.clone()))
+        let remaining = scan_repos_with_worktrees([], ScanThresholds {}, [], now, .Some(home.clone()))
         assert remaining.len() == 1u64 && remaining[0].display_name.contains("Codex")
         exclude_repo(main)?
-        assert scan_repos_with_worktrees([], ScanThresholds {}, [], now, "", .Some(home)).is_empty()
+        assert scan_repos_with_worktrees([], ScanThresholds {}, [], now, .Some(home)).is_empty()
     }
 }
 

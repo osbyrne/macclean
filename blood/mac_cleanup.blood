@@ -85,15 +85,15 @@ pub fn mac_running_bundle_ids() -> Vec<str> needs { MacBridgeSys } {
     ids
 }
 
-pub fn mac_quit_app(pid: i32, force: bool) -> bool needs { MacBridgeSys } {
+pub fn mac_quit_app(pid: i32, force: bool) -> bool needs { MacAppSys } {
     if !(std.os.target() is .MacOs) { return false }
-    MacBridgeSys.quit_app(pid, if force { 1i32 } else { 0i32 }) == 1i32
+    MacAppSys.quit_app(pid, if force { 1i32 } else { 0i32 }) == 1i32
 }
 
-pub fn mac_reopen_app(bundle_path: str) needs { MacBridgeSys } {
+pub fn mac_reopen_app(bundle_path: str) needs { MacAppSys } {
     if !(std.os.target() is .MacOs) || bundle_path.is_empty() { return }
     let pb = std.bytes.of_str(bundle_path)
-    let _ = MacBridgeSys.reopen_app(pb.view_of())
+    let _ = MacAppSys.reopen_app(pb.view_of())
 }
 
 pub fn scan_mac_cleanup(
@@ -278,6 +278,9 @@ pub fn clean_mac_candidates(
     home: str,
     excluded: Vec<str>,
     include_cloud: bool,
+    progress: view std.sync.Mutex<OperationProgress>,
+    progress_total: u64,
+    already_done: u64,
 ) -> MacCleanSummary needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
     let now_secs = now_unix_secs()
     let fresh = scan_mac_cleanup(home, true, now_secs.to_i64(), excluded, include_cloud)
@@ -352,6 +355,7 @@ pub fn clean_mac_candidates(
         }
         let stamp = format_history_timestamp(now_unix_secs())
         new_entries.push("$stamp · $outcome\n${item.path}")
+        report_clean_progress(progress, already_done + new_entries.len(), progress_total, "Processed ${path_file_name(item.path)}")
     }
 
     // Prepend newest entries in reverse order (matching Swift history.insert(..., at: 0))
