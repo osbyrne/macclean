@@ -1,10 +1,10 @@
 import { Buffer } from "node:buffer";
 
-const site = "https://macclean.osbyrne.workers.dev";
+const site = "https://osbyrne.me";
 const files = new Bun.Glob("**/*").scanSync({ cwd: "dist", onlyFiles: true });
 
 for (const path of files) {
-  const url = new URL(path === "index.html" ? "/" : path, site);
+  const url = new URL(path.replace(/index\.html$/, ""), site);
   const expected = await Bun.file(`dist/${path}`).bytes();
   for (let attempt = 1; attempt <= 8; attempt++) {
     try {

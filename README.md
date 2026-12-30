@@ -121,7 +121,7 @@ StyleX generates the stylesheet and class names before the page is served.
 Every push to `trunk` runs [Deploy website](.github/workflows/website.yml).
 The workflow tests and builds the site, deploys the static assets with
 [Alchemy](docs/alchemy.run.ts), then compares the published files at
-https://macclean.osbyrne.workers.dev with the build. To retry, run the workflow
+https://osbyrne.me/macclean/ with the build. To retry, run the workflow
 manually on `trunk`.
 
 The [credentials stack](docs/stacks/github.ts) provisions the Actions secret

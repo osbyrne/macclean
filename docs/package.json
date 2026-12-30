@@ -5,8 +5,8 @@
   "scripts": {
     "dev": "bun generate.ts && bun ./index.html",
     "check": "tsrs --noEmit",
-    "build": "bun run check && bun generate.ts && rm -rf dist && bun build ./index.html --outdir dist --minify && cp share.jpg dist/ && bun stamp.ts",
-    "deploy": "bun run build && alchemy deploy --stage prod --yes"
+    "build": "bun run check && bun generate.ts && rm -rf dist && bun build ./index.html --outdir dist/macclean --minify && cp share.jpg dist/macclean/ && bun stamp.ts",
+    "deploy": "bun run build && alchemy deploy --stage prod --profile osbyrne --yes"
   },
   "dependencies": {
     "effect": "^4.2.2"

@@ -1,7 +1,7 @@
 import { fetchRelease, type DownloadTarget } from "./release";
 
 const release = await fetchRelease(process.env.GH_TOKEN);
-const file = Bun.file("dist/index.html");
+const file = Bun.file("dist/macclean/index.html");
 const html = await file.text();
 
 let stampedReleaseData = false;
