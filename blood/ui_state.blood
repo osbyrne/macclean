@@ -193,7 +193,6 @@ pub struct UiState {
     pub reopen_bundle_paths: Vec<str> = []
 
     pub operation_progress: f32 = 0.0
-    pub progress_phase: u64 = 0u64
     pub is_scanning: bool = false
     pub is_cleaning: bool = false
     pub is_measuring_nix: bool = false
@@ -208,7 +207,6 @@ pub struct UiState {
     pub is_search_expanded: bool = false
     pub search_query: str = ""
     pub repo_sort: RepoSort = .SizeDesc
-    pub is_root_expanded: bool = true
     pub is_repos_expanded: bool = true
     pub is_system_expanded: bool = true
     pub is_mac_cleanup_expanded: bool = true
@@ -245,7 +243,6 @@ pub enum UiMsg {
     OpenConfirmClean
     ConfirmClean
     OpenUpdateModal
-    ToggleRootExpanded
     ToggleRootSelection
     ToggleReposExpanded
     ToggleReposSelection
@@ -604,7 +601,7 @@ pub fn ui_mac_cleanup_check_state(state: UiState) -> ui.kit.CheckState {
     check_state_from_counts(sel, total)
 }
 
-pub fn ui_root_check_state(state: UiState) -> ui.kit.CheckState {
+pub fn ui_root_selection_counts(state: UiState) -> (u64, u64) {
     let total: u64 = 0u64
     let sel: u64 = 0u64
     for idx in ui_filtered_repo_indices(state) {
@@ -625,7 +622,12 @@ pub fn ui_root_check_state(state: UiState) -> ui.kit.CheckState {
         total += 1u64
         if item.is_selected { sel += 1u64 }
     }
-    check_state_from_counts(sel, total)
+    (sel, total)
+}
+
+pub fn ui_root_check_state(state: UiState) -> ui.kit.CheckState {
+    let (selected, available) = ui_root_selection_counts(state)
+    check_state_from_counts(selected, available)
 }
 
 pub fn ui_filtered_repos_total_bytes(state: UiState) -> u64 {
@@ -1068,9 +1070,6 @@ pub fn handle_ui_msg(
                 queue_bg_job(mut state, .LoadNixUpdate)
             }
             state.active_modal = .Update
-        }
-        .ToggleRootExpanded => {
-            state.is_root_expanded = !state.is_root_expanded
         }
         .ToggleRootSelection => {
             ui_toggle_root_selection(mut state)
@@ -1635,14 +1634,6 @@ pub fn apply_bg_result(mut state: UiState, move result: BgResult) needs { MacApp
     }
 }
 
-pub fn bg_job_runs_on_main(job: BgJob) -> bool {
-    match job {
-        .Scan { .. } | .MeasureNix | .Clean { .. } | .ExcludeRepo { .. } | .CheckUpdates { .. } => false
-        .SaveConfig { sync_scheduler, .. } => sync_scheduler
-        _ => true
-    }
-}
-
 pub fn execute_worker_job(
     move job: BgJob,
     progress: view std.sync.Mutex<OperationProgress>,
@@ -1756,10 +1747,6 @@ pub fn execute_worker_job(
             }
             .ExcludeRepoDone { repo_id, display_name, error: err }
         }
-        .SaveConfig { config, config_path, .. } => {
-            let _ = try { save_config_at(config_path, config)? } catch { _ => () }
-            .SaveConfigDone { feedback: .None }
-        }
         .CheckUpdates { manual, config, config_path, channel } => {
             let cfg = config
             if manual && cfg.updates.skipped_version is .Some(_) {
@@ -1791,14 +1778,6 @@ pub fn execute_worker_job(
                 }
             }
         }
-        _ => .Ignored
-    }
-}
-
-pub fn execute_main_job(
-    move job: BgJob,
-) -> BgResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys, MacAppSys } {
-    match move job {
         .SaveConfig { config, config_path, sync_scheduler: do_sync } => {
             let save_err: Option<str> = try {
                 save_config_at(config_path, config)?

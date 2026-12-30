@@ -22,6 +22,12 @@ pub shareable extern service MacBridgeSys {
     fn running_apps(mut out: [u8]) -> i64 = "mc_mac_running_apps"
 
     @target(os = "macos")
+    fn updater_call(req: [u8], mut out: [u8]) -> i64 = "mc_mac_updater_call"
+
+    @target(os = "macos")
+    fn quit_app(pid: i32, force: i32) -> i32 = "mc_mac_quit_app"
+
+    @target(os = "macos")
     fn app_installed(id: [u8]) -> i32 = "mc_mac_app_installed"
 
     @target(os = "macos")
@@ -65,12 +71,6 @@ pub shareable extern service MacBridgeSys {
 }
 
 pub extern service MacAppSys {
-    @target(os = "macos")
-    fn updater_call(req: [u8], mut out: [u8]) -> i64 = "mc_mac_updater_call"
-
-    @target(os = "macos")
-    fn quit_app(pid: i32, force: i32) -> i32 = "mc_mac_quit_app"
-
     @target(os = "macos")
     fn reopen_app(path: [u8]) -> i32 = "mc_mac_reopen_app"
 }
@@ -324,12 +324,12 @@ pub fn mac_bundle_path() -> str needs { MacBridgeSys } {
     }
 }
 
-pub fn mac_updater_call(request_json: str) -> str needs { MacAppSys } {
+pub fn mac_updater_call(request_json: str) -> str needs { MacBridgeSys } {
     if std.os.target() is .MacOs {
         let req = std.bytes.of_str(request_json)
         let buf = std.buf.filled<u8>(65536, 0u8)
         let slice = std.buf.slice_mut<u8>(mut buf, 0, 65536)
-        let n = MacAppSys.updater_call(req.view_of(), mut slice)
+        let n = MacBridgeSys.updater_call(req.view_of(), mut slice)
         if n <= 0i64 {
             return "{\"error\":\"Invalid updater reply.\"}"
         }

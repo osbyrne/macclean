@@ -7,7 +7,6 @@ namespace macclean
 fn flush_outbox(
     mut state: UiState,
     job_ch: std.sync.Channel<BgJob>,
-    mut bridge_queue: Vec<BgJob>,
     progress: view std.sync.Mutex<OperationProgress>,
 ) {
     if state.outbox.is_empty() { return }
@@ -17,29 +16,11 @@ fn flush_outbox(
         if job is .Scan { .. } || job is .Clean { .. } {
             report_progress(progress, 0.0, "")
         }
-        if bg_job_runs_on_main(job) {
-            bridge_queue.push(move job)
-            state.in_flight_jobs += 1u64
-        } else {
-            match job_ch.try_send(move job) {
-                .Ok(()) => state.in_flight_jobs += 1u64
-                .Err(_) => ()
-            }
+        match job_ch.try_send(move job) {
+            .Ok(()) => state.in_flight_jobs += 1u64
+            .Err(_) => ()
         }
     }
-}
-
-fn step_one_bridge_job(
-    mut state: UiState,
-    mut bridge_queue: Vec<BgJob>,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys, MacAppSys } {
-    if bridge_queue.is_empty() { return }
-    let next_job = try { bridge_queue.remove(0u64)? } catch { _ => return }
-    let result = execute_main_job(move next_job)
-    if state.in_flight_jobs > 0u64 {
-        state.in_flight_jobs -= 1u64
-    }
-    apply_bg_result(mut state, move result)
 }
 
 fn drain_bg_results(mut state: UiState, res_ch: std.sync.Channel<BgResult>) needs { MacAppSys } {
@@ -109,7 +90,6 @@ fn run_window(
     mut state: UiState,
     job_ch: std.sync.Channel<BgJob>,
     res_ch: std.sync.Channel<BgResult>,
-    mut bridge_queue: Vec<BgJob>,
     progress: view std.sync.Mutex<OperationProgress>,
 ) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys, MacAppSys, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host } {
     let r = ui.app.Runner.open<ui.app.Main, UiMsg>()
@@ -130,7 +110,7 @@ fn run_window(
         |s, mut sh| {
             sh.window_with(ui.app.MAIN, "MacClean", win_spec)
             if ui_state_is_busy(s) || !s.outbox.is_empty() {
-                sh.every("bg_poll", std.time.millis(50i64), .PollBg)
+                sh.every("bg_poll", std.time.millis(125i64), .PollBg)
             }
         },
         |_wid, s, mut v| {
@@ -139,9 +119,8 @@ fn run_window(
         |mut s, move msg, mut cmds| {
             let is_poll = msg is .PollBg
             handle_ui_msg(mut s, move msg, mut cmds)
-            flush_outbox(mut s, job_ch, mut bridge_queue, progress)
+            flush_outbox(mut s, job_ch, progress)
             if is_poll && (s.is_scanning || s.is_cleaning) {
-                s.progress_phase = (s.progress_phase + 1u64) % 40u64
                 progress.with { mut status =>
                     if !status.message.is_empty() {
                         s.operation_progress = status.fraction
@@ -150,10 +129,7 @@ fn run_window(
                 }
             }
             drain_bg_results(mut s, res_ch)
-            if is_poll && !bridge_queue.is_empty() {
-                step_one_bridge_job(mut s, mut bridge_queue)
-            }
-            flush_outbox(mut s, job_ch, mut bridge_queue, progress)
+            flush_outbox(mut s, job_ch, progress)
         },
     ) {}
 }
@@ -179,7 +155,6 @@ pub fn run_gui(headless_render_path: Option<str>) -> u8 needs { std.sys.Clock, s
         let job_ch = std.sync.Channel.unbounded<BgJob>()
         let res_ch = std.sync.Channel.unbounded<BgResult>()
         let res_sink = res_ch.sink()
-        let bridge_queue: Vec<BgJob> = []
         let progress = std.sync.Mutex.new(OperationProgress {})
         defer { let _ = std.sync.Mutex.into_inner(move progress) }
         defer std.sync.Sink.release(move res_sink)
@@ -187,7 +162,7 @@ pub fn run_gui(headless_render_path: Option<str>) -> u8 needs { std.sys.Clock, s
         defer std.sync.Channel.release(move job_ch)
 
         // Dispatch initial startup jobs
-        flush_outbox(mut state, job_ch, mut bridge_queue, progress)
+        flush_outbox(mut state, job_ch, progress)
 
         scope {
             let worker_env = std.sys.Env.snapshot()
@@ -197,7 +172,7 @@ pub fn run_gui(headless_render_path: Option<str>) -> u8 needs { std.sys.Clock, s
                 }
             }
 
-            run_window(mut state, job_ch, res_ch, mut bridge_queue, progress)
+            run_window(mut state, job_ch, res_ch, progress)
 
             let _ = job_ch.try_send(.Shutdown)
             std.sync.Channel.close(job_ch)

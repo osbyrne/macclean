@@ -85,9 +85,9 @@ pub fn mac_running_bundle_ids() -> Vec<str> needs { MacBridgeSys } {
     ids
 }
 
-pub fn mac_quit_app(pid: i32, force: bool) -> bool needs { MacAppSys } {
+pub fn mac_quit_app(pid: i32, force: bool) -> bool needs { MacBridgeSys } {
     if !(std.os.target() is .MacOs) { return false }
-    MacAppSys.quit_app(pid, if force { 1i32 } else { 0i32 }) == 1i32
+    MacBridgeSys.quit_app(pid, if force { 1i32 } else { 0i32 }) == 1i32
 }
 
 pub fn mac_reopen_app(bundle_path: str) needs { MacAppSys } {
