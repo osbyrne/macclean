@@ -87,7 +87,7 @@ jobs:
         run: |
           nix develop --command bash -c '
             set -euo pipefail
-            test "$(blood --version | awk "{print \\$2}")" = "0.0.28"
+            blood --version | grep -F "blood 0.0.28 "
           '
           if nix path-info -r .#devShells.aarch64-darwin.default | grep -E -i 'swift|xcode'; then
             echo "Unexpected Swift/Xcode package in the Nix dev shell closure" >&2
