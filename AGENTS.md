@@ -1,21 +1,8 @@
 # Agent Guidelines
 
-## Version Control (Jujutsu)
-
-Use `jj` (Jujutsu) instead of `git` for all version control operations in this repository.
-
-- Do not run `git` commands directly unless a tool strictly requires git plumbing with no `jj` equivalent.
-- If `.jj/` is not yet present in a fresh clone, initialize a colocated workspace first with `jj git init --colocate`.
-- Pass `--no-pager` (or set `PAGER=cat`) for non-interactive output when inspecting history or diffs.
-- Common equivalents:
-  - Inspect state and history: `jj status`, `jj diff`, `jj log`
-  - Record work: `jj describe -m "<message>"`, `jj new`, `jj commit -m "<message>"`
-  - Reorganize changes: `jj squash`, `jj rebase`, `jj split`, `jj undo`
-  - Sync with remote: `jj git fetch`, `jj bookmark set <branch> -r <rev>`, `jj git push --bookmark <branch>`
-
 ## Post-Push CI & Release Verification
 
-Whenever you push commits or release tags (`jj git push`), **do not end the task until the triggered GitHub Actions workflows complete green** (`CI`, `Release`, and `Deploy website` when applicable):
+Whenever you push commits or release tags (`git push`), **do not end the task until the triggered GitHub Actions workflows complete green** (`CI`, `Release`, and `Deploy website` when applicable):
 
 1. After pushing, find the newly triggered workflow runs for the pushed commit/tag using:
    ```sh
@@ -34,5 +21,5 @@ Keep local Cargo build output out of `/nix/store`:
 
 - Use the normal git-based flake commands (`nix build`, `nix develop`, `nix flake check`). Do not use `path:` flake references such as `nix build path:.` from a working checkout.
 - A `path:` reference copies the entire working directory—including an ignored `target/`, `.git`, and local app bundles—into `/nix/store` before the `cleanSourceWith` filter in `flake.nix` can run.
-- If a new file must be visible to a flake evaluation, snapshot it with `jj` first (`jj status`) so it is tracked in the colocated index, then run the normal git-based command.
+- If a new file must be visible to a flake evaluation, stage or commit it first (`git add <file>`), then run the normal git-based command.
 - Do not add a post-build `cargo clean`; it destroys incremental compilation. Let Cargo keep `target/` and let MacClean or Nix GC reclaim stale artifacts.
