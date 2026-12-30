@@ -3,7 +3,6 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var viewModel: MacCleanViewModel
-    @State private var showMacCleanup = false
     @FocusState private var searchFieldFocused: Bool
 
     var body: some View {
@@ -14,6 +13,7 @@ struct ContentView: View {
                         lowDiskBanner
                     }
                     cleanupTargetsCard
+                    MacCleanupView()
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 10)
@@ -27,16 +27,9 @@ struct ContentView: View {
         .frame(minWidth: 760, minHeight: 520)
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("MacClean")
-        .sheet(isPresented: $showMacCleanup) { MacCleanupView() }
         .navigationSubtitle(viewModel.statusMessage)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { showMacCleanup = true } label: {
-                    Label("Mac cleanup", systemImage: "macwindow.badge.plus")
-                }
-                .labelStyle(.titleAndIcon)
-                .help("Review Mac caches, logs and installers")
-                .disabled(viewModel.isCleaning)
                 if viewModel.shouldShowToolbarUpdateButton {
                     toolbarUpdateButton
                 }
@@ -393,9 +386,6 @@ struct ContentView: View {
                             BadgePill(text: "+\(formatBytes(shared)) cloned", color: .secondary)
                         }
                         if !isExpanded {
-                            ForEach(uniqueKinds(in: repo.artifacts), id: \.self) { kind in
-                                BadgePill(text: kind.displayName, color: .accentColor)
-                            }
                             if repo.artifacts.count > 1 {
                                 Text("\(repo.artifacts.count) folders")
                                     .font(.caption)
@@ -467,7 +457,6 @@ struct ContentView: View {
                                 .foregroundStyle(.secondary)
                             Text(art.relativePath)
                                 .font(.system(.callout, design: .monospaced))
-                            BadgePill(text: art.kindDisplayName, color: .accentColor)
                             if !art.isStale {
                                 BadgePill(text: "Recent", color: .green)
                             }
@@ -499,14 +488,6 @@ struct ContentView: View {
                 .padding(.bottom, 6)
             }
         }
-    }
-
-    private func uniqueKinds(in artifacts: [WorkerArtifact]) -> [ArtifactKind] {
-        var seen: [ArtifactKind] = []
-        for art in artifacts where !seen.contains(art.kind) {
-            seen.append(art.kind)
-        }
-        return seen
     }
 
     // MARK: - Empty Repositories State

@@ -14,13 +14,12 @@ struct MacCandidate: Identifiable, Equatable, Sendable {
     var removal: MacRemoval = .standard
     var id: String { url.path }
 
-    func actionTitle(permanent: Bool) -> String {
+    func actionTitle(permanent: Bool = true) -> String {
         switch removal {
         case .evict: return "Remove download only · Keep in iCloud"
         case .truncate: return "Permanently empty log · Keep the file"
-        case .trashOnly: return "Move to Trash"
-        case .standard:
-            return permanent && id.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.path + "/") ? "Delete permanently" : "Move to Trash"
+        case .trashOnly, .standard:
+            return "Delete permanently"
         }
     }
 
@@ -361,7 +360,6 @@ struct MacInventory: Sendable {
 }
 
 struct MacCleanupView: View {
-    @Environment(\.dismiss) private var dismiss
     @State private var inventory = MacInventory()
     @State private var selected = Set<String>()
     @State private var excluded = Set(UserDefaults.standard.stringArray(forKey: "macCleanupExcluded") ?? [])
@@ -383,14 +381,8 @@ struct MacCleanupView: View {
     @State private var accessDetails = false
     @State private var systemMessage = ""
 
-    @AppStorage("macCleanupPermanent") private var permanent = false
-
     private var systemActions: some View {
         List {
-            Section("Removal method") {
-                Toggle("Permanently delete selected user files", isOn: $permanent)
-                Text("System files and sensitive selections always go to Trash. The confirmation shows each action. Developer cleanup in the main window deletes directly.")
-            }
             Section("Manage separately") {
                 Button("Open macOS storage settings") {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!)
@@ -533,10 +525,8 @@ struct MacCleanupView: View {
         if path.hasPrefix(home.path + "/") {
             guard !path.hasPrefix(home.path + "/Library/Mobile Documents/"),
                   !path.hasPrefix(home.path + "/Library/CloudStorage/") else { return "Skipped · cloud file" }
-            if permanent && item.removal == .standard {
-                try fm.removeItem(at: item.url)
-                return "Deleted permanently"
-            }
+            try fm.removeItem(at: item.url)
+            return "Deleted permanently"
         } else {
             let systemRoots = ["/Library/Caches/", "/Library/Logs/", "/var/log/",
                 "/var/db/DiagnosticPipeline/", "/var/db/powerlog/", "/var/db/reportmemoryexception/",
@@ -553,17 +543,16 @@ struct MacCleanupView: View {
                 (attrs[.ownerAccountID] as? NSNumber)?.uint32Value != getuid() {
                 let script = """
                 on run argv
-                    set targetFile to POSIX file (item 1 of argv) as alias
-                    tell application id "com.apple.finder" to delete targetFile
+                    do shell script "/bin/rm -rf " & quoted form of (item 1 of argv) with administrator privileges
                 end run
                 """
                 let result = MacMaintenance.command("/usr/bin/osascript", ["-e", script, "--", path])
                 guard !result.hasPrefix("Failed"), !fm.fileExists(atPath: path) else { return "Skipped · " + result }
-                return "Moved to Trash"
+                return "Deleted permanently"
             }
         }
-        try fm.trashItem(at: item.url, resultingItemURL: nil)
-        return "Moved to Trash"
+        try fm.removeItem(at: item.url)
+        return "Deleted permanently"
     }
 
     private func app(for item: MacCandidate) -> NSRunningApplication? {
@@ -648,11 +637,10 @@ struct MacCleanupView: View {
             if !projectInUse, byPath[item.id] == item, !excluded.contains(item.id), !item.busy(liveApps()),
                let openPaths, item.removal == .truncate || !MacSafety.inUse(item.id, paths: openPaths) {
                 do {
-                    let direct = permanent
                     outcome = try await Task.detached {
-                        try Self.remove(item, home: home, permanent: direct, excluded: rules)
+                        try Self.remove(item, home: home, permanent: true, excluded: rules)
                     }.value
-                    if ["Moved to Trash", "Deleted permanently", "Emptied log", "Removed local download"].contains(outcome) { moved.insert(item.id) }
+                    if ["Deleted permanently", "Emptied log", "Removed local download"].contains(outcome) { moved.insert(item.id) }
                 } catch { outcome = error.localizedDescription }
             }
             history.insert("\(Date().formatted()) · \(outcome)\n\(item.id)", at: 0)
@@ -693,14 +681,13 @@ struct MacCleanupView: View {
             }
             Text(status).foregroundStyle(.secondary)
             if page == 0 {
-                if permanent { Text("Permanent deletion is enabled for user files. Change this in System.").foregroundStyle(.red) }
                 HStack {
                     TextField("Filter by path or category", text: $query).textFieldStyle(.roundedBorder)
                     Button("Select visible caches") {
                         selected.formUnion(visible.filter { !$0.review && !$0.busy(running) }.map(\.id))
                     }
                 }
-                Text("Review items start unchecked. Apps you quit here reopen after cleanup or when you close this sheet.").font(.callout)
+                Text("Review items start unchecked. Selected items are deleted permanently. Apps you quit here reopen after cleanup.").font(.callout)
                 List {
                     let groups = Dictionary(grouping: visible, by: \.group)
                     if groups.isEmpty && !busy { Text(query.isEmpty ? "No cleanup items found" : "No matching items").foregroundStyle(.secondary) }
@@ -722,6 +709,7 @@ struct MacCleanupView: View {
                         }
                     }
                 }
+                .frame(minHeight: 360)
                 HStack {
                     Button("Rescan") { Task { await scan() } }
                     Button("Clear selection") { selected.removeAll() }
@@ -731,6 +719,7 @@ struct MacCleanupView: View {
                 }
             } else if page == 3 {
                 systemActions
+                    .frame(minHeight: 360)
             } else if page == 1 {
                 HStack {
                     Button("Add file or folder…") {
@@ -757,34 +746,46 @@ struct MacCleanupView: View {
                         Button("Include") { exclude(path, false); Task { await scan() } }
                     }
                 }
+                .frame(minHeight: 320)
             } else {
                 List(history.indices, id: \.self) { Text(history[$0]).textSelection(.enabled) }
+                    .frame(minHeight: 320)
                 Button("Clear history") {
                     history.removeAll()
                     UserDefaults.standard.removeObject(forKey: "macCleanupHistory")
                 }
             }
-            HStack {
-                if busy { ProgressView().controlSize(.small) }
-                if !inventory.denied.isEmpty || inventory.protectedAccess == false {
-                    Button("\(inventory.denied.count) inaccessible · Details") { accessDetails = true }
-                        .popover(isPresented: $accessDetails) {
-                            VStack(alignment: .leading) {
-                                Text(inventory.protectedAccess == true ? "Protected data probe succeeded" : "Full Disk Access could not be verified")
-                                Text("Rescan after changing permissions. Some locations may still require an administrator.")
-                                ScrollView { Text(inventory.denied.sorted().joined(separator: "\n")).textSelection(.enabled) }
-                            }.padding().frame(width: 440, height: 240)
+            if busy || !inventory.denied.isEmpty || inventory.protectedAccess == false {
+                HStack {
+                    if busy { ProgressView().controlSize(.small) }
+                    if !inventory.denied.isEmpty || inventory.protectedAccess == false {
+                        Button("\(inventory.denied.count) inaccessible · Details") { accessDetails = true }
+                            .popover(isPresented: $accessDetails) {
+                                VStack(alignment: .leading) {
+                                    Text(inventory.protectedAccess == true ? "Protected data probe succeeded" : "Full Disk Access could not be verified")
+                                    Text("Rescan after changing permissions. Some locations may still require an administrator.")
+                                    ScrollView { Text(inventory.denied.sorted().joined(separator: "\n")).textSelection(.enabled) }
+                                }.padding().frame(width: 440, height: 240)
+                            }
+                        Button("Full Disk Access…") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
                         }
-                    Button("Full Disk Access…") {
-                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
                     }
+                    Spacer()
                 }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
-        .padding(20).frame(width: 780, height: 580)
-        .disabled(busy).interactiveDismissDisabled(busy)
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .disabled(busy)
         .task { await scan() }
         .onDisappear { reopenApps() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
@@ -805,17 +806,17 @@ struct MacCleanupView: View {
         .sheet(isPresented: $confirming) {
             VStack(alignment: .leading) {
                 Text("Review \(chosen.count) selected items").font(.headline)
-                Text("Apps may need to download data again. Finder may request permission for system files.")
+                Text("Apps may need to download data again. System files may request administrator authorization.")
                 List(chosen) { item in
                     VStack(alignment: .leading) {
-                        Text(item.actionTitle(permanent: permanent)).font(.headline)
+                        Text(item.actionTitle()).font(.headline)
                         Text(item.id).textSelection(.enabled)
                     }
                 }
                 HStack {
                     Spacer()
                     Button("Cancel") { confirming = false }.keyboardShortcut(.cancelAction)
-                    Button(chosen.contains { $0.removal == .truncate || (permanent && $0.removal == .standard) } ? "Confirm permanent changes" : "Confirm cleanup", role: .destructive) {
+                    Button("Delete permanently", role: .destructive) {
                         let pending = chosen
                         confirming = false
                         Task { await scan(pending) }
@@ -826,7 +827,7 @@ struct MacCleanupView: View {
     }
 
     private static let reviewNotes = [
-        "Old project output": "Check for published or hand-edited files. These folders go to Trash.",
+        "Old project output": "Check for published or hand-edited files. These folders will be deleted permanently.",
         "Offline website data": "Websites may stop working offline until you download their data again.",
         "Services for missing apps": "Only unloaded launch items pointing to a missing local app are shown.",
         "Opened Mail attachment copies": "Check for edits you made after opening attachments.",
@@ -859,8 +860,8 @@ struct MacCleanupView: View {
                             Text(owner + " · " + item.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
                         } else { Text(item.url.lastPathComponent).lineLimit(1).truncationMode(.middle) }
                     }
-                    if item.removal == .truncate || item.removal == .evict || (permanent && item.removal == .trashOnly) {
-                        Text(item.actionTitle(permanent: permanent)).foregroundStyle(.orange).font(.caption)
+                    if item.removal == .truncate || item.removal == .evict {
+                        Text(item.actionTitle()).foregroundStyle(.orange).font(.caption)
                     }
                     Text(item.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
