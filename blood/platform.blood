@@ -283,7 +283,7 @@ pub fn mac_updater_call(request_json: str) -> str needs { MacBridgeSys } {
         let len = std.num.min(n.to_u64(), 65536u64)
         std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0, len))
     } else {
-        "{\"error\":\"mac-app-updater is only available on macOS.\"}"
+        "{\"error\":\"app-updater is only available on macOS.\"}"
     }
 }
 

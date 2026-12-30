@@ -55,12 +55,12 @@ if [[ -f "$ROOT_DIR/Assets/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 fi
 
-# Bundle libmac_app_updater.dylib (built with Blood or reused from cache)
+# Bundle libapp_updater.dylib (built with Blood or reused from cache)
 UPDATER_REV="$(awk '
   /"updater": \{/ { in_upd=1; next }
   in_upd && /"rev":/ { gsub(/.*"rev": "|".*/, ""); print; exit }
 ' "$ROOT_DIR/flake.lock")"
-UPDATER_DYLIB="$ROOT_DIR/target/libmac_app_updater-${UPDATER_REV:-local}.dylib"
+UPDATER_DYLIB="$ROOT_DIR/target/libapp_updater-${UPDATER_REV:-local}.dylib"
 if [[ ! -f "$UPDATER_DYLIB" && -n "$UPDATER_REV" ]]; then
   UPDATER_SRC="$ROOT_DIR/target/app-updater-$UPDATER_REV"
   if [[ ! -f "$UPDATER_SRC/package.blood" ]]; then
@@ -75,8 +75,8 @@ if [[ ! -f "$UPDATER_DYLIB" && -n "$UPDATER_REV" ]]; then
   BLOOD_BIN="$BLOOD_BIN" "$UPDATER_SRC/build-library.sh" "$UPDATER_DYLIB"
 fi
 if [[ -f "$UPDATER_DYLIB" ]]; then
-  cp "$UPDATER_DYLIB" "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
-  chmod u+w "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
+  cp "$UPDATER_DYLIB" "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
+  chmod u+w "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
 fi
 
 # Compile Blood core & SwiftUI shell against Apple SDK
@@ -107,7 +107,7 @@ chmod +x "$APP_DIR/Contents/MacOS/macclean-core" "$APP_DIR/Contents/MacOS/$APP_N
 for bin in \
   "$APP_DIR/Contents/MacOS/macclean-core" \
   "$APP_DIR/Contents/MacOS/$APP_NAME" \
-  "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"; do
+  "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"; do
   if [[ -f "$bin" ]]; then
     iconv="$(otool -L "$bin" | awk '/nix\/store.*libiconv\.2\.dylib/ {print $1}')"
     if [[ -n "$iconv" ]]; then
@@ -128,8 +128,8 @@ sign_args=(--force --sign "$SIGN_IDENTITY")
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
   sign_args+=(--options runtime --timestamp)
 fi
-if [[ -f "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib" ]]; then
-  codesign "${sign_args[@]}" "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
+if [[ -f "$APP_DIR/Contents/Frameworks/libapp_updater.dylib" ]]; then
+  codesign "${sign_args[@]}" "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
 fi
 codesign "${sign_args[@]}" "$APP_DIR/Contents/MacOS/macclean-core"
 codesign "${sign_args[@]}" "$APP_DIR/Contents/MacOS/$APP_NAME"

@@ -91,7 +91,7 @@ nix develop
 # Check and test the Blood core
 (cd blood && blood check && blood test)
 
-# Build the macOS Apple Silicon .app bundle (Blood core + SwiftUI + libmac_app_updater.dylib)
+# Build the macOS Apple Silicon .app bundle (Blood core + SwiftUI + libapp_updater.dylib)
 ./scripts/build-app.sh
 open --env MACCLEAN_INSTALL_CHANNEL=dev ./MacClean.app
 

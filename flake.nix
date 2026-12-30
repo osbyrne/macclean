@@ -146,7 +146,7 @@
 
             install -m755 ${ui}/bin/MacClean "$appDir/Contents/MacOS/MacClean"
             install -m755 ${core}/bin/macclean-core "$appDir/Contents/MacOS/macclean-core"
-            install -m755 ${updaterHelper}/lib/libmac_app_updater.dylib "$appDir/Contents/Frameworks/libmac_app_updater.dylib"
+            install -m755 ${updaterHelper}/lib/libapp_updater.dylib "$appDir/Contents/Frameworks/libapp_updater.dylib"
             ln -s "../Applications/MacClean.app/Contents/MacOS/MacClean" "$out/bin/MacClean"
             ln -s "../Applications/MacClean.app/Contents/MacOS/macclean-core" "$out/bin/macclean-core"
 
@@ -158,7 +158,7 @@
               --replace-fail "@BUNDLE_ID@" "com.osbyrne.MacClean" \
               --replace-fail "@APP_VERSION@" "${version}"
 
-            rcodesign sign "$appDir/Contents/Frameworks/libmac_app_updater.dylib"
+            rcodesign sign "$appDir/Contents/Frameworks/libapp_updater.dylib"
             rcodesign sign "$appDir/Contents/MacOS/macclean-core"
             rcodesign sign "$appDir/Contents/MacOS/MacClean"
             rcodesign sign "$appDir"

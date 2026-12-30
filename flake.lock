@@ -63,11 +63,11 @@
     "updater": {
       "flake": false,
       "locked": {
-        "lastModified": 1798592941,
-        "narHash": "sha256-tbVNK5yhdOLxQXVCiu5IOtQMr6ToM5vkdpBB1jcqe4Q=",
+        "lastModified": 1798632466,
+        "narHash": "sha256-mlToep9AsKPX0og+3Goo6RYVY1pE7gZXgsKUxgPMl+o=",
         "owner": "osbyrne",
         "repo": "app-updater",
-        "rev": "bb350b088947a13c4bdb0439d22f3ca5a969d83e",
+        "rev": "15d3100f646260cf3dc127762d9de5db10b881e8",
         "type": "github"
       },
       "original": {

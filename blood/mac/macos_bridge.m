@@ -4,7 +4,7 @@
  * 1. Disk free/total space via statvfs.
  * 2. APFS copy-on-write clone-aware directory sizing via stat st_blocks + inode dedup.
  * 3. Native notifications via UNUserNotificationCenter (with osascript fallback in Blood).
- * 4. Enclosing `.app` bundle path lookup and `libmac_app_updater.dylib` invocation.
+ * 4. Enclosing `.app` bundle path lookup and `libapp_updater.dylib` invocation.
  */
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
@@ -298,7 +298,7 @@ static int64_t mc_write_json_error(const char *msg, uint8_t *out_ptr, uint64_t o
     return (int64_t)n;
 }
 
-typedef intptr_t (*mac_app_updater_v1_fn)(
+typedef intptr_t (*app_updater_v1_fn)(
     const uint8_t *in_ptr, size_t in_len,
     uint8_t *out_ptr, size_t out_cap
 );
@@ -315,7 +315,7 @@ int64_t mc_mac_updater_call(
         if (fwURL == nil) {
             return mc_write_json_error("This build cannot load the app updater.", out_ptr, out_cap);
         }
-        NSString *dylibPath = [fwURL URLByAppendingPathComponent:@"libmac_app_updater.dylib"].path;
+        NSString *dylibPath = [fwURL URLByAppendingPathComponent:@"libapp_updater.dylib"].path;
         if (dylibPath == nil || dylibPath.length == 0) {
             return mc_write_json_error("This build cannot load the app updater.", out_ptr, out_cap);
         }
@@ -323,7 +323,7 @@ int64_t mc_mac_updater_call(
         if (lib == NULL) {
             return mc_write_json_error("This build cannot load the app updater.", out_ptr, out_cap);
         }
-        mac_app_updater_v1_fn invoke = (mac_app_updater_v1_fn)dlsym(lib, "mac_app_updater_v1");
+        app_updater_v1_fn invoke = (app_updater_v1_fn)dlsym(lib, "app_updater_v1");
         if (invoke == NULL) {
             dlclose(lib);
             return mc_write_json_error("Incompatible app updater version.", out_ptr, out_cap);
