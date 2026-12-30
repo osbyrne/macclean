@@ -62,14 +62,14 @@ UPDATER_REV="$(awk '
 ' "$ROOT_DIR/flake.lock")"
 UPDATER_DYLIB="$ROOT_DIR/target/libmac_app_updater-${UPDATER_REV:-local}.dylib"
 if [[ ! -f "$UPDATER_DYLIB" && -n "$UPDATER_REV" ]]; then
-  UPDATER_SRC="$ROOT_DIR/target/mac-app-updater-$UPDATER_REV"
+  UPDATER_SRC="$ROOT_DIR/target/app-updater-$UPDATER_REV"
   if [[ ! -f "$UPDATER_SRC/package.blood" ]]; then
     mkdir -p "$ROOT_DIR/target"
     TMP_UPD="$(mktemp -d "$ROOT_DIR/target/updater.XXXXXX")"
-    curl -fsSL "https://github.com/osbyrne/mac-app-updater/archive/$UPDATER_REV.tar.gz" -o "$TMP_UPD/updater.tar.gz"
+    curl -fsSL "https://github.com/osbyrne/app-updater/archive/$UPDATER_REV.tar.gz" -o "$TMP_UPD/updater.tar.gz"
     tar -xzf "$TMP_UPD/updater.tar.gz" -C "$TMP_UPD"
     rm -f "$TMP_UPD/updater.tar.gz"
-    mv "$TMP_UPD/mac-app-updater-$UPDATER_REV" "$UPDATER_SRC"
+    mv "$TMP_UPD/app-updater-$UPDATER_REV" "$UPDATER_SRC"
     rmdir "$TMP_UPD"
   fi
   BLOOD_BIN="$BLOOD_BIN" "$UPDATER_SRC/build-library.sh" "$UPDATER_DYLIB"

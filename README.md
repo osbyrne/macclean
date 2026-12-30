@@ -57,9 +57,9 @@ Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/
 
 ### Updating MacClean
 
-The Blood core uses the portable [app_updater](https://github.com/osbyrne/mac-app-updater) package. For offline builds, copy its `app_updater/` directory into `blood/vendor/app_updater/` from the exact updater revision in `flake.lock`. Pin the release signing action to that revision too.
+The Blood core uses the portable [app_updater](https://github.com/osbyrne/app-updater) package. For offline builds, copy its `app_updater/` directory into `blood/vendor/app_updater/` from the exact updater revision in `flake.lock`. Pin the release signing action to that revision too.
 
-The GUI sends its process ID and the approved release version. On macOS the bundled library verifies a signed DMG and waits for the GUI to quit before swapping and reopening the app. Windows verifies the exact MSI against the GitHub asset digest and starts a user-session waiter. It reopens MacClean only on Windows Installer success. Flatpak and Nix keep control of their installations.
+The GUI sends its process ID and the approved release version. On macOS the bundled library verifies a signed DMG and waits for the GUI to quit before swapping and reopening the app. Windows checks the MSI signature, upgrade code, version and GitHub asset digest and starts a user-session waiter. It reopens MacClean only on Windows Installer success. Flatpak and Nix keep control of their installations.
 
 ### Updating MacClean with Nix
 

@@ -55,7 +55,8 @@ pub fn detect_install_channel_from(exe_path: str, flatpak_flag: bool, os: std.os
             .External
         }
         .Windows => {
-            if (norm.ends_with(".exe") || norm.ends_with(".EXE")) && norm.contains("/Program Files/") { .WindowsMsi } else { .External }
+            // An executable path alone cannot prove MSI ownership.
+            .External
         }
         _ => .External
     }
@@ -67,11 +68,11 @@ pub fn run_cmd(program: str, args: Vec<str>) -> str needs { std.sys.Process } fa
         std.sys.arg(mut cmd, a)
     }
     let out = try { std.sys.Process.run_status(cmd)? } catch {
-        std.sys.IoError { .. } => fail err("$program failed")
+        std.sys.IoError { .. } => fail failure(.Transport, "$program failed")
     }
     if !(out.status is .Code { code: 0u8 }) {
         let stderr = out.stderr.trim()
-        fail err("$program failed: $stderr")
+        fail failure(.Transport, "$program failed: $stderr")
     }
     out.stdout.trim().clone()
 }
@@ -79,7 +80,7 @@ pub fn run_cmd(program: str, args: Vec<str>) -> str needs { std.sys.Process } fa
 /// Fetch the complete metadata for clients that also display release notes.
 pub fn latest_release(repo: str) -> str needs { std.sys.Process } fails { UpdaterError } {
     let api = "https://api.github.com/repos/$repo/releases/latest"
-    run_cmd(if std.os.windows() { "curl.exe" } else if std.os.macos() { "/usr/bin/curl" } else { "curl" }, ["-q", "-fsSL", "--proto", "=https", "--max-time", "20", api])?
+    run_cmd(if std.os.windows() { "curl.exe" } else if std.os.macos() { "/usr/bin/curl" } else { "curl" }, ["-q", "-fsSL", "--proto", "=https", "--max-time", "20", "--max-filesize", "4194304", api])?
 }
 
 pub struct Client {
@@ -87,6 +88,7 @@ pub struct Client {
     pub current: str
     pub channel: InstallChannel
     pub dmg: str
+    pub session: str = ""
     pub msi: str
 }
 
@@ -119,7 +121,7 @@ pub fn Client.plan(c: Client, data: std.json.Value) -> Option<Release> fails { U
     let name = pattern.replace("{version}", version)
     let asset: Option<Asset> = if channel_supports_in_app_install(c.channel) {
         if pattern.is_empty() { fail err("Missing installer pattern") }
-        .Some(select_artifact(data, c.repo, pattern, c.channel == .MacOsApp)?)
+        .Some(select_asset(data, c.repo, pattern)?)
     } else { .None }
     let size: Option<u64> = .None
     if data.get_view("assets") is .Some(files) {
@@ -151,19 +153,19 @@ pub enum Handoff {
 }
 
 pub fn Client.install(c: Client, approved: str, gui_pid: u64, app: str) -> Handoff needs { std.sys.Process } fails { UpdaterError } {
-    if gui_pid < 2u64 || gui_pid > 2147483647u64 { fail err("Invalid GUI PID") }
+    if gui_pid < 2u64 || gui_pid > 2147483647u64 { fail failure(.Request, "Invalid GUI PID") }
     if c.channel == .MacOsApp && std.os.macos() {
-        let json = "{\"action\":\"install\",\"repo\":${std.json.encode(c.repo)},\"pattern\":${std.json.encode(c.dmg)},\"app\":${std.json.encode(app)},\"version\":${std.json.encode(approved)},\"pid\":$gui_pid}"
+        let json = "{\"session\":${std.json.encode(c.session)},\"action\":\"install\",\"repo\":${std.json.encode(c.repo)},\"pattern\":${std.json.encode(c.dmg)},\"app\":${std.json.encode(app)},\"version\":${std.json.encode(approved)},\"pid\":$gui_pid}"
         return .MacRequest { json }
     }
     if c.channel == .WindowsMsi && std.os.windows() {
         let .Some(release) = c.check()? else { fail err("No newer release") }
-        if release.version != approved { fail err("Release changed. Check again.") }
+        if release.version != approved { fail failure(.Changed, "Release changed. Check again.") }
         let .Some(asset) = release.asset else { fail err("Missing installer") }
-        stage_msi(asset, gui_pid)?
+        stage_msi(asset, gui_pid, approved, c.session)?
         return .Restarting
     }
-    fail err("Use the existing installation manager")
+    fail failure(.Managed, "Use the existing installation manager")
 }
 
 const MANAGED_APPS_INDEX_FILE: str = ".nix-app-store-managed.json"
@@ -193,4 +195,24 @@ pub fn is_apfs_managed_store_app(app: str) -> bool needs { std.sys.Env, std.sys.
         std.json.Bad { .. } => return false
     }
     managed_store_target(parsed, name) is .Some(_)
+}
+
+
+pub fn detect_channel(exe: str, flatpak: bool) -> InstallChannel needs { std.sys.Env, std.sys.Fs } {
+    let channel = detect_install_channel_from(exe, flatpak, std.os.target())
+    if channel == .MacOsApp && macos_app_bundle_from_exe(exe) is .Some(bundle) {
+        if is_apfs_managed_store_app(bundle) { return .Nix }
+    }
+    if channel == .External && std.os.windows() {
+        let root = std.sys.Env.var("ProgramFiles") ?? ""
+        if !root.is_empty() && exe.starts_with("$root\\") {
+            let dir = std.path.parent(exe) ?? ""
+            if !dir.is_empty() {
+                if std.sys.Fs.exists(std.path.join(dir, "app-update-verify.exe")) ?? false {
+                    return .WindowsMsi
+                }
+            }
+        }
+    }
+    channel
 }

@@ -35,8 +35,8 @@ jobs:
       - name: Check portable updater against the locked revision
         run: |
           rev=$(jq -er '.nodes.updater.locked.rev' flake.lock)
-          curl -fsSL "https://github.com/osbyrne/mac-app-updater/archive/$rev.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          diff -r "$RUNNER_TEMP/mac-app-updater-$rev/app_updater" blood/vendor/app_updater
+          curl -fsSL "https://github.com/osbyrne/app-updater/archive/$rev.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          diff -r "$RUNNER_TEMP/app-updater-$rev/app_updater" blood/vendor/app_updater
 
       - name: Check & test Blood core
         run: |

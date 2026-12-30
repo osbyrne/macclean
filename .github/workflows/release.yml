@@ -66,7 +66,7 @@ jobs:
           rm -rf "$STAGING_DIR"
 
       - name: Sign release assets with Ed25519
-        uses: osbyrne/mac-app-updater@5fa5fd76d14abc494c842c668937f84d58614c05
+        uses: osbyrne/app-updater@bb350b088947a13c4bdb0439d22f3ca5a969d83e
         env:
           MAC_APP_UPDATE_KEY: ${{ secrets.MAC_APP_UPDATE_KEY }}
         with:
@@ -131,6 +131,15 @@ jobs:
           Pop-Location
           Copy-Item target\macclean-core.exe windows-dist\macclean-core.exe
 
+      - name: Pin Windows verifier to the application signing key and MSI identity
+        shell: pwsh
+        run: |
+          $rev = (Get-Content flake.lock -Raw | ConvertFrom-Json).nodes.updater.locked.rev
+          Invoke-WebRequest "https://github.com/osbyrne/app-updater/archive/$rev.zip" -OutFile target/updater.zip
+          Expand-Archive target/updater.zip -DestinationPath target
+          [xml]$wix = Get-Content -Raw packaging/windows/macclean.wxs
+          & "./target/app-updater-$rev/windows/build.ps1" -PublicKey ./update-ed25519.pub -UpgradeCode $wix.Wix.Package.UpgradeCode -Destination ./windows-dist/app-update-verify.exe
+
       - name: Install WiX Toolset CLI
         shell: pwsh
         run: |
@@ -185,6 +194,28 @@ jobs:
           path: |
             MacClean-*.msi
             MacClean-*.msi.sha256
+
+  sign-windows:
+    name: Sign the final MSI
+    needs: build-windows
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-msi
+          path: dist
+      - name: Sign Windows installer
+        uses: osbyrne/app-updater@bb350b088947a13c4bdb0439d22f3ca5a969d83e
+        env:
+          MAC_APP_UPDATE_KEY: ${{ secrets.MAC_APP_UPDATE_KEY }}
+        with:
+          directory: dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-signature
+          path: dist/*.msi.sig
+          if-no-files-found: error
 
   build-flatpak:
     name: Build Linux Flatpak (Blood core + Rust GTK4/libadwaita)
@@ -296,6 +327,7 @@ jobs:
     needs:
       - build-macos
       - build-windows
+      - sign-windows
       - build-flatpak
       - verify-nix
     runs-on: ubuntu-latest

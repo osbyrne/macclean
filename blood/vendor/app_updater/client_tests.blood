@@ -15,10 +15,10 @@ test "managed and development installations never select standalone artifacts" {
 
 test "MSI requires exact GitHub URL and asset digest" {
     let c = Client { repo: "example/app", current: "1.0.0", channel: .WindowsMsi, dmg: "", msi: "App-{version}.msi" }
-    let raw = r#"{"tag_name":"v2.0.0","assets":[{"name":"App-2.0.0.msi","browser_download_url":"https://github.com/example/app/releases/download/v2.0.0/App-2.0.0.msi","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#
+    let raw = r#"{"tag_name":"v2.0.0","assets":[{"name":"App-2.0.0.msi","browser_download_url":"https://github.com/example/app/releases/download/v2.0.0/App-2.0.0.msi","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"name":"App-2.0.0.msi.sig","browser_download_url":"https://github.com/example/app/releases/download/v2.0.0/App-2.0.0.msi.sig","size":64}]}"#
     let .Some(release) = c.plan(std.json.Value.parse(raw)?)? else { assert false; return }
     assert release.asset is .Some(_)
-    for bad in [raw.replace("github.com", "example.com"), raw.replace("sha256:", "md5:")] {
+    for bad in [raw.replace("github.com", "example.com"), raw.replace("sha256:", "md5:"), raw.replace(".sig", ".missing")] {
         let data = std.json.Value.parse(bad)?
         let accepted = try { let _ = c.plan(data)?; true } catch { UpdaterError { .. } => false }
         assert !accepted

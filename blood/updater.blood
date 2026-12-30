@@ -5,16 +5,10 @@ pub fn detect_install_channel() -> app_updater.InstallChannel needs { std.sys.En
         let low = ascii_lower(tag.trim())
         if low == "nix" { return .Nix }
         if low == "flatpak" { return .Flatpak }
-        if low == "macos-app" || low == "macos" { return .MacOsApp }
-        if low == "windows-msi" || low == "windows" { return .WindowsMsi }
         if low == "dev" { return .Dev }
         if low == "external" { return .External }
     }
-    let exe = self_executable_path()
-    if app_updater.macos_app_bundle_from_exe(exe) is .Some(bundle) {
-        if app_updater.is_apfs_managed_store_app(bundle) { return .Nix }
-    }
-    app_updater.detect_install_channel_from(exe, is_flatpak(), std.os.target())
+    app_updater.detect_channel(self_executable_path(), is_flatpak())
 }
 
 pub fn should_auto_check_updates(auto_check: bool, last_checked: Option<u64>, now_secs: u64) -> bool {

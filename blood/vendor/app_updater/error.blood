@@ -1,10 +1,60 @@
 namespace app_updater
 
+@derive(Copy, Eq)
+pub enum FailureKind {
+    Request
+    Transport
+    Verification
+    Changed
+    Managed
+    Cancelled
+    Handoff
+    Internal
+}
+
+pub fn FailureKind.code(kind: FailureKind) -> str {
+    match kind {
+        .Request => "request"
+        .Transport => "transport"
+        .Verification => "verification"
+        .Changed => "changed"
+        .Managed => "managed"
+        .Cancelled => "cancelled"
+        .Handoff => "handoff"
+        .Internal => "internal"
+    }
+}
+
 @derive(Eq)
 pub struct UpdaterError {
     pub message: str
+    pub kind: FailureKind = .Internal
+}
+
+pub fn failure(kind: FailureKind, message: str) -> UpdaterError {
+    UpdaterError { message: message.clone(), kind }
 }
 
 pub fn err(message: str) -> UpdaterError {
-    UpdaterError { message: message.clone() }
+    failure(.Internal, message)
+}
+
+pub fn UpdaterError.to_json(e: UpdaterError) -> str {
+    "{\"error\":${std.json.encode(e.message)},\"code\":${std.json.encode(e.kind.code())}}"
+}
+
+// Caller owns a private session directory. A cancellation is acknowledged only
+// before handoff, never after the updater has taken responsibility for restart.
+pub fn checkpoint(session: str, phase: str) needs { std.sys.Fs } fails { UpdaterError } {
+    if session.is_empty() { return }
+    let bytes = std.bytes.of_str(phase)
+    try {
+        std.sys.Fs.write_atomic(std.path.join(session, "phase"), bytes.view_of())?
+        if std.sys.Fs.exists(std.path.join(session, "cancel"))? {
+            fail failure(.Cancelled, "Update cancelled")
+        }
+    } catch {
+        std.sys.IoError { .. } => fail failure(.Request, "Cannot access update session")
+        _ => ?
+    }
 }
