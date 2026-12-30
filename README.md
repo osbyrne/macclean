@@ -61,7 +61,7 @@ Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/
 
 ### Updating MacClean
 
-The Blood app uses the portable [app_updater](https://github.com/osbyrne/app-updater) package locked in `flake.lock`. `nix build` and `nix develop` populate it directly from the `updater` flake input; for standalone builds, `./scripts/sync-updater.sh` (called automatically by `./scripts/build-app.sh`) fetches the locked revision into the gitignored `blood/vendor/app_updater/` directory.
+The Blood app and macOS bundle consume the versioned [app-updater](https://github.com/osbyrne/app-updater) `app-updater-dist` distribution locked in `flake.lock`. `nix build`, `nix develop`, and `./scripts/build-app.sh` (when Nix is installed) take `libapp_updater.dylib` and the portable `app_updater` Blood package directly from `app-updater-dist` without rebuilding updater sources or patching install names. On non-Nix hosts, `./scripts/sync-updater.sh` and `./scripts/build-app.sh` fall back to fetching the locked revision into the gitignored `blood/vendor/app_updater/` directory.
 
 The GUI sends its process ID and the approved release version. On macOS the bundled library verifies a signed DMG and waits for the GUI to quit before swapping and reopening the app. Windows checks the MSI signature, upgrade code, version and GitHub asset digest and starts a user-session waiter. It reopens MacClean only on Windows Installer success. Flatpak and Nix keep control of their installations.
 

@@ -55,23 +55,42 @@ if [[ -f "$ROOT_DIR/Assets/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 fi
 
-# Sync portable app_updater sources and bundle libapp_updater.dylib from flake.lock
-"$ROOT_DIR/scripts/sync-updater.sh"
-UPDATER_REV="$(awk '
-  /"updater": \{/ { in_upd=1; next }
-  in_upd && /"rev":/ { gsub(/.*"rev": "|".*/, ""); print; exit }
-' "$ROOT_DIR/flake.lock")"
-UPDATER_DYLIB="$ROOT_DIR/target/libapp_updater-${UPDATER_REV:-local}.dylib"
-if [[ ! -f "$UPDATER_DYLIB" && -n "$UPDATER_REV" ]]; then
-  UPDATER_SRC="$ROOT_DIR/target/app-updater-$UPDATER_REV"
-  BLOOD_BIN="$BLOOD_BIN" "$UPDATER_SRC/build-library.sh" "$UPDATER_DYLIB"
-fi
-if [[ -f "$UPDATER_DYLIB" ]]; then
-  cp "$UPDATER_DYLIB" "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
+# Obtain the versioned app-updater distribution (dylib + portable Blood package).
+# Prefer the Nix flake output when Nix is available so MacClean consumes the
+# prebuilt distribution contract instead of rebuilding app-updater from source.
+# Fall back to scripts/sync-updater.sh + build-library.sh on non-Nix hosts.
+if command -v nix >/dev/null 2>&1; then
+  UPDATER_DIST="$(nix build --no-link --print-out-paths .#app-updater-dist)"
+  UPDATER_MANIFEST="$UPDATER_DIST/share/app-updater/manifest.json"
+  UPDATER_LIBRARY_REL="$(/usr/bin/plutil -extract artifacts.library.path raw -o - "$UPDATER_MANIFEST")"
+  UPDATER_PORTABLE_REL="$(/usr/bin/plutil -extract artifacts.portable.path raw -o - "$UPDATER_MANIFEST")"
+  for rel in "$UPDATER_LIBRARY_REL" "$UPDATER_PORTABLE_REL"; do
+    if [[ -z "$rel" || "$rel" == /* || "$rel" == *..* ]]; then
+      echo "Error: invalid app-updater manifest path: $rel" >&2
+      exit 1
+    fi
+  done
+  cp "$UPDATER_DIST/$UPDATER_LIBRARY_REL" "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
   chmod u+w "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
-  # Upstream stamps the revision into the dylib's install name. Normalize it
-  # so the bundled library has a stable, self-contained identity.
-  install_name_tool -id "@rpath/libapp_updater.dylib" "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
+  mkdir -p "$ROOT_DIR/blood/vendor"
+  rm -rf "$ROOT_DIR/blood/vendor/app_updater"
+  cp -R "$UPDATER_DIST/$UPDATER_PORTABLE_REL" "$ROOT_DIR/blood/vendor/app_updater"
+  chmod -R u+w "$ROOT_DIR/blood/vendor/app_updater"
+else
+  "$ROOT_DIR/scripts/sync-updater.sh"
+  UPDATER_REV="$(awk '
+    /"updater": \{/ { in_upd=1; next }
+    in_upd && /"rev":/ { gsub(/.*"rev": "|".*/, ""); print; exit }
+  ' "$ROOT_DIR/flake.lock")"
+  UPDATER_DYLIB="$ROOT_DIR/target/libapp_updater-${UPDATER_REV:-local}.dylib"
+  if [[ ! -f "$UPDATER_DYLIB" && -n "$UPDATER_REV" ]]; then
+    UPDATER_SRC="$ROOT_DIR/target/app-updater-$UPDATER_REV"
+    BLOOD_BIN="$BLOOD_BIN" "$UPDATER_SRC/build-library.sh" "$UPDATER_DYLIB"
+  fi
+  if [[ -f "$UPDATER_DYLIB" ]]; then
+    cp "$UPDATER_DYLIB" "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
+    chmod u+w "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
+  fi
 fi
 
 # Compile the single Blood binary against the macOS SDK. /usr/bin/clang and

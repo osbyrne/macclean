@@ -9,7 +9,7 @@
     };
     updater = {
       url = "github:osbyrne/app-updater";
-      flake = false;
+      inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
@@ -31,12 +31,14 @@
           let
             pkgs = import nixpkgs { inherit system; };
             blood = pkgs.callPackage ./nix/blood.nix { };
+            updaterDist = updater.packages.${system}.app-updater-dist;
           in
           f {
             inherit
               system
               pkgs
               blood
+              updaterDist
               ;
           }
         );
@@ -60,7 +62,11 @@
         };
 
       mkBloodDeps =
-        { pkgs, blood }:
+        {
+          pkgs,
+          blood,
+          updaterDist,
+        }:
         pkgs.stdenvNoCC.mkDerivation {
           pname = "macclean-blood-deps";
           inherit version;
@@ -75,7 +81,7 @@
 
           buildPhase = ''
             mkdir -p vendor
-            cp -R ${updater}/app_updater vendor/app_updater
+            cp -R ${updaterDist}/share/app-updater/blood/app_updater vendor/app_updater
             chmod -R u+w vendor/app_updater
             export HOME="$TMPDIR"
             export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
@@ -90,9 +96,15 @@
         };
 
       mkBloodApp =
-        { pkgs, blood }:
+        {
+          pkgs,
+          blood,
+          updaterDist,
+        }:
         let
-          deps = mkBloodDeps { inherit pkgs blood; };
+          deps = mkBloodDeps {
+            inherit pkgs blood updaterDist;
+          };
         in
         pkgs.stdenv.mkDerivation {
           pname = "macclean-bin";
@@ -117,7 +129,7 @@
           buildPhase = ''
             runHook preBuild
             mkdir -p vendor
-            cp -R ${updater}/app_updater vendor/app_updater
+            cp -R ${updaterDist}/share/app-updater/blood/app_updater vendor/app_updater
             chmod -R u+w vendor/app_updater
             export HOME="$TMPDIR"
             export BLOOD_CC="$(command -v clang)"
@@ -171,10 +183,15 @@
         };
 
       mkMacClean =
-        { pkgs, blood }:
+        {
+          pkgs,
+          blood,
+          updaterDist,
+        }:
         let
-          appBin = mkBloodApp { inherit pkgs blood; };
-          updaterHelper = pkgs.callPackage updater { inherit blood; };
+          appBin = mkBloodApp {
+            inherit pkgs blood updaterDist;
+          };
         in
         pkgs.runCommand "macclean-${version}"
           {
@@ -195,7 +212,7 @@
 
             install -m755 ${appBin}/bin/MacClean "$appDir/Contents/MacOS/MacClean"
             ln -s "MacClean" "$appDir/Contents/MacOS/macclean-core"
-            install -m755 ${updaterHelper}/lib/libapp_updater.dylib "$appDir/Contents/Frameworks/libapp_updater.dylib"
+            install -m755 ${updaterDist}/lib/libapp_updater.dylib "$appDir/Contents/Frameworks/libapp_updater.dylib"
             ln -s "../Applications/MacClean.app/Contents/MacOS/MacClean" "$out/bin/MacClean"
             ln -s "../Applications/MacClean.app/Contents/MacOS/MacClean" "$out/bin/macclean-core"
 
@@ -214,12 +231,20 @@
     in
     {
       packages = forAllSystems (
-        { pkgs, blood, ... }:
+        {
+          pkgs,
+          blood,
+          updaterDist,
+          ...
+        }:
         let
-          macclean = mkMacClean { inherit pkgs blood; };
+          macclean = mkMacClean {
+            inherit pkgs blood updaterDist;
+          };
         in
         {
           inherit blood macclean;
+          app-updater-dist = updaterDist;
           default = macclean;
           default-bin = pkgs.callPackage ./packaging/macos/prebuilt.nix { };
         }
@@ -252,6 +277,7 @@
           pkgs,
           system,
           blood,
+          updaterDist,
           ...
         }:
         let
@@ -324,7 +350,7 @@
               if [ -d blood ]; then
                 mkdir -p blood/vendor
                 rm -rf blood/vendor/app_updater
-                cp -R ${updater}/app_updater blood/vendor/app_updater
+                cp -R ${updaterDist}/share/app-updater/blood/app_updater blood/vendor/app_updater
                 chmod -R u+w blood/vendor/app_updater
               fi
             '';
