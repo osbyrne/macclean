@@ -21,7 +21,7 @@
       updater,
     }:
     let
-      version = "0.13.1";
+      version = "0.13.2";
       supportedSystems = [ "aarch64-darwin" ];
 
       forAllSystems =
