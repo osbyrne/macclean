@@ -51,14 +51,7 @@
             src = ./blood;
             filter =
               path: type:
-              (
-                type == "directory"
-                && builtins.elem (baseNameOf path) [
-                  "mac"
-                  "vendor"
-                  "app_updater"
-                ]
-              )
+              (type == "directory" && baseNameOf path == "mac")
               || (
                 type == "regular"
                 && (
@@ -76,6 +69,9 @@
 
           buildPhase = ''
             runHook preBuild
+            mkdir -p vendor
+            cp -R ${updater}/app_updater vendor/app_updater
+            chmod -R u+w vendor/app_updater
             export HOME="$TMPDIR" BLOOD_CC="$(command -v clang)" BLOOD_OFFLINE=1
             ${blood}/libexec/blood/blood build macclean.main -o macclean-core
             runHook postBuild
@@ -274,6 +270,12 @@
 
             shellHook = ''
               ${preCommit.shellHook}
+              if [ -d blood ]; then
+                mkdir -p blood/vendor
+                rm -rf blood/vendor/app_updater
+                cp -R ${updater}/app_updater blood/vendor/app_updater
+                chmod -R u+w blood/vendor/app_updater
+              fi
             '';
           };
         }

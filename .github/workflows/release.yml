@@ -33,6 +33,9 @@ jobs:
           tar -xzf "target/${ARCHIVE}" -C target/blood
           echo "$PWD/target/blood" >> "$GITHUB_PATH"
 
+      - name: Sync portable updater from locked flake revision
+        run: ./scripts/sync-updater.sh
+
       - name: Check & test Blood core
         run: |
           cd blood

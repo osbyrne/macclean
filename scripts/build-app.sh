@@ -55,7 +55,8 @@ if [[ -f "$ROOT_DIR/Assets/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 fi
 
-# Bundle libapp_updater.dylib (built with Blood or reused from cache)
+# Sync portable app_updater sources and bundle libapp_updater.dylib from flake.lock
+"$ROOT_DIR/scripts/sync-updater.sh"
 UPDATER_REV="$(awk '
   /"updater": \{/ { in_upd=1; next }
   in_upd && /"rev":/ { gsub(/.*"rev": "|".*/, ""); print; exit }
@@ -63,15 +64,6 @@ UPDATER_REV="$(awk '
 UPDATER_DYLIB="$ROOT_DIR/target/libapp_updater-${UPDATER_REV:-local}.dylib"
 if [[ ! -f "$UPDATER_DYLIB" && -n "$UPDATER_REV" ]]; then
   UPDATER_SRC="$ROOT_DIR/target/app-updater-$UPDATER_REV"
-  if [[ ! -f "$UPDATER_SRC/package.blood" ]]; then
-    mkdir -p "$ROOT_DIR/target"
-    TMP_UPD="$(mktemp -d "$ROOT_DIR/target/updater.XXXXXX")"
-    curl -fsSL "https://github.com/osbyrne/app-updater/archive/$UPDATER_REV.tar.gz" -o "$TMP_UPD/updater.tar.gz"
-    tar -xzf "$TMP_UPD/updater.tar.gz" -C "$TMP_UPD"
-    rm -f "$TMP_UPD/updater.tar.gz"
-    mv "$TMP_UPD/app-updater-$UPDATER_REV" "$UPDATER_SRC"
-    rmdir "$TMP_UPD"
-  fi
   BLOOD_BIN="$BLOOD_BIN" "$UPDATER_SRC/build-library.sh" "$UPDATER_DYLIB"
 fi
 if [[ -f "$UPDATER_DYLIB" ]]; then

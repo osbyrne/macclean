@@ -1,1 +1,0 @@
-Package { name: "app_updater", version: "1.0.0", caps: [.Process, .Env, .Fs] }

@@ -4,6 +4,7 @@
 /target
 /.build
 /blood/.blood
+/blood/vendor
 /result
 /result-*
 *.app

@@ -31,11 +31,8 @@ jobs:
           tar -xzf "target/${ARCHIVE}" -C target/blood
           echo "$PWD/target/blood" >> "$GITHUB_PATH"
 
-      - name: Check portable updater against the locked revision
-        run: |
-          rev=$(jq -er '.nodes.updater.locked.rev' flake.lock)
-          curl -fsSL "https://github.com/osbyrne/app-updater/archive/$rev.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          diff -r "$RUNNER_TEMP/app-updater-$rev/app_updater" blood/vendor/app_updater
+      - name: Sync portable updater from locked flake revision
+        run: ./scripts/sync-updater.sh
 
       - name: Check & test Blood core
         run: |
