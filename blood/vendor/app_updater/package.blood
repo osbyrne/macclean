@@ -1,1 +1,1 @@
-Package { name: "app_updater", version: "0.1.0", caps: [.Process, .Env, .Fs] }
+Package { name: "app_updater", version: "1.0.0", caps: [.Process, .Env, .Fs] }

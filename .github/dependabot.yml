@@ -35,3 +35,17 @@ updates:
       windows-dotnet-dependencies:
         patterns:
           - "*"
+
+  - package-ecosystem: "nix"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      app-updater:
+        patterns:
+          - "updater"
+      nix-dependencies:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "updater"
