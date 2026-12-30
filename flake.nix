@@ -104,6 +104,14 @@
             pkgs.python3
           ];
 
+          # `pkgs.stdenv` supplies clang for the Objective-C FFI bridge and
+          # sigtool supplies codesign. No Swift compiler or Swift runtime
+          # belongs in the build closure.
+          disallowedReferences = [
+            pkgs.swift
+            pkgs.swiftPackages.swift
+          ];
+
           dontFixup = true;
 
           buildPhase = ''

@@ -1,0 +1,70 @@
+namespace macclean
+
+// CLI/machine-readable JSON encoding. The desktop UI calls the same core
+// services in-process; there is no separate JSON-RPC worker process.
+
+pub fn encode_artifact_json(a: ArtifactItem) -> str {
+    let fields: Vec<str> = [
+        jstr_field("id", a.id),
+        jstr_field("path", a.path),
+        jstr_field("relativePath", a.relative_path),
+        jstr_field("kind", artifact_kind_json(a.kind)),
+        jstr_field("kindDisplayName", artifact_kind_display_name(a.kind)),
+        ju64_field("sizeBytes", a.size_bytes),
+        ju64_field("sharedCloneBytes", a.shared_clone_bytes),
+        jopt_u64_field("lastActivitySecs", a.last_activity_secs),
+        ju64_field("ageDays", a.age_days),
+        jbool_field("isStale", a.is_stale),
+        jbool_field("isSelected", a.is_selected),
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+pub fn encode_repo_json(r: RepoGroup) -> str {
+    let art_parts: Vec<str> = []
+    for a in r.artifacts {
+        art_parts.push(encode_artifact_json(a))
+    }
+    let fields: Vec<str> = [
+        jstr_field("id", r.id),
+        jstr_field("rootPath", r.root_path),
+        jstr_field("displayName", r.display_name),
+        jstr_field("parentPath", r.parent_path),
+        ju64_field("lastActivitySecs", r.last_activity_secs),
+        ju64_field("daysSinceActivity", r.days_since_activity),
+        jbool_field("isPinned", r.is_pinned),
+        "\"artifacts\":[${std.text.join(art_parts, ",")}]",
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+pub fn encode_system_item_json(item: SystemCleanupItem) -> str {
+    let fields: Vec<str> = [
+        jstr_field("id", item.id),
+        jstr_field("idStr", item.id_str),
+        jstr_field("title", item.title),
+        jstr_field("subtitle", item.subtitle),
+        jstr_field("commandDescription", item.command_description),
+        jopt_u64_field("estimatedSizeBytes", item.estimated_size_bytes),
+        ju64_field("sharedCloneBytes", item.shared_clone_bytes),
+        jbool_field("isAvailable", item.is_available),
+        jbool_field("isSelected", item.is_selected),
+        jbool_field("isCliTask", item.is_cli_task),
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+pub fn encode_outcome_json(o: CleanupOutcome) -> str {
+    let fields: Vec<str> = [
+        jstr_field("target", o.target),
+        jopt_u64_field("freedBytes", o.freed_bytes),
+        jbool_field("succeeded", o.succeeded),
+        jstr_field("detail", o.detail),
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+// Internal progress sink used by scanner/cleaner. Callers pass an empty
+// request id in the CLI/GUI paths, so no out-of-process protocol is exposed.
+pub fn emit_worker_progress(_op: str, _req_id: str, _data_json: str) needs { std.sys.Stdio } {
+}

@@ -10,9 +10,6 @@ pub fn main() -> u8 {
             let out_path = if args.len() >= 2u64 { args[1].clone() } else { "macclean-headless.png" }
             return run_gui(.Some(out_path))
         }
-        if args[0] == "--worker" {
-            return run_worker_loop()
-        }
         run_cli(args)
     }
 }

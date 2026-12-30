@@ -50,6 +50,9 @@ jobs:
           VERSION="${TAG#v}"
           VERSION="$VERSION" ./scripts/build-app.sh
           lipo -archs "MacClean.app/Contents/MacOS/MacClean" | grep -qw arm64
+          ./scripts/check-blood-only.sh
+          test "$(otool -D MacClean.app/Contents/Frameworks/libapp_updater.dylib | tail -n 1)" = "@rpath/libapp_updater.dylib"
+          ! otool -L MacClean.app/Contents/MacOS/MacClean MacClean.app/Contents/Frameworks/libapp_updater.dylib | grep -E -i 'libswift|Xcode\.app|CommandLineTools'
 
           DMG_NAME="MacClean-${VERSION}.dmg"
           STAGING_DIR="$(mktemp -d)"

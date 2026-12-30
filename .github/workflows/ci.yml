@@ -34,6 +34,9 @@ jobs:
       - name: Sync portable updater from locked flake revision
         run: ./scripts/sync-updater.sh
 
+      - name: Verify Blood-only sources (no Swift/Xcode)
+        run: ./scripts/check-blood-only.sh
+
       - name: Fetch Blood UI packages, check, test, and build MacClean
         run: |
           cd blood
@@ -46,6 +49,50 @@ jobs:
         run: |
           ./target/MacClean --headless-render target/macclean-headless.png
           test -s target/macclean-headless.png
+
+      - name: Build and verify standalone app bundle
+        run: |
+          ./scripts/build-app.sh
+          codesign --verify --deep --strict MacClean.app
+          test "$(otool -D MacClean.app/Contents/Frameworks/libapp_updater.dylib | tail -n 1)" = "@rpath/libapp_updater.dylib"
+          ! otool -L MacClean.app/Contents/MacOS/MacClean MacClean.app/Contents/Frameworks/libapp_updater.dylib | grep -E -i 'libswift|Xcode\.app|CommandLineTools'
+
+  nix-macos:
+    name: Nix macOS (Blood-only)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: DeterminateSystems/nix-installer-action@c8249a3f7a40404c74628cf4686960563414c544 # v23
+        with:
+          determinate: false
+
+      - name: Verify Nix flake outputs
+        run: |
+          nix flake check --all-systems --no-build
+          nix build .#macclean --no-link --print-build-logs
+
+      - name: Verify Nix app has no Swift/Xcode runtime
+        run: |
+          out="$(nix path-info .#macclean)"
+          test -x "$out/Applications/MacClean.app/Contents/MacOS/MacClean"
+          test -f "$out/Applications/MacClean.app/Contents/Frameworks/libapp_updater.dylib"
+          if nix-store -q --references "$out" | grep -E -i 'swift|xcode'; then
+            echo "Unexpected Swift/Xcode runtime dependency in Nix closure" >&2
+            exit 1
+          fi
+          ! otool -L "$out/Applications/MacClean.app/Contents/MacOS/MacClean" "$out/Applications/MacClean.app/Contents/Frameworks/libapp_updater.dylib" | grep -E -i 'libswift|Xcode\.app|CommandLineTools'
+
+      - name: Verify dev shell uses Blood 0.0.28 and no Swift compiler
+        run: |
+          nix develop --command bash -c '
+            set -euo pipefail
+            test "$(blood --version | awk "{print \\$2}")" = "0.0.28"
+          '
+          if nix path-info -r .#devShells.aarch64-darwin.default | grep -E -i 'swift|xcode'; then
+            echo "Unexpected Swift/Xcode package in the Nix dev shell closure" >&2
+            exit 1
+          fi
 
   docs:
     name: Docs Typecheck & Tests

@@ -6,7 +6,8 @@ A native **macOS (Apple Silicon)** desktop utility written entirely in **Blood**
 
 ## Architecture
 
-- **Single Blood binary (`blood/`, compiled as `MacClean`)**: written in **Blood** (`v0.0.28`) with a small Objective-C ARC bridge (`blood/mac/macos_bridge.m`). Owns the native macOS desktop GUI (`pkg/ui` + `ui.app` + `ui.desktop`), repository scanning, APFS copy-on-write clone sizing, Mac Cleanup scanning and maintenance, direct permanent deletion, opt-in Cargo auto-clean, system package cache detection, background scheduling (`launchd`), update checks, and CLI commands (`scan`, `clean`, `autoclean`, `check`). A `macclean-core` symlink inside `MacClean.app/Contents/MacOS/` preserves compatibility with existing `launchd` plists.
+- **Single Blood binary (`blood/`, compiled as `MacClean`)**: written in **Blood** (`v0.0.28`) with a small Objective-C ARC bridge (`blood/mac/macos_bridge.m`). Owns the native macOS desktop GUI (`pkg/ui` + `ui.app` + `ui.desktop`), repository scanning, APFS copy-on-write clone sizing, Mac Cleanup scanning and maintenance, direct permanent deletion, opt-in Cargo auto-clean, system package cache detection, background scheduling (`launchd`), update checks, and CLI commands (`scan`, `clean`, `autoclean`, `check`). The GUI calls core services directly in-process; there is no JSON-RPC worker subprocess. A `macclean-core` symlink inside `MacClean.app/Contents/MacOS/` preserves compatibility with existing `launchd` plists.
+- **No Xcode or Swift toolchain**: the app has no Swift sources, `.xcodeproj`, `Package.swift`, or SwiftUI code. Building only needs the Blood compiler plus Apple Command Line Tools (`clang` and the macOS SDK). `scripts/check-blood-only.sh` and CI reject Swift/Xcode build references and verify that the standalone and Nix app binaries have no Swift/Xcode runtime dependencies.
 
 ## Features
 
@@ -60,7 +61,7 @@ Prebuilt releases are published on [GitHub Releases](https://github.com/osbyrne/
 
 ### Updating MacClean
 
-The Blood core uses the portable [app_updater](https://github.com/osbyrne/app-updater) package locked in `flake.lock`. `nix build` and `nix develop` populate it directly from the `updater` flake input; for standalone builds, `./scripts/sync-updater.sh` (called automatically by `./scripts/build-app.sh`) fetches the locked revision into the gitignored `blood/vendor/app_updater/` directory.
+The Blood app uses the portable [app_updater](https://github.com/osbyrne/app-updater) package locked in `flake.lock`. `nix build` and `nix develop` populate it directly from the `updater` flake input; for standalone builds, `./scripts/sync-updater.sh` (called automatically by `./scripts/build-app.sh`) fetches the locked revision into the gitignored `blood/vendor/app_updater/` directory.
 
 The GUI sends its process ID and the approved release version. On macOS the bundled library verifies a signed DMG and waits for the GUI to quit before swapping and reopening the app. Windows checks the MSI signature, upgrade code, version and GitHub asset digest and starts a user-session waiter. It reopens MacClean only on Windows Installer success. Flatpak and Nix keep control of their installations.
 
@@ -76,7 +77,7 @@ If the same store output belongs to multiple installations or the configuration 
 
 ## Development
 
-The Blood toolchain and platform dependencies are pinned with Nix in `flake.nix`, `nix/blood.nix`, and `flake.lock`.
+The Blood toolchain and platform dependencies are pinned with Nix in `flake.nix`, `nix/blood.nix`, and `flake.lock`. No Xcode installation or Swift compiler is needed; the Objective-C bridge only needs Command Line Tools.
 
 ```bash
 # Enter the pinned dev shell
@@ -91,8 +92,10 @@ open --env MACCLEAN_INSTALL_CHANNEL=dev ./MacClean.app
 
 # Use ./scripts/build-app.sh --install only for a standalone copy in /Applications.
 
-# Verify the Nix flake build
+# Verify the Blood-only and Nix integration
+./scripts/check-blood-only.sh
 nix flake check
+nix build .#macclean --no-link
 ```
 
 ## Website

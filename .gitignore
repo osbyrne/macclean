@@ -2,6 +2,8 @@
 /.direnv/
 /.pre-commit-config.yaml
 /target
+/__pycache__/
+*.pyc
 /.build
 /blood/.blood
 /blood/vendor

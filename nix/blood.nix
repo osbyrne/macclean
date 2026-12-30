@@ -34,7 +34,11 @@ stdenv.mkDerivation {
       unset DEVELOPER_DIR SDKROOT CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH NIX_CFLAGS_COMPILE NIX_LDFLAGS MACOSX_DEPLOYMENT_TARGET CC CXX
       export PATH="/usr/bin:/bin:/usr/sbin:/sbin:\$PATH"
       export BLOOD_CC="/usr/bin/clang"
-      if [ -x /usr/bin/xcrun ]; then
+      # Use Command Line Tools, never a full Xcode.app, when both are installed.
+      export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+      if [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk ]; then
+        export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+      elif [ -x /usr/bin/xcrun ]; then
         export SDKROOT="\$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
       fi
     fi

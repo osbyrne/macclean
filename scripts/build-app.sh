@@ -69,14 +69,28 @@ fi
 if [[ -f "$UPDATER_DYLIB" ]]; then
   cp "$UPDATER_DYLIB" "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
   chmod u+w "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
+  # Upstream stamps the revision into the dylib's install name. Normalize it
+  # so the bundled library has a stable, self-contained identity.
+  install_name_tool -id "@rpath/libapp_updater.dylib" "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
 fi
 
-# Compile single Blood binary against Apple SDK
+# Compile the single Blood binary against the macOS SDK. /usr/bin/clang and
+# /usr/bin/xcrun come from Command Line Tools; full Xcode is not required.
+# SDKROOT supplies Apple framework headers for the Objective-C FFI bridge
+# only. Blood remains the sole application/UI compiler.
 (
   unset DEVELOPER_DIR SDKROOT CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH NIX_CFLAGS_COMPILE NIX_LDFLAGS MACOSX_DEPLOYMENT_TARGET CC CXX
   export PATH="$(dirname "$BLOOD_BIN"):/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
   export BLOOD_CC=/usr/bin/clang
-  export SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
+  # Use Command Line Tools, never a full Xcode.app, when both are installed.
+  export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+  CLT_SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+  if [[ ! -d "$CLT_SDK" ]]; then
+    echo "Error: Apple Command Line Tools SDK not found at $CLT_SDK" >&2
+    echo "Install Apple Command Line Tools, then rerun this script." >&2
+    exit 1
+  fi
+  export SDKROOT="$CLT_SDK"
 
   (cd "$ROOT_DIR/blood" && "$BLOOD_BIN" build macclean.main -o "$APP_DIR/Contents/MacOS/$APP_NAME")
 )
