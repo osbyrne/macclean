@@ -1,0 +1,1416 @@
+namespace macclean
+
+pub const CODEX_RELEASE_GROUP: str = "Previous Codex versions"
+
+fn codex_manifest(directory: str) -> Option<(str, str)> needs { std.sys.Fs, MacBridgeSys } {
+    let file = std.path.join(directory, "codex-package.json")
+    let binary = std.path.join(directory, "bin/codex")
+    let .Some(file_meta) = mac_stat_meta(file) else { return .None }
+    let .Some(bin_meta) = mac_stat_meta(binary) else { return .None }
+    if file_meta.realpath != file || bin_meta.realpath != binary || !bin_meta.is_executable {
+        return .None
+    }
+    let text = try { std.sys.Fs.read_text(file)? } catch { _ => return .None }
+    let parsed = try { std.json.Value.parse(text)? } catch { _ => return .None }
+    let layout = ji64(parsed, "layoutVersion", -1i64)
+    let variant = jstr(parsed, "variant")
+    let entrypoint = jstr(parsed, "entrypoint")
+    let target = jstr(parsed, "target")
+    let version = jstr(parsed, "version")
+    if layout != 1i64 || variant != "codex" || entrypoint != "bin/codex" {
+        return .None
+    }
+    if target != "aarch64-apple-darwin" && target != "x86_64-apple-darwin" {
+        return .None
+    }
+    if !mac_is_semver_triple(version) {
+        return .None
+    }
+    if path_file_name(directory) != "$version-$target" {
+        return .None
+    }
+    .Some((version, target))
+}
+
+pub fn codex_release_eligible(directory: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    let releases = path_parent(directory)
+    let pkg = path_parent(releases)
+    let current_link = std.path.join(pkg, "current")
+    let .Some(cur_meta) = mac_stat_meta(current_link) else { return false }
+    let current = cur_meta.realpath
+    if current.is_empty() || path_parent(current) != releases {
+        return false
+    }
+    let .Some((active_ver, active_target)) = codex_manifest(current) else { return false }
+    let .Some((cand_ver, cand_target)) = codex_manifest(directory) else { return false }
+    if cand_target != active_target { return false }
+    if !(mac_compare_numeric(cand_ver, active_ver) is .Less) { return false }
+    let update_text = try { std.sys.Fs.read_text(std.path.join(pkg, "auto-update-version"))? } catch { _ => return false }
+    if update_text.trim() != path_file_name(current) { return false }
+
+    let cmd = std.sys.command("/usr/sbin/lsof")
+    std.sys.arg(mut cmd, "-nP")
+    std.sys.arg(mut cmd, "-t")
+    std.sys.arg(mut cmd, "+D")
+    std.sys.arg(mut cmd, directory)
+    cmd.stderr = .MergeStdout
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => return false }
+    exit_code_u8(out.status) == 1u8 && out.stdout.is_empty()
+}
+
+pub fn codex_release_lock(directory: str) -> i32 needs { MacBridgeSys } {
+    let pkg = path_parent(path_parent(directory))
+    mac_flock_open(std.path.join(pkg, "install.lock"))
+}
+
+struct ScanChild {
+    path: str
+    is_dir: bool
+}
+
+struct MacScanState {
+    home: str
+    library: str
+    caches: str
+    support: str
+    system: bool
+    now_secs: i64
+    cutoff_secs: i64
+    exclusions: MacExclusions
+    excluded_set: Set<str>
+    seen: Set<str>
+    denied_set: Set<str>
+    items: Vec<MacCandidate>
+}
+
+fn scan_valid(path: str) -> bool needs { MacBridgeSys } {
+    let .Some(meta) = mac_stat_meta(path) else { return false }
+    meta.realpath == path
+}
+
+fn scan_old(st: MacScanState, path: str, days: i64) -> bool needs { MacBridgeSys } {
+    let .Some(meta) = mac_stat_meta(path) else { return false }
+    let latest = if meta.ctime > meta.mtime { meta.ctime } else { meta.mtime }
+    latest < st.now_secs - days * 86400i64
+}
+
+fn scan_children(mut st: MacScanState, dir: str) -> Vec<ScanChild> needs { std.sys.Fs, MacBridgeSys } {
+    if !scan_valid(dir) || st.excluded_set.contains(dir) { return [] }
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        e => {
+            if !(e.kind is .NotFound) {
+                let _ = st.denied_set.insert(dir.clone())
+            }
+            return []
+        }
+    }
+    let out: Vec<ScanChild> = []
+    for ent in entries {
+        if ent.name.starts_with(".") { continue }
+        let child_path = std.path.join(dir, ent.name)
+        let is_dir = ent.kind is .Dir
+        out.push(ScanChild { path: child_path, is_dir })
+    }
+    out
+}
+
+fn scan_add(
+    mut st: MacScanState,
+    path: str,
+    group: str,
+    owner: Option<str>,
+    review: bool,
+    old_file: bool,
+    removal: MacRemoval,
+    recent_file: bool,
+) needs { std.sys.Fs, MacBridgeSys } {
+    if mac_exclusions_covers(st.exclusions, path) { return }
+    let owner_str = owner ?? ""
+    if protected_bundle(owner_str) { return }
+    let .Some(meta) = mac_stat_meta(path) else { return }
+    if meta.realpath != path { return }
+    let want_file = old_file || recent_file
+    if want_file {
+        if meta.file_type != "file" { return }
+    } else {
+        if meta.file_type != "dir" { return }
+    }
+    if old_file {
+        let latest = if meta.ctime > meta.mtime { meta.ctime } else { meta.mtime }
+        if latest >= st.cutoff_secs { return }
+    }
+    if group == "Installers older than 14 days" {
+        if meta.atime >= st.cutoff_secs { return }
+    }
+    if removal != .Evict && meta.is_ubiquitous { return }
+    if !st.seen.insert(path.clone()) { return }
+    if !mac_permitted(path, st.home) { return }
+
+    let size: u64 = 0u64
+    let fingerprint: u64 = 0u64
+    if want_file {
+        size = meta.size
+    } else {
+        match mac_measure_dir(path, st.exclusions.paths) {
+            .Ok { bytes, fingerprint: fp } => {
+                size = bytes
+                fingerprint = fp
+            }
+            .Skipped => return
+            .Denied => {
+                let _ = st.denied_set.insert(path.clone())
+                return
+            }
+        }
+    }
+    if size == 0u64 { return }
+    st.items.push(MacCandidate {
+        path: path.clone()
+        group: group.clone()
+        owner: owner.clone()
+        review
+        inode: meta.inode
+        device: meta.device
+        modified_secs: meta.mtime
+        bytes: size
+        fingerprint
+        removal
+        is_selected: true
+    })
+}
+
+fn scan_offer(
+    mut st: MacScanState,
+    path: str,
+    group: str,
+    owner: Option<str>,
+    is_file: bool,
+    action: MacRemoval,
+) needs { std.sys.Fs, MacBridgeSys } {
+    scan_add(mut st, path, group, owner, true, false, action, is_file)
+}
+
+fn is_service_label(label: str) -> bool {
+    let parts = std.text.split(label, ".")
+    if parts.len() < 3u64 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        let b = std.bytes.of_str(part)
+        let v = b.view_of()
+        for i in 0..v.len() {
+            if !mac_is_word_or_hyphen(v[i]) { return false }
+        }
+    }
+    true
+}
+
+fn is_reverse_dns_cache_id(id: str) -> bool {
+    let rest = if id.starts_with("com.") {
+        id[4u64..id.len()].clone()
+    } else if id.starts_with("org.") {
+        id[4u64..id.len()].clone()
+    } else if id.starts_with("net.") {
+        id[4u64..id.len()].clone()
+    } else if id.starts_with("app.") {
+        id[4u64..id.len()].clone()
+    } else if id.starts_with("io.") {
+        id[3u64..id.len()].clone()
+    } else {
+        return false
+    }
+    let bytes = std.bytes.of_str(rest)
+    let raw = bytes.view_of()
+    let len = raw.len()
+    let dot_idx: Option<u64> = .None
+    for i in 0..len {
+        if raw[i] == 46u8 {
+            dot_idx = .Some(i)
+            break
+        }
+    }
+    let .Some(dot) = dot_idx else { return false }
+    if dot == 0u64 || dot + 1u64 >= len { return false }
+    for i in 0..dot {
+        if !mac_is_word_or_hyphen(raw[i]) { return false }
+    }
+    for i in (dot + 1u64)..len {
+        let ch = raw[i]
+        if !mac_is_word_or_hyphen(ch) && ch != 46u8 { return false }
+    }
+    true
+}
+
+fn is_gradle_version_dir(name: str) -> bool {
+    let s = if name.starts_with("gradle-") {
+        name[7u64..name.len()].clone()
+    } else {
+        name.clone()
+    }
+    if s.ends_with("-all") {
+        s = s[0u64..(s.len() - 4u64)].clone()
+    } else if s.ends_with("-bin") {
+        s = s[0u64..(s.len() - 4u64)].clone()
+    }
+    let parts = std.text.split(s, ".")
+    if parts.len() < 2u64 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        let b = std.bytes.of_str(part)
+        let v = b.view_of()
+        for i in 0..v.len() {
+            if !mac_is_ascii_digit(v[i]) { return false }
+        }
+    }
+    true
+}
+
+fn is_rotated_log_name(lower_name: str) -> bool {
+    let base = lower_name.clone()
+    let had_comp = false
+    if base.ends_with(".gz") {
+        base = base[0u64..(base.len() - 3u64)].clone()
+        had_comp = true
+    } else if base.ends_with(".bz2") {
+        base = base[0u64..(base.len() - 4u64)].clone()
+        had_comp = true
+    } else if base.ends_with(".xz") {
+        base = base[0u64..(base.len() - 3u64)].clone()
+        had_comp = true
+    }
+    if had_comp && base.ends_with(".log") {
+        return true
+    }
+    // Check trailing .<digits> preceded by .log
+    let bytes = std.bytes.of_str(base)
+    let raw = bytes.view_of()
+    let len = raw.len()
+    let i = len
+    while i > 0u64 && mac_is_ascii_digit(raw[i - 1u64]) {
+        i -= 1u64
+    }
+    if i == len || i == 0u64 || raw[i - 1u64] != 46u8 {
+        return false
+    }
+    let prefix = base[0u64..(i - 1u64)].clone()
+    prefix.ends_with(".log")
+}
+
+fn previous_app_copy_base(name: str) -> Option<str> {
+    let lower = ascii_lower(name)
+    if !lower.ends_with(".app") { return .None }
+    let stem_len = lower.len() - 4u64
+    let stem_lower = lower[0u64..stem_len].clone()
+    let bytes = std.bytes.of_str(stem_lower)
+    let raw = bytes.view_of()
+
+    let sep_idx: Option<u64> = .None
+    for word in ["previous", "backup", "old"] {
+        if stem_lower.ends_with(word) && stem_len > word.len() + 1u64 {
+            let idx = stem_len - word.len() - 1u64
+            let sep = raw[idx]
+            if sep == 32u8 || sep == 46u8 || sep == 95u8 || sep == 45u8 {
+                sep_idx = .Some(idx)
+                break
+            }
+        }
+    }
+    if sep_idx is .None {
+        let i = stem_len
+        while i > 0u64 && mac_is_ascii_digit(raw[i - 1u64]) {
+            i -= 1u64
+        }
+        if i < stem_len && i >= 2u64 {
+            let sep = raw[i - 1u64]
+            if sep == 32u8 || sep == 46u8 || sep == 95u8 || sep == 45u8 {
+                sep_idx = .Some(i - 1u64)
+            }
+        }
+    }
+    let .Some(cut) = sep_idx else { return .None }
+    if cut == 0u64 { return .None }
+    .Some(name[0u64..cut].clone())
+}
+
+fn hex_nibble(ch: u8) -> Option<u8> {
+    if ch >= 48u8 && ch <= 57u8 { return .Some(ch - 48u8) }
+    if ch >= 65u8 && ch <= 70u8 { return .Some(ch - 55u8) }
+    if ch >= 97u8 && ch <= 102u8 { return .Some(ch - 87u8) }
+    .None
+}
+
+fn decode_file_url_path(raw: str) -> Option<str> {
+    if !raw.starts_with("file://") { return .None }
+    let rest = raw[7u64..raw.len()].clone()
+    if rest.starts_with("localhost/") {
+        rest = rest[9u64..rest.len()].clone()
+    }
+    if !rest.starts_with("/") { return .None }
+    let bytes = std.bytes.of_str(rest)
+    let view = bytes.view_of()
+    let len = view.len()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < len {
+        if view[i] == 37u8 && i + 2u64 < len {
+            if hex_nibble(view[i + 1u64]) is .Some(hi) {
+                if hex_nibble(view[i + 2u64]) is .Some(lo) {
+                    out.push_byte(hi * 16u8 + lo)
+                    i += 3u64
+                    continue
+                }
+            }
+        }
+        out.push_byte(view[i])
+        i += 1u64
+    }
+    let decoded = std.text.from_utf8_lossy(out.view_of())
+    .Some(mac_normalize_path(decoded))
+}
+
+fn extract_app_bundle_prefix(executable: str) -> Option<str> {
+    if std.text.find_sub_in(executable, 0u64, executable.len(), ".app/") is .Some(pos) {
+        let end = pos + 4u64
+        return .Some(executable[0u64..end].trim())
+    }
+    if executable.ends_with(".app") {
+        return .Some(executable.trim())
+    }
+    .None
+}
+
+fn service_matches_id(services: Set<str>, id: str) -> bool {
+    if services.contains(id) { return true }
+    let prefix = "$id."
+    for s in services.items() {
+        if s.starts_with(prefix) { return true }
+    }
+    false
+}
+
+fn rules_services(mut st: MacScanState, running_apps: Vec<RunningAppInfo>) -> Set<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    let roots: Vec<str> = [std.path.join(st.library, "LaunchAgents")]
+    if st.system {
+        roots.push("/Library/LaunchAgents")
+        roots.push("/Library/LaunchDaemons")
+    }
+    let active: Set<str> = Set.new()
+    for root in roots {
+        let files = scan_children(mut st, root)
+        for entry in files {
+            if mac_path_extension(entry.path) != "plist" { continue }
+            let .Some(job) = mac_plist_json(entry.path) else { continue }
+            let label = jstr(job, "Label")
+            if label.is_empty() || label.starts_with("com.apple.") || protected_bundle(label) { continue }
+            let args = jstr_list(job, "ProgramArguments")
+            let executable = jstr(job, "Program")
+            if executable.is_empty() && !args.is_empty() {
+                executable = args[0].clone()
+            }
+            if executable == "/usr/bin/open" {
+                for a in args {
+                    if a.ends_with(".app") && a.starts_with("/") {
+                        executable = a.clone()
+                        break
+                    }
+                }
+            }
+            let stem = path_file_name(mac_path_deleting_extension(entry.path))
+            let home_apps_prefix = "${st.home}/Applications/"
+            let app_opt = extract_app_bundle_prefix(executable)
+            let ok_shape = scan_old(st, entry.path, 14i64)
+                && stem == label
+                && is_service_label(label)
+                && (executable.starts_with("/Applications/") || executable.starts_with(home_apps_prefix))
+                && !executable.contains("/../")
+            if !ok_shape {
+                let _ = active.insert(label)
+                continue
+            }
+            let .Some(app_path) = app_opt else {
+                let _ = active.insert(label)
+                continue
+            }
+            let bundle_parent = path_parent(app_path)
+            let home_apps = "${st.home}/Applications"
+            let bundle_name = path_file_name(app_path)
+            let app_running = false
+            for ra in running_apps {
+                if !ra.bundle_path.is_empty() && path_file_name(ra.bundle_path) == bundle_name {
+                    app_running = true
+                    break
+                }
+            }
+            let ok_missing = (bundle_parent == "/Applications" || bundle_parent == home_apps)
+                && (mac_stat_meta(app_path) is .None)
+                && !mac_app_installed(label)
+                && !app_running
+            if !ok_missing {
+                let _ = active.insert(label)
+                continue
+            }
+            if st.system {
+                let domain = if entry.path.contains("/LaunchDaemons/") {
+                    "system"
+                } else {
+                    "gui/${mac_uid()}"
+                }
+                let cmd = std.sys.command("/bin/launchctl")
+                std.sys.arg(mut cmd, "print")
+                std.sys.arg(mut cmd, "$domain/$label")
+                cmd.stdout = .Null
+                cmd.stderr = .Null
+                let out = try { std.sys.Process.run_status(cmd)? } catch { _ => continue }
+                if exit_code_u8(out.status) != 113u8 {
+                    let _ = active.insert(label)
+                    continue
+                }
+            }
+            scan_offer(mut st, entry.path, "Services for missing apps", .Some(label), true, .TrashOnly)
+        }
+    }
+    active
+}
+
+fn rules_installers_and_attachments(mut st: MacScanState) needs { std.sys.Fs, MacBridgeSys } {
+    let mail_dl = std.path.join(st.library, "Containers/com.apple.mail/Data/Library/Mail Downloads")
+    for folder in scan_children(mut st, mail_dl) {
+        if !mac_is_valid_uuid(path_file_name(folder.path)) { continue }
+        for file in scan_children(mut st, folder.path) {
+            if !file.is_dir && scan_old(st, file.path, 30i64) {
+                scan_offer(mut st, file.path, "Opened Mail attachment copies", .Some("com.apple.mail"), true, .TrashOnly)
+            }
+        }
+    }
+    let folders: Vec<str> = [
+        std.path.join(st.home, "Downloads"),
+        std.path.join(st.home, "Desktop"),
+        std.path.join(st.home, "Applications"),
+    ]
+    if st.system {
+        folders.push("/Applications")
+    }
+    for folder in folders {
+        for entry in scan_children(mut st, folder) {
+            if !scan_old(st, entry.path, 14i64) { continue }
+            let name = path_file_name(entry.path)
+            let ext = mac_path_extension(entry.path)
+            if ext == "pkg" && name.starts_with("InstallAssistant") {
+                scan_offer(mut st, entry.path, "macOS installer downloads", .Some("com.apple.InstallAssistant"), !entry.is_dir, .TrashOnly)
+            }
+            if ext != "app" || !entry.is_dir { continue }
+            let .Some(metadata) = mac_plist_json(std.path.join(entry.path, "Contents/Info.plist")) else { continue }
+            let identifier = jstr(metadata, "CFBundleIdentifier")
+            if identifier.is_empty() { continue }
+            if identifier.starts_with("com.apple.InstallAssistant.")
+                && name.starts_with("Install macOS ")
+                && file_exists(std.path.join(entry.path, "Contents/SharedSupport/SharedSupport.dmg"))
+            {
+                scan_offer(mut st, entry.path, "Downloaded macOS installers", .Some(identifier), false, .TrashOnly)
+                continue
+            }
+            if identifier.starts_with("com.apple.") || protected_bundle(identifier) { continue }
+            let version = jstr(metadata, "CFBundleVersion")
+            if version.is_empty() { continue }
+            let .Some(base_prefix) = previous_app_copy_base(name) else { continue }
+            let sibling = std.path.join(folder, "$base_prefix.app")
+            let .Some(installed) = mac_plist_json(std.path.join(sibling, "Contents/Info.plist")) else { continue }
+            if jstr(installed, "CFBundleIdentifier") != identifier { continue }
+            let current = jstr(installed, "CFBundleVersion")
+            if current.is_empty() { continue }
+            if mac_compare_numeric(version, current) is .Less {
+                scan_offer(mut st, entry.path, "Previous app copies", .Some(identifier), false, .TrashOnly)
+            }
+        }
+    }
+}
+
+fn rules_applications(mut st: MacScanState, running_apps: Vec<RunningAppInfo>) needs { std.sys.Fs, MacBridgeSys } {
+    let local_leaves: [str; 10] = [
+        "Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache",
+        "GraphiteDawnCache", "DawnWebGPUCache", "GPUPersistentCache", "ShaderCache", "GrShaderCache",
+    ]
+    let owners_map: Map<str, str> = Map.new()
+    owners_map.insert("t3code-v2", "com.t3tools.t3code")
+    owners_map.insert("T3 Code", "com.t3tools.t3code")
+    owners_map.insert("Codex", "com.openai.codex")
+    owners_map.insert("Claude", "com.anthropic.claudefordesktop")
+    owners_map.insert("Code", "com.microsoft.VSCode")
+    owners_map.insert("Cursor", "com.todesktop.230313mzl4w4u92")
+    owners_map.insert("Arc", "company.thebrowser.Browser")
+    owners_map.insert("Dia", "company.thebrowser.dia")
+    owners_map.insert("Slack", "com.tinyspeck.slackmacgap")
+    owners_map.insert("discord", "com.hnc.Discord")
+    owners_map.insert("Postman", "com.postmanlabs.mac")
+    owners_map.insert("Figma", "com.figma.Desktop")
+
+    let electron_map: Map<str, str> = Map.new()
+    for app in running_apps {
+        if !app.name.is_empty() && !app.bundle_id.is_empty() {
+            if electron_map.get_cloned(app.name) is .None {
+                electron_map.insert(app.name.clone(), app.bundle_id.clone())
+            }
+        }
+    }
+
+    for root in scan_children(mut st, st.support) {
+        if !root.is_dir { continue }
+        let name = path_file_name(root.path)
+        let lower_name = ascii_lower(name)
+        if lower_name.starts_with("com.apple.")
+            || name == "MobileSync"
+            || name == "CloudDocs"
+            || protected_bundle(name)
+            || !scan_valid(root.path)
+        {
+            continue
+        }
+        let known_owner = owners_map.get_cloned(name)
+        let has_known_owner = !(known_owner is .None)
+        let owner = known_owner ?? electron_map.get_cloned(name) ?? name.clone()
+        let marked = file_exists(std.path.join(root.path, "Local State"))
+            && (file_exists(std.path.join(root.path, "Preferences"))
+                || file_exists(std.path.join(root.path, "Default/Preferences"))
+                || file_exists(std.path.join(root.path, "Code Cache"))
+                || file_exists(std.path.join(root.path, "GPUCache")))
+        if !has_known_owner && !marked { continue }
+
+        let profiles: Vec<str> = [root.path.clone()]
+        for c in scan_children(mut st, root.path) {
+            let cn = path_file_name(c.path)
+            if cn == "Default" || cn.starts_with("Profile ") {
+                profiles.push(c.path.clone())
+            }
+        }
+        for p in scan_children(mut st, std.path.join(root.path, "Partitions")) {
+            profiles.push(p.path.clone())
+        }
+        if name == "Arc" || name == "Dia" {
+            for p in scan_children(mut st, std.path.join(root.path, "User Data")) {
+                let pn = path_file_name(p.path)
+                if pn == "Default" || pn.starts_with("Profile ") {
+                    profiles.push(p.path.clone())
+                }
+            }
+        }
+        for profile in profiles {
+            for leaf in local_leaves {
+                scan_offer(mut st, std.path.join(profile, leaf), "App and browser caches", .Some(owner.clone()), false, .Standard)
+            }
+            scan_offer(mut st, std.path.join(profile, "Service Worker/CacheStorage"), "Offline website data", .Some(owner.clone()), false, .TrashOnly)
+        }
+        if name == "Code" || name == "Cursor" || name == "Windsurf" {
+            for folder in scan_children(mut st, std.path.join(root.path, "User/workspaceStorage")) {
+                if !scan_old(st, folder.path, 30i64) { continue }
+                let metadata = std.path.join(folder.path, "workspace.json")
+                if !scan_valid(metadata) { continue }
+                let text = try { std.sys.Fs.read_text(metadata)? } catch { _ => continue }
+                let parsed = try { std.json.Value.parse(text)? } catch { _ => continue }
+                let raw_folder = jstr(parsed, "folder")
+                let .Some(ws_path) = decode_file_url_path(raw_folder) else { continue }
+                if !ws_path.starts_with("${st.home}/")
+                    || file_exists(ws_path)
+                    || ws_path.contains("/Library/CloudStorage/")
+                    || ws_path.contains("/Mobile Documents/")
+                {
+                    continue
+                }
+                scan_offer(mut st, folder.path, "Missing editor workspaces", .Some(owner.clone()), false, .TrashOnly)
+            }
+        }
+    }
+
+    for folder in ["com.apple.wallpaper.agent", "com.apple.wallpaper.extension.aerials"] {
+        let cache = std.path.join(st.library, "Containers/$folder/Data/Library/Caches/com.apple.wallpaper.caches")
+        for dir in scan_children(mut st, cache) {
+            if dir.is_dir && scan_old(st, dir.path, 14i64) && !ascii_lower(path_file_name(dir.path)).contains("cover") {
+                scan_offer(mut st, dir.path, "Wallpaper render caches", .Some(folder.clone()), false, .Standard)
+            }
+        }
+    }
+
+    let media_caches: [(str, str); 5] = [
+        ("Adobe/Common/Media Cache", "com.adobe"),
+        ("Adobe/Common/Media Cache Files", "com.adobe"),
+        ("Adobe/Common/Peak Files", "com.adobe"),
+        ("Zed/Cache", "dev.zed.Zed"),
+        ("com.apple.wallpaper/Cache", "com.apple.wallpaper.agent"),
+    ]
+    for pair in media_caches {
+        let (rel, owner) = pair
+        scan_offer(mut st, std.path.join(st.support, rel), "Media and app caches", .Some(owner.clone()), false, .Standard)
+    }
+
+    let app_sys_caches: [(str, str); 8] = [
+        ("GIMP", "org.gimp.gimp"),
+        ("Zed", "dev.zed.Zed"),
+        ("Codex", "com.openai.codex"),
+        ("com.apple.Spotlight", "com.apple.Spotlight"),
+        ("com.apple.python", "com.apple.python"),
+        ("com.apple.iconservices", "com.apple.iconservices"),
+        ("com.apple.geod", "com.apple.geod"),
+        ("com.apple.preferencepanes.searchindexcache", "com.apple.systempreferences"),
+    ]
+    for pair in app_sys_caches {
+        let (name, id) = pair
+        scan_offer(mut st, std.path.join(st.caches, name), "App and system caches", .Some(id.clone()), false, .Standard)
+    }
+
+    for file in scan_children(mut st, std.path.join(st.support, "Codex/Crashpad/reports")) {
+        if mac_path_extension(file.path) == "dmp" && scan_old(st, file.path, 14i64) {
+            scan_offer(mut st, file.path, "Old crash reports", .Some("com.openai.codex"), true, .Standard)
+        }
+    }
+
+    let sandbox_bundles: [str; 9] = [
+        "com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint", "com.microsoft.Outlook",
+        "com.utmapp.UTM", "com.apple.mediaanalysisd", "com.apple.geod",
+        "com.apple.wallpaper.extension.aerials", "com.apple.configurator.xpc.InternetService",
+    ]
+    for bundle in sandbox_bundles {
+        let data_dir = std.path.join(st.library, "Containers/$bundle/Data")
+        for file in scan_children(mut st, std.path.join(data_dir, "tmp")) {
+            if !file.is_dir && scan_old(st, file.path, 14i64) {
+                let ext = mac_path_extension(file.path)
+                if ext == "tmp" || ext == "temp" || ext == "download" || ext == "partial" {
+                    scan_offer(mut st, file.path, "Old app temporary files", .Some(bundle.clone()), true, .TrashOnly)
+                }
+            }
+        }
+        for dir in scan_children(mut st, std.path.join(data_dir, "Library/Caches")) {
+            if dir.is_dir {
+                scan_offer(mut st, dir.path, "Sandboxed app caches", .Some(bundle.clone()), false, .Standard)
+            }
+        }
+    }
+}
+
+fn visit_old_projects(mut st: MacScanState, dir: str, depth: i32) needs { std.sys.Fs, MacBridgeSys } {
+    if depth <= 0i32 || !mac_permitted(dir, st.home) { return }
+    let entries = scan_children(mut st, dir)
+    let names: Set<str> = Set.new()
+    for ent in entries {
+        let _ = names.insert(path_file_name(ent.path))
+    }
+    let js = names.contains("package.json")
+    let cmake = names.contains("CMakeLists.txt")
+    for child in entries {
+        if !child.is_dir { continue }
+        let name = path_file_name(child.path)
+        if name == "node_modules" || name == "dist" || name == "build" || name == "target"
+            || name == "out" || name == "coverage" || name == "vendor" || name == "Pods" || name == "venv"
+        {
+            let marker = std.path.join(child.path, "CMakeCache.txt")
+            let generated = (js && (name == "node_modules" || name == "dist" || name == "coverage"))
+                || (name == "build" && (js || (cmake && file_exists(marker))))
+            let days = if name == "node_modules" { 90i64 } else { 30i64 }
+            if generated
+                && scan_old(st, dir, days)
+                && scan_old(st, child.path, days)
+                && !file_exists(std.path.join(child.path, ".git"))
+            {
+                scan_offer(mut st, child.path, "Old project output", .None, false, .TrashOnly)
+            }
+        } else if !mac_path_extension(child.path).is_empty() || name == "Library" || name == "Documents" || name == "Downloads" {
+            continue
+        } else {
+            visit_old_projects(mut st, child.path, depth - 1i32)
+        }
+    }
+}
+
+fn rules_developer(mut st: MacScanState) needs { std.sys.Fs, MacBridgeSys } {
+    let xcode = "com.apple.dt.Xcode"
+    for folder in [
+        "iOS DeviceSupport", "watchOS DeviceSupport", "tvOS DeviceSupport", "visionOS DeviceSupport",
+        "iOS Device Logs", "DerivedData/ModuleCache.noindex", "Products/DeviceInstallDeltas",
+    ] {
+        for entry in scan_children(mut st, std.path.join(st.library, "Developer/Xcode/$folder")) {
+            if scan_old(st, entry.path, 30i64) {
+                scan_offer(mut st, entry.path, "Old Xcode device and build data", .Some(xcode.clone()), !entry.is_dir, .TrashOnly)
+            }
+        }
+    }
+    for folder in [
+        "Developer/CoreDevice/DeviceInstallDeltas", "Developer/Xcode/iOS Device Install Deltas",
+        "Developer/Xcode/DeviceInstallDeltas", "Developer/Xcode/Installations", "Developer/Xcode/TemporaryItems",
+        "Developer/CoreSimulator/Caches", "Developer/DVTDownloads/Downloads",
+    ] {
+        for entry in scan_children(mut st, std.path.join(st.library, folder)) {
+            if scan_old(st, entry.path, 14i64) {
+                scan_offer(mut st, entry.path, "Xcode and simulator temporary files", .Some(xcode.clone()), !entry.is_dir, .TrashOnly)
+            }
+        }
+    }
+    for folder in ["Caches/com.apple.dt.Instruments", "Developer/Xcode/Instruments", "Developer/Instruments"] {
+        for trace in scan_children(mut st, std.path.join(st.library, folder)) {
+            if mac_path_extension(trace.path) == "trace" && scan_old(st, trace.path, 14i64) {
+                scan_offer(mut st, trace.path, "Old Instruments recordings", .Some("com.apple.dt.Instruments"), !trace.is_dir, .TrashOnly)
+            }
+        }
+    }
+    for folder in [".gradle/wrapper/dists", ".gradle/caches", "Library/Caches/JetBrains"] {
+        for dir in scan_children(mut st, std.path.join(st.home, folder)) {
+            if !dir.is_dir || !scan_old(st, dir.path, 30i64) { continue }
+            if folder.contains("JetBrains") {
+                for leaf in ["caches", "index", "compile-server", "tmp"] {
+                    scan_offer(mut st, std.path.join(dir.path, leaf), "Old JetBrains caches", .Some("com.jetbrains"), false, .Standard)
+                }
+            } else if is_gradle_version_dir(path_file_name(dir.path)) {
+                scan_offer(mut st, dir.path, "Old Gradle versions", .Some("com.google.android.studio"), false, .TrashOnly)
+            }
+        }
+    }
+    for folder in [
+        ".local/share/NuGet/v3-cache", ".local/share/NuGet/plugins-cache", ".nuget/packages",
+        ".cache/tealdeer", ".cache/tldr", "Library/Caches/tlrc", "Library/Caches/tealdeer",
+        "Library/Arduino15/staging/packages", "Library/Arduino15/staging/libraries",
+        "Library/Caches/arduino", "Library/Caches/SwiftPM", ".cache/uv/archive-v0",
+    ] {
+        scan_offer(mut st, std.path.join(st.home, folder), "Developer downloads", .None, false, .TrashOnly)
+    }
+    for folder in [".conda/pkgs", "miniconda3/pkgs", "anaconda3/pkgs", "miniforge3/pkgs"] {
+        for file in scan_children(mut st, std.path.join(st.home, folder)) {
+            let name = path_file_name(file.path)
+            if scan_old(st, file.path, 14i64) && (mac_path_extension(file.path) == "conda" || name.ends_with(".tar.bz2")) {
+                scan_offer(mut st, file.path, "Conda downloads", .None, true, .Standard)
+            }
+        }
+    }
+    for folder in ["Developer", "code", "Projects"] {
+        visit_old_projects(mut st, std.path.join(st.home, folder), 4i32)
+    }
+}
+
+fn collect_json_strings(v: std.json.Value, depth: i32, mut out: std.bytes.Bytes) {
+    if depth >= 30i32 { return }
+    match v {
+        .Object { keys: _, values } => {
+            for i in 0..values.len() {
+                collect_json_strings(values[i].clone(), depth + 1i32, mut out)
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() {
+                collect_json_strings(items[i].clone(), depth + 1i32, mut out)
+            }
+        }
+        .Str { value } => {
+            out.push_str(ascii_lower(value))
+            out.push_byte(10u8)
+        }
+        _ => ()
+    }
+}
+
+fn rules_wallpapers(mut st: MacScanState) needs { std.sys.Fs, MacBridgeSys } {
+    let root = std.path.join(st.support, "com.apple.wallpaper")
+    let videos = scan_children(mut st, std.path.join(root, "aerials/videos"))
+    if st.system {
+        let customer = "/Library/Application Support/com.apple.idleassetsd/Customer"
+        for dir in scan_children(mut st, customer) {
+            let dn = path_file_name(dir.path)
+            if dn == "2KAVC" || dn == "2KHDR" || dn == "2KSDR" || dn == "4KHDR" || dn == "4KSDR" || dn == "4KSDR240FPS" {
+                for v in scan_children(mut st, dir.path) {
+                    videos.push(v.clone())
+                }
+            }
+        }
+    }
+    if videos.is_empty() { return }
+    let .Some(index) = mac_plist_json(std.path.join(root, "Store/Index.plist")) else { return }
+    let sel_buf = std.bytes.Bytes.new()
+    collect_json_strings(index, 0i32, mut sel_buf)
+    let selections = std.text.from_utf8_lossy(sel_buf.view_of())
+
+    for file in videos {
+        if file.is_dir { continue }
+        let ext = mac_path_extension(file.path)
+        let name = ascii_lower(path_file_name(mac_path_deleting_extension(file.path)))
+        if (ext == "download" || ext == "partial" || ext == "tmp") && scan_old(st, file.path, 1i64) {
+            scan_offer(mut st, file.path, "Interrupted wallpaper downloads", .None, true, .TrashOnly)
+        } else if ext == "mov"
+            && mac_is_valid_uuid(name)
+            && selections.contains("com.apple.wallpaper")
+            && !selections.contains(name)
+            && !selections.contains("shuffle")
+            && scan_old(st, file.path, 14i64)
+        {
+            scan_offer(mut st, file.path, "Unused aerial videos", .None, true, .TrashOnly)
+        }
+    }
+}
+
+fn walk_logs(mut st: MacScanState, dir: str, depth: i32) needs { std.sys.Fs, MacBridgeSys } {
+    if depth <= 0i32 { return }
+    let user_logs_prefix = "${st.library}/Logs/"
+    for child in scan_children(mut st, dir) {
+        if child.is_dir {
+            if !protected_bundle(path_file_name(child.path)) {
+                walk_logs(mut st, child.path, depth - 1i32)
+            }
+        } else {
+            let lower_name = ascii_lower(path_file_name(child.path))
+            let lower_ext = ascii_lower(mac_path_extension(child.path))
+            let rotated = is_rotated_log_name(lower_name)
+            let is_log = lower_ext == "log"
+            let is_diag = lower_ext == "ips" || lower_ext == "crash" || lower_ext == "spin"
+                || lower_ext == "diag" || lower_ext == "hang" || lower_ext == "panic" || lower_ext == "dmp"
+            if !rotated && !is_log && !is_diag { continue }
+            if scan_old(st, child.path, 14i64) {
+                scan_offer(mut st, child.path, "Old logs and diagnostics", .None, true, .Standard)
+            } else if is_log && child.path.starts_with(user_logs_prefix) {
+                if mac_stat_meta(child.path) is .Some(meta) {
+                    if meta.size >= 104857600u64 {
+                        scan_offer(mut st, child.path, "Large recent logs", .None, true, .Truncate)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn walk_system_cache_files(mut st: MacScanState, dir: str, depth: i32) needs { std.sys.Fs, MacBridgeSys } {
+    if depth <= 0i32 { return }
+    for child in scan_children(mut st, dir) {
+        if child.is_dir {
+            if !protected_bundle(path_file_name(child.path)) {
+                walk_system_cache_files(mut st, child.path, depth - 1i32)
+            }
+        } else {
+            let lower_ext = ascii_lower(mac_path_extension(child.path))
+            if (lower_ext == "cache" || lower_ext == "log") && scan_old(st, child.path, 14i64) {
+                scan_offer(mut st, child.path, "Old system cache files", .None, true, .TrashOnly)
+            }
+        }
+    }
+}
+
+fn rules_logs_and_temp(mut st: MacScanState) needs { std.sys.Fs, MacBridgeSys } {
+    let roots: Vec<str> = [
+        std.path.join(st.library, "Logs"),
+        std.path.join(st.library, "Developer/CoreSimulator/Logs"),
+        std.path.join(st.library, "Developer/Xcode/iOS Device Logs"),
+    ]
+    if st.system {
+        roots.push("/Library/Logs")
+        roots.push("/var/log")
+        roots.push("/var/db/DiagnosticPipeline")
+        roots.push("/var/db/powerlog")
+        roots.push("/var/db/reportmemoryexception/MemoryLimitViolations")
+    }
+    for root in roots {
+        walk_logs(mut st, root, 5i32)
+    }
+    if !st.system { return }
+
+    walk_system_cache_files(mut st, "/Library/Caches", 5i32)
+
+    let my_uid = mac_uid()
+    let temp = mac_temp_dir()
+    for root in [temp, "/tmp", "/var/tmp"] {
+        for file in scan_children(mut st, root) {
+            if !scan_old(st, file.path, 14i64) { continue }
+            let .Some(meta) = mac_stat_meta(file.path) else { continue }
+            if meta.uid != my_uid { continue }
+            let name = path_file_name(file.path)
+            let ext = mac_path_extension(file.path)
+            let xcode = name.starts_with("Xcode")
+                || name.starts_with("xcodebuild")
+                || (name.starts_with("TemporaryDirectory.") && name.ends_with(".xcresult"))
+            if xcode && (ext == "xcresult" || ext == "tmp" || ext == "log" || ext == "trace") {
+                scan_offer(mut st, file.path, "Xcode temporary files", .Some("com.apple.dt.Xcode"), !file.is_dir, .TrashOnly)
+            } else if !file.is_dir && (ext == "tmp" || ext == "temp" || ext == "partial") {
+                scan_offer(mut st, file.path, "Old system temporary files", .None, true, .TrashOnly)
+            }
+        }
+    }
+
+    for entry in scan_children(mut st, "/Library/Developer/CoreSimulator/Caches/dyld") {
+        if entry.is_dir && scan_old(st, entry.path, 60i64) {
+            scan_offer(mut st, entry.path, "Old simulator system caches", .Some("com.apple.iphonesimulator"), false, .TrashOnly)
+        }
+    }
+}
+
+fn walk_cloud(mut st: MacScanState, dir: str) needs { std.sys.Fs, MacBridgeSys } {
+    for file in scan_children(mut st, dir) {
+        if file.is_dir {
+            if mac_stat_meta(file.path) is .Some(meta) {
+                if !meta.is_package {
+                    walk_cloud(mut st, file.path)
+                }
+            }
+        } else if mac_can_evict_icloud(file.path) {
+            scan_offer(mut st, file.path, "iCloud Drive downloads", .None, true, .Evict)
+        }
+    }
+}
+
+fn rules_cloud(mut st: MacScanState) needs { std.sys.Fs, MacBridgeSys } {
+    walk_cloud(mut st, std.path.join(st.library, "Mobile Documents/com~apple~CloudDocs"))
+}
+
+fn cmp_candidates_desc(a: MacCandidate, b: MacCandidate) -> std.Ordering {
+    if a.bytes > b.bytes { return .Less }
+    if a.bytes < b.bytes { return .Greater }
+    if a.path < b.path { return .Less }
+    if a.path > b.path { return .Greater }
+    .Equal
+}
+
+fn cmp_str_numeric_desc(a: str, b: str) -> std.Ordering {
+    match mac_compare_numeric(path_file_name(b), path_file_name(a)) {
+        .Less => .Less
+        .Equal => .Equal
+        .Greater => .Greater
+    }
+}
+
+pub fn scan_mac_inventory(
+    home: str,
+    system: bool,
+    now_secs: i64,
+    excluded: Vec<str>,
+    include_cloud: bool,
+    running_apps: Vec<RunningAppInfo>,
+) -> MacInventory needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    let raw_home = mac_normalize_path(home)
+    let norm_home = match mac_stat_meta(raw_home) {
+        .Some(m) => if !m.realpath.is_empty() { m.realpath } else { raw_home.clone() }
+        .None => raw_home.clone()
+    }
+    let library = std.path.join(norm_home, "Library")
+    let caches = std.path.join(library, "Caches")
+    let support = std.path.join(library, "Application Support")
+
+    let excluded_set: Set<str> = Set.new()
+    for p in excluded {
+        let _ = excluded_set.insert(p.clone())
+    }
+
+    let st = MacScanState {
+        home: norm_home.clone()
+        library: library.clone()
+        caches: caches.clone()
+        support: support.clone()
+        system
+        now_secs
+        cutoff_secs: now_secs - 14i64 * 86400i64
+        exclusions: MacExclusions { paths: excluded.clone() }
+        excluded_set
+        seen: Set.new()
+        denied_set: Set.new()
+        items: []
+    }
+
+    let protected_access: Option<bool> = if system { mac_can_read_protected_data() } else { .None }
+    let services = rules_services(mut st, running_apps)
+
+    // Chromium-based browsers
+    let browsers: [(str, str); 19] = [
+        ("BrowserOS", "org.browseros.browseros"),
+        ("Helium", "net.imput.helium"),
+        ("Dia", "company.thebrowser.dia"),
+        ("Google/Chrome Dev", "com.google.Chrome.dev"),
+        ("Microsoft Edge Canary", "com.microsoft.edgemac.Canary"),
+        ("Microsoft Edge Dev", "com.microsoft.edgemac.Dev"),
+        ("BraveSoftware/Brave-Browser-Nightly", "com.brave.Browser.nightly"),
+        ("Opera Software/com.operasoftware.OperaGX", "com.operasoftware.OperaGX"),
+        ("Google/Chrome", "com.google.Chrome"),
+        ("BraveSoftware/Brave-Browser", "com.brave.Browser"),
+        ("Microsoft Edge", "com.microsoft.edgemac"),
+        ("Arc", "company.thebrowser.Browser"),
+        ("Google/Chrome Beta", "com.google.Chrome.beta"),
+        ("Google/Chrome Canary", "com.google.Chrome.canary"),
+        ("Microsoft Edge Beta", "com.microsoft.edgemac.Beta"),
+        ("BraveSoftware/Brave-Browser-Beta", "com.brave.Browser.beta"),
+        ("Opera Software/com.operasoftware.Opera", "com.operasoftware.Opera"),
+        ("Chromium", "org.chromium.Chromium"),
+        ("Vivaldi", "com.vivaldi.Vivaldi"),
+    ]
+    for b in browsers {
+        let (folder, owner) = b
+        for root in [caches.clone(), support.clone()] {
+            for leaf in ["ShaderCache", "GrShaderCache", "GraphiteDawnCache", "component_crx_cache", "DawnGraphiteCache"] {
+                scan_add(mut st, std.path.join(root, "$folder/$leaf"), "Browsers", .Some(owner.clone()), false, false, .Standard, false)
+            }
+            for profile in scan_children(mut st, std.path.join(root, folder)) {
+                let pname = path_file_name(profile.path)
+                if pname != "Default" && !pname.starts_with("Profile ") { continue }
+                scan_offer(mut st, std.path.join(profile.path, "Service Worker/CacheStorage"), "Offline website data", .Some(owner.clone()), false, .TrashOnly)
+                for leaf in [
+                    "Cache", "Code Cache", "GPUCache", "DawnCache", "DawnWebGPUCache",
+                    "GPUPersistentCache", "image_cache", "GrShaderCache", "GraphiteDawnCache", "DawnGraphiteCache",
+                ] {
+                    scan_add(mut st, std.path.join(profile.path, leaf), "Browsers", .Some(owner.clone()), false, false, .Standard, false)
+                }
+            }
+        }
+    }
+
+    // Gecko browsers
+    let gecko: [(str, str); 3] = [
+        ("Firefox", "org.mozilla.firefox"),
+        ("zen", "app.zen-browser.zen"),
+        ("Waterfox", "net.waterfox.waterfox"),
+    ]
+    for g in gecko {
+        let (folder, owner) = g
+        for root in [caches.clone(), support.clone()] {
+            for profile in scan_children(mut st, std.path.join(root, "$folder/Profiles")) {
+                for leaf in ["cache2", "startupCache", "shader-cache"] {
+                    scan_add(mut st, std.path.join(profile.path, leaf), "Browsers", .Some(owner.clone()), false, false, .Standard, false)
+                }
+            }
+        }
+    }
+
+    // Safari
+    scan_add(mut st, std.path.join(caches, "com.apple.Safari"), "Browsers", .Some("com.apple.Safari"), false, false, .Standard, false)
+    scan_add(mut st, std.path.join(library, "Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari"), "Browsers", .Some("com.apple.Safari"), false, false, .Standard, false)
+
+    // Known apps
+    let apps: [(str, str, str); 37] = [
+        ("t3code-v2", "com.t3tools.t3code", "Developer tools"),
+        ("T3 Code", "com.t3tools.t3code", "Developer tools"),
+        ("Code - Insiders", "com.microsoft.VSCodeInsiders", "Developer tools"),
+        ("Zed", "dev.zed.Zed", "Developer tools"),
+        ("OpenCode", "ai.opencode.desktop", "AI tools"),
+        ("Linear", "com.linear", "Applications"),
+        ("Raycast", "com.raycast.macos", "Applications"),
+        ("VSCodium", "com.vscodium", "Developer tools"),
+        ("Teams", "com.microsoft.teams", "Messaging"),
+        ("Viber", "com.viber.osx", "Messaging"),
+        ("DiscordCanary", "com.hnc.DiscordCanary", "Messaging"),
+        ("iDingTalk", "com.alibaba.DingTalkMac", "Messaging"),
+        ("WeChat", "com.tencent.xinWeChat", "Messaging"),
+        ("Signal", "org.whispersystems.signal-desktop", "Messaging"),
+        ("WhatsApp", "net.whatsapp.WhatsApp", "Messaging"),
+        ("Telegram", "ru.keepcoder.Telegram", "Messaging"),
+        ("zoom.us", "us.zoom.xos", "Messaging"),
+        ("Sketch", "com.bohemiancoding.sketch3", "Design"),
+        ("Canva", "com.canva.CanvaDesktop", "Design"),
+        ("Postman", "com.postmanlabs.mac", "Developer tools"),
+        ("Antigravity", "com.google.antigravity", "AI tools"),
+        ("Windsurf", "com.exafunction.windsurf", "AI tools"),
+        ("Obsidian", "md.obsidian", "Applications"),
+        ("Slack", "com.tinyspeck.slackmacgap", "Messaging"),
+        ("discord", "com.hnc.Discord", "Messaging"),
+        ("Microsoft Teams", "com.microsoft.teams2", "Messaging"),
+        ("Figma", "com.figma.Desktop", "Design"),
+        ("Claude", "com.anthropic.claudefordesktop", "AI tools"),
+        ("Codex", "com.openai.codex", "AI tools"),
+        ("ChatGPT", "com.openai.chat", "AI tools"),
+        ("Cursor", "com.todesktop.230313mzl4w4u92", "AI tools"),
+        ("Code", "com.microsoft.VSCode", "Developer tools"),
+        ("Notion", "notion.id", "Applications"),
+        ("Spotify", "com.spotify.client", "Applications"),
+        ("Dropbox", "com.getdropbox.dropbox", "Cloud storage"),
+        ("Google Drive", "com.google.drivefs", "Cloud storage"),
+        ("OneDrive", "com.microsoft.OneDrive", "Cloud storage"),
+    ]
+    let app_owner_set: Set<str> = Set.new()
+    for a in apps {
+        let (folder, owner, group) = a
+        let _ = app_owner_set.insert(owner.clone())
+        let review = group == "Messaging" || group == "Cloud storage" || group == "Applications"
+        scan_add(mut st, std.path.join(caches, owner), group, .Some(owner.clone()), review, false, .Standard, false)
+        for leaf in ["Cache", "Code Cache", "GPUCache", "CachedData", "DawnCache"] {
+            scan_add(mut st, std.path.join(support, "$folder/$leaf"), group, .Some(owner.clone()), review, false, .Standard, false)
+        }
+    }
+
+    // Message previews
+    for leaf in ["StickerCache", "Caches/Previews/Attachments", "Caches/Previews/StickerCache"] {
+        scan_add(mut st, std.path.join(library, "Messages/$leaf"), "Message previews", .Some("com.apple.MobileSMS"), true, false, .Standard, false)
+    }
+
+    // Sandboxed containers
+    let apple_containers: Set<str> = Set.new()
+    for cid in [
+        "com.apple.mediaanalysisd", "com.apple.AppStore", "com.apple.stocks",
+        "com.apple.AvatarUI.AvatarPickerMemojiPicker", "com.apple.AMPArtworkAgent",
+        "com.apple.CoreDevice.CoreDeviceService", "com.apple.wallpaper.agent",
+    ] {
+        let _ = apple_containers.insert(cid.clone())
+    }
+    for container in scan_children(mut st, std.path.join(library, "Containers")) {
+        let id = path_file_name(container.path)
+        if !apple_containers.contains(id) && !app_owner_set.contains(id) { continue }
+        let root = std.path.join(container.path, "Data/Library/Caches")
+        for dir in scan_children(mut st, root) {
+            if path_file_name(dir.path) != "com.apple.wallpaper.caches" {
+                scan_add(mut st, dir.path, "Sandboxed app caches", .Some(id.clone()), true, false, .Standard, false)
+            }
+        }
+    }
+
+    // System caches
+    let sys_caches: [(str, str); 6] = [
+        ("GeoServices", "com.apple.Maps"),
+        ("Quick Look", "com.apple.quicklook"),
+        ("com.apple.photoanalysisd", "com.apple.Photos"),
+        ("com.apple.AppleMediaServices", "com.apple.Music"),
+        ("com.apple.bird", "com.apple.bird"),
+        ("com.apple.cloudd", "com.apple.cloudd"),
+    ]
+    for pair in sys_caches {
+        let (folder, owner) = pair
+        scan_add(mut st, std.path.join(caches, folder), "System caches", .Some(owner.clone()), true, false, .Standard, false)
+    }
+
+    // Previous Codex versions
+    for pkg in ["standalone", "app-server-daemon"] {
+        let releases = std.path.join(norm_home, ".codex/packages/$pkg/releases")
+        for directory in scan_children(mut st, releases) {
+            if !directory.is_dir || !scan_valid(directory.path) { continue }
+            let fd = codex_release_lock(directory.path)
+            if fd < 0i32 { continue }
+            defer { mac_flock_close(fd) }
+            if codex_release_eligible(directory.path) {
+                scan_add(mut st, directory.path, CODEX_RELEASE_GROUP, .None, true, false, .Standard, false)
+            }
+        }
+    }
+
+    // Old Claude Code versions
+    let claude = std.path.join(norm_home, ".local/bin/claude")
+    let versions = std.path.join(norm_home, ".local/share/claude/versions")
+    if mac_stat_meta(claude) is .Some(cm) {
+        let active = cm.realpath
+        if !active.is_empty() && path_parent(active) == versions {
+            if mac_stat_meta(active) is .Some(am) {
+                if am.is_executable {
+                    let builds: Vec<str> = []
+                    for child in scan_children(mut st, versions) {
+                        if mac_is_semver_triple(path_file_name(child.path)) {
+                            builds.push(child.path.clone())
+                        }
+                    }
+                    builds.sort_by(cmp_str_numeric_desc)
+                    let idx: u64 = 2u64
+                    while idx < builds.len() {
+                        let build = builds[idx].clone()
+                        if build != active {
+                            scan_add(mut st, build, "Old Claude Code versions", .Some("com.anthropic.claudefordesktop"), true, true, .Standard, false)
+                        }
+                        idx += 1u64
+                    }
+                }
+            }
+        }
+    }
+
+    // Android AVDs, Quick Boot snapshots, and unused system images
+    let avds = std.path.join(norm_home, ".android/avd")
+    let avd_children = scan_children(mut st, avds)
+    let devices: Vec<ScanChild> = []
+    let ini_count: u64 = 0u64
+    for c in avd_children {
+        let ext = mac_path_extension(c.path)
+        if ext == "avd" {
+            devices.push(c.clone())
+        } else if ext == "ini" {
+            ini_count += 1u64
+        }
+    }
+    let references: Vec<str> = []
+    let can_check_images = !devices.is_empty() && (std.sys.Env.var("ANDROID_AVD_HOME") is .None)
+    for device in devices {
+        let config = std.path.join(device.path, "config.ini")
+        let found_ref = false
+        if scan_valid(config) {
+            let cfg_text: Option<str> = try { .Some(std.sys.Fs.read_text(config)?) } catch { _ => .None }
+            if cfg_text is .Some(text) {
+                for line in std.text.lines(text) {
+                    if line.starts_with("image.sysdir.1=") {
+                        let val = line[15u64..line.len()].clone()
+                        let trimmed = std.text.trim_matches(val.trim(), "/")
+                        references.push(trimmed)
+                        found_ref = true
+                        break
+                    }
+                }
+            }
+        }
+        if !found_ref {
+            can_check_images = false
+        }
+        let entries = scan_children(mut st, device.path)
+        if entries.is_empty() { continue }
+        let has_lock = false
+        for ent in entries {
+            if path_file_name(ent.path).contains(".lock") {
+                has_lock = true
+                break
+            }
+        }
+        if has_lock { continue }
+        scan_add(mut st, std.path.join(device.path, "snapshots/default_boot"), "Android Quick Boot snapshots", .Some("com.google.android.studio"), true, false, .Standard, false)
+    }
+    if can_check_images && ini_count == devices.len() {
+        let sdk = std.path.join(library, "Android/sdk")
+        for platform in scan_children(mut st, std.path.join(sdk, "system-images")) {
+            if !path_file_name(platform.path).starts_with("android-") { continue }
+            for variant in scan_children(mut st, platform.path) {
+                for arch in scan_children(mut st, variant.path) {
+                    if arch.path.len() <= sdk.len() + 1u64 { continue }
+                    let relative = arch.path[(sdk.len() + 1u64)..arch.path.len()].clone()
+                    let is_ref = false
+                    for r in references {
+                        if r == relative || r.ends_with("/$relative") {
+                            is_ref = true
+                            break
+                        }
+                    }
+                    if is_ref { continue }
+                    if !file_exists(std.path.join(arch.path, "system.img"))
+                        || !file_exists(std.path.join(arch.path, "package.xml"))
+                    {
+                        continue
+                    }
+                    scan_add(mut st, arch.path, "Android images outside known devices", .Some("com.google.android.studio"), true, false, .Standard, false)
+                }
+            }
+        }
+    }
+
+    // Xcode DerivedData for missing workspaces
+    for build in scan_children(mut st, std.path.join(library, "Developer/Xcode/DerivedData")) {
+        let info = std.path.join(build.path, "info.plist")
+        if !scan_valid(info) { continue }
+        let .Some(plist) = mac_plist_json(info) else { continue }
+        let ws = jstr(plist, "WorkspacePath")
+        if !ws.starts_with("$norm_home/") || file_exists(ws) { continue }
+        if mac_stat_meta(build.path) is .Some(bm) {
+            if bm.mtime < st.cutoff_secs {
+                scan_add(mut st, build.path, "Xcode builds for missing workspaces", .Some("com.apple.dt.Xcode"), true, false, .Standard, false)
+            }
+        }
+    }
+
+    // Saved Application State
+    for state in scan_children(mut st, std.path.join(library, "Saved Application State")) {
+        if mac_path_extension(state.path) != "savedState" { continue }
+        let id = path_file_name(mac_path_deleting_extension(state.path))
+        if service_matches_id(services, id) { continue }
+        if !id.contains(".") || id.starts_with("com.apple.") { continue }
+        if mac_stat_meta(state.path) is .Some(sm) {
+            if sm.mtime < st.cutoff_secs && !mac_app_installed(id) {
+                scan_add(mut st, state.path, "Possible leftover window states", .Some(id), true, false, .Standard, false)
+            }
+        }
+    }
+
+    // ShipIt updater downloads
+    for app in scan_children(mut st, caches) {
+        let name = path_file_name(app.path)
+        if !name.ends_with(".ShipIt") { continue }
+        let id = name[0u64..(name.len() - 7u64)].clone()
+        for file in scan_children(mut st, app.path) {
+            let ext = ascii_lower(mac_path_extension(file.path))
+            if ext == "zip" || ext == "dmg" || ext == "pkg" {
+                scan_add(mut st, file.path, "Old updater downloads", .Some(id.clone()), true, true, .Standard, false)
+            }
+        }
+    }
+
+    // Leftover caches / settings / app data
+    let known: Set<str> = Set.new()
+    for a in apps {
+        let (_, owner, _) = a
+        let _ = known.insert(owner.clone())
+    }
+    for b in browsers {
+        let (_, owner) = b
+        let _ = known.insert(owner.clone())
+    }
+    let _ = known.insert("org.mozilla.firefox")
+    let _ = known.insert("org.cocoapods.CocoaPods")
+
+    for dir in scan_children(mut st, caches) {
+        let id = path_file_name(dir.path)
+        if id == "org.swift.swiftpm" || id.ends_with(".ShipIt") { continue }
+        if !is_reverse_dns_cache_id(id) || ascii_lower(id).starts_with("com.apple.") || known.contains(id) {
+            continue
+        }
+        let installed = mac_app_installed(id) || service_matches_id(services, id)
+        if !installed && !id.ends_with(".ShipIt") && !id.starts_with("com.microsoft.") && !id.starts_with("com.google.") {
+            let prefs = std.path.join(library, "Preferences/$id.plist")
+            scan_add(mut st, prefs, "Possible leftover settings", .Some(id.clone()), true, true, .Standard, false)
+            for leaf in ["Cache", "Code Cache", "GPUCache", "Logs"] {
+                scan_add(mut st, std.path.join(support, "$id/$leaf"), "Possible leftover app data", .Some(id.clone()), true, false, .Standard, false)
+            }
+        }
+        let grp = if installed { "Application caches" } else { "Possible leftovers" }
+        scan_add(mut st, dir.path, grp, .Some(id), true, false, .Standard, false)
+    }
+
+    // Fixed Developer & System caches
+    for path in ["org.swift.swiftpm", "com.apple.dt.Xcode", "com.apple.dt.Xcode.SourceControl.Git"] {
+        scan_add(mut st, std.path.join(caches, path), "Developer tools", .Some("com.apple.dt.Xcode"), true, false, .Standard, false)
+    }
+    for path in ["com.apple.helpd", "com.apple.iconservices.store", "com.apple.QuickLook.thumbnailcache", "com.apple.MediaAnalysis"] {
+        scan_add(mut st, std.path.join(caches, path), "System caches", .Some(path.clone()), true, false, .Standard, false)
+    }
+
+    rules_installers_and_attachments(mut st)
+
+    for folder in ["Desktop", "Downloads"] {
+        for file in scan_children(mut st, std.path.join(norm_home, folder)) {
+            let ext = ascii_lower(mac_path_extension(file.path))
+            if ext == "dmg" || ext == "pkg" || ext == "mpkg" {
+                scan_add(mut st, file.path, "Installers older than 14 days", .None, true, true, .Standard, false)
+            }
+        }
+    }
+
+    rules_applications(mut st, running_apps)
+    rules_developer(mut st)
+    rules_wallpapers(mut st)
+    rules_logs_and_temp(mut st)
+    if include_cloud {
+        rules_cloud(mut st)
+    }
+
+    // Prune nested descendants
+    let all_paths: Set<str> = Set.new()
+    for item in st.items {
+        let _ = all_paths.insert(item.path.clone())
+    }
+    let running_ids: Vec<str> = []
+    for ra in running_apps {
+        if !ra.bundle_id.is_empty() {
+            running_ids.push(ra.bundle_id.clone())
+        }
+    }
+    let pruned: Vec<MacCandidate> = []
+    for item in st.items {
+        let nested = false
+        let ancestor = path_parent(item.path)
+        while ancestor.len() > 1u64 {
+            if all_paths.contains(ancestor) {
+                nested = true
+                break
+            }
+            let next = path_parent(ancestor)
+            if next == ancestor || next.is_empty() { break }
+            ancestor = next
+        }
+        if !nested {
+            let c = item.clone()
+            c.is_selected = !mac_candidate_is_busy(c, running_ids)
+            pruned.push(c)
+        }
+    }
+    pruned.sort_by(cmp_candidates_desc)
+
+    let denied = st.denied_set.items()
+    denied.sort()
+
+    MacInventory {
+        items: pruned
+        denied
+        protected_access
+    }
+}

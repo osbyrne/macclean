@@ -1,5 +1,5 @@
 {
-  description = "MacClean — macOS developer build artifact & cache cleaner with a Blood core and native SwiftUI interface";
+  description = "MacClean — macOS developer build artifact & cache cleaner written entirely in Blood";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -41,29 +41,68 @@
           }
         );
 
-      mkBloodCore =
+      bloodSrc =
+        pkgs:
+        pkgs.lib.cleanSourceWith {
+          src = ./blood;
+          filter =
+            path: type:
+            (type == "directory" && baseNameOf path == "mac")
+            || (
+              type == "regular"
+              && (
+                baseNameOf path == "package.lock"
+                || pkgs.lib.hasSuffix ".blood" path
+                || pkgs.lib.hasSuffix ".m" path
+                || pkgs.lib.hasSuffix ".h" path
+              )
+            );
+        };
+
+      mkBloodDeps =
         { pkgs, blood }:
-        pkgs.stdenv.mkDerivation {
-          pname = "macclean-core";
+        pkgs.stdenvNoCC.mkDerivation {
+          pname = "macclean-blood-deps";
           inherit version;
+          src = bloodSrc pkgs;
+          nativeBuildInputs = [
+            pkgs.git
+            pkgs.cacert
+          ];
+          outputHashMode = "recursive";
+          outputHashAlgo = "sha256";
+          outputHash = "sha256-/C2zGlFJJKfLuqaubhRhoV2P4exilfMdBbA3MZAJQJc=";
 
-          src = pkgs.lib.cleanSourceWith {
-            src = ./blood;
-            filter =
-              path: type:
-              (type == "directory" && baseNameOf path == "mac")
-              || (
-                type == "regular"
-                && (
-                  baseNameOf path == "package.lock"
-                  || pkgs.lib.hasSuffix ".blood" path
-                  || pkgs.lib.hasSuffix ".m" path
-                  || pkgs.lib.hasSuffix ".h" path
-                )
-              );
-          };
+          buildPhase = ''
+            mkdir -p vendor
+            cp -R ${updater}/app_updater vendor/app_updater
+            chmod -R u+w vendor/app_updater
+            export HOME="$TMPDIR"
+            export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+            export BLOOD_PKG_CACHE="$out"
+            mkdir -p "$out"
+            ${blood}/libexec/blood/blood pkg fetch
+            rm -rf "$out/git" "$out/ffi-symbols"
+          '';
 
-          nativeBuildInputs = [ pkgs.darwin.sigtool ];
+          dontInstall = true;
+          dontFixup = true;
+        };
+
+      mkBloodApp =
+        { pkgs, blood }:
+        let
+          deps = mkBloodDeps { inherit pkgs blood; };
+        in
+        pkgs.stdenv.mkDerivation {
+          pname = "macclean-bin";
+          inherit version;
+          src = bloodSrc pkgs;
+
+          nativeBuildInputs = [
+            pkgs.darwin.sigtool
+            pkgs.python3
+          ];
 
           dontFixup = true;
 
@@ -72,15 +111,53 @@
             mkdir -p vendor
             cp -R ${updater}/app_updater vendor/app_updater
             chmod -R u+w vendor/app_updater
-            export HOME="$TMPDIR" BLOOD_CC="$(command -v clang)" BLOOD_OFFLINE=1
-            ${blood}/libexec/blood/blood build macclean.main -o macclean-core
+            export HOME="$TMPDIR"
+            export BLOOD_CC="$(command -v clang)"
+            export BLOOD_OFFLINE=1
+
+            # Materialize the verified Blood packages from the fixed-output cache as local
+            # workspace members inside the Nix sandbox so Blood's external-package FFI
+            # header-prefix check does not reject /nix/store Apple SDK and clang headers.
+            python3 - "${deps}" <<'PY'
+            import os, re, shutil, sys
+
+            deps_dir = sys.argv[1]
+            lock = open("package.lock", "r", encoding="utf-8").read()
+            entries = re.findall(
+                r'LockedDep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*?hash:\s*"blake3:([0-9a-f]+)"',
+                lock,
+                re.S,
+            )
+            assert entries, "No LockedDep entries found in package.lock"
+            os.makedirs("vendor/nix-blood", exist_ok=True)
+            member_paths = []
+            for name, digest in entries:
+                dst = os.path.join("vendor/nix-blood", name)
+                shutil.copytree(os.path.join(deps_dir, digest), dst)
+                member_paths.append(dst)
+
+            # Rewrite direct .Blood deps in root package.blood to workspace member deps
+            pkg = open("package.blood", "r", encoding="utf-8").read()
+            pkg = re.sub(r',\s*source:\s*\.Blood', "", pkg)
+            pkg = re.sub(r',\s*allow_callbacks:\s*\[[^\]]*\]', "", pkg)
+            open("package.blood", "w", encoding="utf-8").write(pkg)
+
+            # Add all materialized packages to workspace.blood
+            members = ['"."', '"vendor/app_updater"'] + [f'"{p}"' for p in member_paths]
+            open("workspace.blood", "w", encoding="utf-8").write(
+                f"Workspace {{ members: [{', '.join(members)}] }}\n"
+            )
+            os.remove("package.lock")
+            PY
+
+            ${blood}/libexec/blood/blood build macclean.main -o MacClean
             runHook postBuild
           '';
 
           installPhase = ''
             runHook preInstall
-            codesign --force --sign - macclean-core
-            install -Dm755 macclean-core "$out/bin/macclean-core"
+            codesign --force --sign - MacClean
+            install -Dm755 MacClean "$out/bin/MacClean"
             runHook postInstall
           '';
         };
@@ -88,40 +165,8 @@
       mkMacClean =
         { pkgs, blood }:
         let
-          core = mkBloodCore { inherit pkgs blood; };
+          appBin = mkBloodApp { inherit pkgs blood; };
           updaterHelper = pkgs.callPackage updater { inherit blood; };
-          ui = pkgs.stdenv.mkDerivation {
-            pname = "macclean-ui";
-            inherit version;
-            src = pkgs.lib.cleanSourceWith {
-              src = ./macos;
-              filter = path: type: type == "regular" && pkgs.lib.hasSuffix ".swift" path;
-            };
-            nativeBuildInputs = [
-              pkgs.swift
-              pkgs.darwin.sigtool
-            ];
-            dontConfigure = true;
-            buildPhase = ''
-              runHook preBuild
-              swiftc \
-                -O \
-                -whole-module-optimization \
-                -parse-as-library \
-                -framework SwiftUI \
-                -framework AppKit \
-                -framework Foundation \
-                *.swift \
-                -o MacClean
-              runHook postBuild
-            '';
-            installPhase = ''
-              runHook preInstall
-              codesign --force --sign - MacClean
-              install -Dm755 MacClean "$out/bin/MacClean"
-              runHook postInstall
-            '';
-          };
         in
         pkgs.runCommand "macclean-${version}"
           {
@@ -140,11 +185,11 @@
             appDir="$out/Applications/MacClean.app"
             mkdir -p "$appDir/Contents/MacOS" "$appDir/Contents/Frameworks" "$appDir/Contents/Resources" "$out/bin"
 
-            install -m755 ${ui}/bin/MacClean "$appDir/Contents/MacOS/MacClean"
-            install -m755 ${core}/bin/macclean-core "$appDir/Contents/MacOS/macclean-core"
+            install -m755 ${appBin}/bin/MacClean "$appDir/Contents/MacOS/MacClean"
+            ln -s "MacClean" "$appDir/Contents/MacOS/macclean-core"
             install -m755 ${updaterHelper}/lib/libapp_updater.dylib "$appDir/Contents/Frameworks/libapp_updater.dylib"
             ln -s "../Applications/MacClean.app/Contents/MacOS/MacClean" "$out/bin/MacClean"
-            ln -s "../Applications/MacClean.app/Contents/MacOS/macclean-core" "$out/bin/macclean-core"
+            ln -s "../Applications/MacClean.app/Contents/MacOS/MacClean" "$out/bin/macclean-core"
 
             install -m644 ${./update-ed25519.pub} "$appDir/Contents/Resources/update-ed25519.pub"
             install -m644 ${./Assets/AppIcon.icns} "$appDir/Contents/Resources/AppIcon.icns"
@@ -155,7 +200,6 @@
               --replace-fail "@APP_VERSION@" "${version}"
 
             rcodesign sign "$appDir/Contents/Frameworks/libapp_updater.dylib"
-            rcodesign sign "$appDir/Contents/MacOS/macclean-core"
             rcodesign sign "$appDir/Contents/MacOS/MacClean"
             rcodesign sign "$appDir"
           '';
@@ -258,7 +302,6 @@
           default = pkgs.mkShell {
             packages = [
               blood
-              pkgs.swift
               pkgs.darwin.sigtool
               pkgs.jq
               pkgs.python3

@@ -1,0 +1,425 @@
+namespace macclean
+
+pub struct MacStatMeta {
+    pub file_type: str = ""
+    pub inode: u64 = 0u64
+    pub device: i32 = 0i32
+    pub mtime: i64 = 0i64
+    pub ctime: i64 = 0i64
+    pub atime: i64 = 0i64
+    pub uid: u32 = 0u32
+    pub nlink: u64 = 0u64
+    pub size: u64 = 0u64
+    pub allocated: u64 = 0u64
+    pub is_symlink: bool = false
+    pub is_ubiquitous: bool = false
+    pub is_package: bool = false
+    pub is_executable: bool = false
+    pub realpath: str = ""
+}
+
+pub enum MacMeasureResult {
+    Ok { bytes: u64, fingerprint: u64 }
+    Skipped
+    Denied
+}
+
+pub struct MacExclusions {
+    pub paths: Vec<str> = []
+}
+
+pub fn ji64(v: std.json.Value, key: str, fallback: i64) -> i64 {
+    match jget(v, key) {
+        .Number { value } => {
+            try { std.num.parse_i64(value.text)? } catch { _ => fallback }
+        }
+        _ => fallback
+    }
+}
+
+pub fn ji32(v: std.json.Value, key: str, fallback: i32) -> i32 {
+    let n = ji64(v, key, fallback.to_i64())
+    n.to_i32()
+}
+
+pub fn ju32(v: std.json.Value, key: str, fallback: u32) -> u32 {
+    let n = ju64(v, key, fallback.to_u64())
+    n.to_u32()
+}
+
+pub fn mac_stat_meta(path: str) -> Option<MacStatMeta> needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) || path.is_empty() { return .None }
+    let pb = std.bytes.of_str(path)
+    let buf = std.buf.filled<u8>(8192, 0u8)
+    let slice = std.buf.slice_mut<u8>(mut buf, 0, 8192)
+    let n = MacBridgeSys.stat_meta(pb.view_of(), mut slice)
+    if n <= 0i32 { return .None }
+    let len = std.num.min(n.to_u64(), 8192u64)
+    let text = std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0, len))
+    let root = std.json.Value.parse(text) ?? std.json.Value.Null
+    if !(root is .Object { .. }) { return .None }
+    .Some(MacStatMeta {
+        file_type: jstr(root, "type")
+        inode: ju64(root, "inode", 0u64)
+        device: ji32(root, "device", 0i32)
+        mtime: ji64(root, "mtime", 0i64)
+        ctime: ji64(root, "ctime", 0i64)
+        atime: ji64(root, "atime", 0i64)
+        uid: ju32(root, "uid", 0u32)
+        nlink: ju64(root, "nlink", 0u64)
+        size: ju64(root, "size", 0u64)
+        allocated: ju64(root, "allocated", 0u64)
+        is_symlink: jbool(root, "isSymlink", false)
+        is_ubiquitous: jbool(root, "isUbiquitous", false)
+        is_package: jbool(root, "isPackage", false)
+        is_executable: jbool(root, "isExecutable", false)
+        realpath: jstr(root, "realpath")
+    })
+}
+
+pub fn mac_measure_dir(path: str, excluded: Vec<str>) -> MacMeasureResult needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) || path.is_empty() { return .Skipped }
+    let pb = std.bytes.of_str(path)
+    let excl_joined = std.text.join(excluded, "\n")
+    let eb = std.bytes.of_str(excl_joined)
+    let buf = std.buf.filled<u8>(256, 0u8)
+    let slice = std.buf.slice_mut<u8>(mut buf, 0, 256)
+    let n = MacBridgeSys.measure_dir(pb.view_of(), eb.view_of(), mut slice)
+    if n == -2i32 { return .Denied }
+    if n <= 0i32 { return .Skipped }
+    let len = std.num.min(n.to_u64(), 256u64)
+    let text = std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0, len))
+    let root = std.json.Value.parse(text) ?? std.json.Value.Null
+    if !(root is .Object { .. }) { return .Skipped }
+    .Ok {
+        bytes: ju64(root, "bytes", 0u64)
+        fingerprint: ju64(root, "fingerprint", 0u64)
+    }
+}
+
+pub fn mac_plist_json(path: str) -> Option<std.json.Value> needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) || path.is_empty() { return .None }
+    let pb = std.bytes.of_str(path)
+    let buf = std.buf.filled<u8>(65536, 0u8)
+    let slice = std.buf.slice_mut<u8>(mut buf, 0, 65536)
+    let n = MacBridgeSys.plist_json(pb.view_of(), mut slice)
+    if n == -2i32 {
+        let big_buf = std.buf.filled<u8>(4194304, 0u8)
+        let big_slice = std.buf.slice_mut<u8>(mut big_buf, 0, 4194304)
+        let bn = MacBridgeSys.plist_json(pb.view_of(), mut big_slice)
+        if bn <= 0i32 { return .None }
+        let blen = std.num.min(bn.to_u64(), 4194304u64)
+        let btext = std.text.from_utf8_lossy(std.buf.slice<u8>(big_buf, 0, blen))
+        let bparsed = try { std.json.Value.parse(btext)? } catch { _ => return .None }
+        return .Some(bparsed)
+    }
+    if n <= 0i32 { return .None }
+    let len = std.num.min(n.to_u64(), 65536u64)
+    let text = std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0, len))
+    let parsed = try { std.json.Value.parse(text)? } catch { _ => return .None }
+    .Some(parsed)
+}
+
+pub fn mac_fnmatch(pattern: str, text: str) -> bool needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) { return false }
+    let pb = std.bytes.of_str(pattern)
+    let tb = std.bytes.of_str(text)
+    MacBridgeSys.fnmatch(pb.view_of(), tb.view_of()) == 1i32
+}
+
+pub fn mac_app_installed(bundle_id: str) -> bool needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) || bundle_id.is_empty() { return false }
+    let bb = std.bytes.of_str(bundle_id)
+    MacBridgeSys.app_installed(bb.view_of()) == 1i32
+}
+
+pub fn mac_can_evict_icloud(path: str) -> bool needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) || path.is_empty() { return false }
+    let pb = std.bytes.of_str(path)
+    MacBridgeSys.can_evict_icloud(pb.view_of()) == 1i32
+}
+
+pub fn mac_evict_icloud(path: str) -> bool needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) || path.is_empty() { return false }
+    let pb = std.bytes.of_str(path)
+    MacBridgeSys.evict_icloud(pb.view_of()) == 1i32
+}
+
+pub fn mac_truncate_log(path: str, inode: u64, device: i32, expected_size: u64) -> i32 needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) || path.is_empty() { return -1i32 }
+    let pb = std.bytes.of_str(path)
+    MacBridgeSys.truncate_log(pb.view_of(), inode, device, expected_size)
+}
+
+pub fn mac_flock_open(path: str) -> i32 needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) || path.is_empty() { return -1i32 }
+    let pb = std.bytes.of_str(path)
+    MacBridgeSys.flock_open(pb.view_of())
+}
+
+pub fn mac_flock_close(fd: i32) needs { MacBridgeSys } {
+    if fd >= 0i32 && (std.os.target() is .MacOs) {
+        let _ = MacBridgeSys.flock_close(fd)
+    }
+}
+
+pub fn mac_temp_dir() -> str needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) { return "/tmp" }
+    let buf = std.buf.filled<u8>(4096, 0u8)
+    let slice = std.buf.slice_mut<u8>(mut buf, 0, 4096)
+    let n = MacBridgeSys.temp_dir(mut slice)
+    if n <= 0i32 { return "/tmp" }
+    let len = std.num.min(n.to_u64(), 4096u64)
+    std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0, len))
+}
+
+pub fn mac_uid() -> u32 needs { MacBridgeSys } {
+    if std.os.target() is .MacOs { MacBridgeSys.uid() } else { 0u32 }
+}
+
+pub fn mac_is_writable(path: str) -> bool needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) || path.is_empty() { return false }
+    let pb = std.bytes.of_str(path)
+    MacBridgeSys.is_writable(pb.view_of()) == 1i32
+}
+
+pub fn mac_normalize_path(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let raw = bytes.view_of()
+    let end = raw.len()
+    while end > 1u64 && raw[end - 1u64] == 47u8 {
+        end -= 1u64
+    }
+    path[0u64..end].clone()
+}
+
+pub fn mac_path_extension(path: str) -> str {
+    let name = path_file_name(path)
+    let bytes = std.bytes.of_str(name)
+    let raw = bytes.view_of()
+    let len = raw.len()
+    if len < 3u64 { return "" }
+    let i = len
+    while i > 0u64 {
+        i -= 1u64
+        if raw[i] == 46u8 {
+            if i > 0u64 && i + 1u64 < len {
+                return name[(i + 1u64)..len].clone()
+            }
+            return ""
+        }
+    }
+    ""
+}
+
+pub fn mac_path_deleting_extension(path: str) -> str {
+    let norm = mac_normalize_path(path)
+    let ext = mac_path_extension(norm)
+    if ext.is_empty() { return norm }
+    let cut = norm.len() - ext.len() - 1u64
+    norm[0u64..cut].clone()
+}
+
+pub fn mac_is_standardized_path(path: str) -> bool {
+    if path.is_empty() { return false }
+    let bytes = std.bytes.of_str(path)
+    let raw = bytes.view_of()
+    if raw[0u64] != 47u8 { return false }
+    if path.len() > 1u64 && raw[path.len() - 1u64] == 47u8 { return false }
+    if path.contains("//") || path.contains("/../") || path.contains("/./") { return false }
+    if path.ends_with("/..") || path.ends_with("/.") { return false }
+    true
+}
+
+pub fn mac_exclusions_covers(excl: MacExclusions, path: str) -> bool needs { MacBridgeSys } {
+    for rule in excl.paths {
+        if rule == "/" { return true }
+        if !rule.contains("*") && !rule.contains("?") {
+            if path == rule || path.starts_with("$rule/") || rule.starts_with("$path/") {
+                return true
+            }
+        } else {
+            let part = path.clone()
+            while part.len() > 1u64 {
+                if mac_fnmatch(rule, part) { return true }
+                let next = path_parent(part)
+                if next == part || next.is_empty() { break }
+                part = next
+            }
+        }
+    }
+    false
+}
+
+pub fn protected_bundle(id: str) -> bool {
+    let lower = ascii_lower(id)
+    for token in [
+        "1password", "agilebits", "bitwarden", "keepass", "keychain", "lastpass", "dashlane",
+        "password", "vpn", "tailscale", "wireguard", "littlesnitch", "proxifier",
+        "authenticator", "yubico", "wallet", "cryptomator", "com.osbyrne.macclean",
+        "com.apple.intelligence", "com.apple.siri", "com.apple.akd",
+    ] {
+        if lower.contains(token) { return true }
+    }
+    false
+}
+
+pub fn mac_permitted(path: str, home: str) -> bool needs { std.sys.Fs, MacBridgeSys } {
+    if !mac_is_standardized_path(path) { return false }
+    let .Some(meta) = mac_stat_meta(path) else { return false }
+    if meta.is_symlink || meta.realpath != path { return false }
+    let norm_home = mac_normalize_path(home)
+    let ancestor = path_parent(path)
+    while ancestor.len() > 1u64 {
+        if file_exists(std.path.join(ancestor, ".noclean")) { return false }
+        if ancestor == norm_home { break }
+        let next = path_parent(ancestor)
+        if next == ancestor || next.is_empty() { break }
+        ancestor = next
+    }
+    true
+}
+
+pub fn mac_can_read_protected_data() -> Option<bool> needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let rc = MacBridgeSys.can_read_tcc()
+    if rc == 1i32 { return .Some(true) }
+    if rc == 0i32 { return .Some(false) }
+    .None
+}
+
+pub fn mac_open_files() -> Option<Set<str>> needs { std.sys.Env, std.sys.Process } {
+    let cmd = std.sys.command("/usr/sbin/lsof")
+    std.sys.arg(mut cmd, "-nP")
+    std.sys.arg(mut cmd, "-F0n")
+    cmd.stderr = .Null
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => return .None }
+    if exit_code_u8(out.status) != 0u8 { return .None }
+
+    let bytes = std.bytes.of_str(out.stdout)
+    let raw = bytes.view_of()
+    let len = raw.len()
+    let paths: Set<str> = Set.new()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= len {
+        let at_end = i == len || raw[i] == 0u8
+        if at_end {
+            if i >= start + 2u64 && raw[start] == 110u8 && raw[start + 1u64] == 47u8 {
+                let field_slice = bytes.view_range(start + 1u64, i)
+                let path = std.text.from_utf8_lossy(field_slice)
+                if path.starts_with("/private/var/") {
+                    path = path[8u64..path.len()].clone()
+                }
+                while path.len() > 1u64 && paths.insert(path.clone()) {
+                    let next = path_parent(path)
+                    if next == path || next.is_empty() { break }
+                    path = next
+                }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if paths.is_empty() { .None } else { .Some(paths) }
+}
+
+pub fn mac_in_use(path: str, paths: Set<str>) -> bool {
+    if paths.contains(path) { return true }
+    if path.starts_with("/private/var/") {
+        return paths.contains(path[8u64..path.len()].clone())
+    }
+    false
+}
+
+pub fn mac_is_ascii_digit(ch: u8) -> bool {
+    ch >= 48u8 && ch <= 57u8
+}
+
+pub fn mac_is_ascii_hex(ch: u8) -> bool {
+    (ch >= 48u8 && ch <= 57u8)
+        || (ch >= 65u8 && ch <= 70u8)
+        || (ch >= 97u8 && ch <= 102u8)
+}
+
+pub fn mac_is_word_or_hyphen(ch: u8) -> bool {
+    (ch >= 48u8 && ch <= 57u8)
+        || (ch >= 65u8 && ch <= 90u8)
+        || (ch >= 97u8 && ch <= 122u8)
+        || ch == 95u8
+        || ch == 45u8
+}
+
+pub fn mac_is_valid_uuid(s: str) -> bool {
+    let bytes = std.bytes.of_str(s)
+    let raw = bytes.view_of()
+    if raw.len() != 36u64 { return false }
+    for i in 0..36u64 {
+        let ch = raw[i]
+        if i == 8u64 || i == 13u64 || i == 18u64 || i == 23u64 {
+            if ch != 45u8 { return false }
+        } else if !mac_is_ascii_hex(ch) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn mac_is_semver_triple(s: str) -> bool {
+    let parts = std.text.split(s, ".")
+    if parts.len() != 3u64 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        let b = std.bytes.of_str(part)
+        let v = b.view_of()
+        for i in 0..v.len() {
+            if !mac_is_ascii_digit(v[i]) { return false }
+        }
+    }
+    true
+}
+
+pub fn mac_compare_numeric(a: str, b: str) -> std.Ordering {
+    let ab = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    let av = ab.view_of()
+    let bv = bb.view_of()
+    let ia: u64 = 0u64
+    let ib: u64 = 0u64
+    let la = av.len()
+    let lb = bv.len()
+    while ia < la && ib < lb {
+        if mac_is_ascii_digit(av[ia]) && mac_is_ascii_digit(bv[ib]) {
+            let sa = ia
+            while ia < la && mac_is_ascii_digit(av[ia]) { ia += 1u64 }
+            let sb = ib
+            while ib < lb && mac_is_ascii_digit(bv[ib]) { ib += 1u64 }
+            let za = sa
+            while za < ia && av[za] == 48u8 { za += 1u64 }
+            let zb = sb
+            while zb < ib && bv[zb] == 48u8 { zb += 1u64 }
+            let na = ia - za
+            let nb = ib - zb
+            if na < nb { return .Less }
+            if na > nb { return .Greater }
+            let k: u64 = 0u64
+            while k < na {
+                if av[za + k] < bv[zb + k] { return .Less }
+                if av[za + k] > bv[zb + k] { return .Greater }
+                k += 1u64
+            }
+            let rlen_a = ia - sa
+            let rlen_b = ib - sb
+            if rlen_a < rlen_b { return .Less }
+            if rlen_a > rlen_b { return .Greater }
+        } else {
+            if av[ia] < bv[ib] { return .Less }
+            if av[ia] > bv[ib] { return .Greater }
+            ia += 1u64
+            ib += 1u64
+        }
+    }
+    if ia < la { return .Greater }
+    if ib < lb { return .Less }
+    .Equal
+}

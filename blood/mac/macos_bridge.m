@@ -6,16 +6,22 @@
  * 3. Native notifications via UNUserNotificationCenter (with osascript fallback in Blood).
  * 4. Enclosing `.app` bundle path lookup and `libapp_updater.dylib` invocation.
  */
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
 #include <dirent.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <fnmatch.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/attr.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <sys/statvfs.h>
@@ -334,5 +340,563 @@ int64_t mc_mac_updater_call(
             return mc_write_json_error("Invalid updater reply.", out_ptr, out_cap);
         }
         return (int64_t)written;
+    }
+}
+
+
+/* =========================================================================
+ * Mac Cleanup native macOS bridge extensions
+ * ========================================================================= */
+
+static int64_t mc_write_data(NSData *data, uint8_t *out_ptr, uint64_t out_cap) {
+    if (data == nil || out_ptr == NULL || out_cap == 0) return -1;
+    uint64_t n = (uint64_t)data.length;
+    if (n == 0) return 0;
+    if (n > out_cap) return -2;
+    memcpy(out_ptr, data.bytes, (size_t)n);
+    return (int64_t)n;
+}
+
+int64_t mc_mac_running_apps(uint8_t *out_ptr, uint64_t out_cap) {
+    @autoreleasepool {
+        NSArray<NSRunningApplication *> *apps = NSWorkspace.sharedWorkspace.runningApplications;
+        NSMutableArray<NSDictionary *> *arr = [NSMutableArray arrayWithCapacity:apps.count];
+        for (NSRunningApplication *app in apps) {
+            NSString *bid = app.bundleIdentifier ?: @"";
+            NSString *name = app.localizedName ?: @"";
+            NSString *bundlePath = app.bundleURL.path ?: @"";
+            BOOL isRegular = (app.activationPolicy == NSApplicationActivationPolicyRegular);
+            [arr addObject:@{
+                @"bundleId": bid,
+                @"name": name,
+                @"bundlePath": bundlePath,
+                @"pid": @((int32_t)app.processIdentifier),
+                @"isRegular": @(isRegular),
+            }];
+        }
+        NSData *data = [NSJSONSerialization dataWithJSONObject:arr options:0 error:nil];
+        return mc_write_data(data, out_ptr, out_cap);
+    }
+}
+
+int32_t mc_mac_app_installed(const uint8_t *id_ptr, uint64_t id_len) {
+    @autoreleasepool {
+        NSString *bid = mc_str_from_slice(id_ptr, id_len);
+        if (bid.length == 0) return 0;
+        NSURL *url = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:bid];
+        return url != nil ? 1 : 0;
+    }
+}
+
+int32_t mc_mac_quit_app(int32_t pid, int32_t force) {
+    @autoreleasepool {
+        NSRunningApplication *target = nil;
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+            if ((int32_t)app.processIdentifier == pid) {
+                target = app;
+                break;
+            }
+        }
+        if (target == nil) return 0;
+        if (target.isTerminated) return 1;
+        if (force != 0) {
+            [target forceTerminate];
+        } else {
+            [target terminate];
+        }
+        for (int i = 0; i < 80; i++) {
+            if (target.isTerminated) return 1;
+            usleep(125000);
+        }
+        return target.isTerminated ? 1 : 0;
+    }
+}
+
+int32_t mc_mac_reopen_app(const uint8_t *path_ptr, uint64_t path_len) {
+    @autoreleasepool {
+        NSString *path = mc_str_from_slice(path_ptr, path_len);
+        if (path.length == 0) return 0;
+        NSURL *url = [NSURL fileURLWithPath:path];
+        NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+        config.activates = NO;
+        [[NSWorkspace sharedWorkspace] openApplicationAtURL:url
+                                              configuration:config
+                                          completionHandler:^(__unused NSRunningApplication *app, __unused NSError *error) {}];
+        return 1;
+    }
+}
+
+int32_t mc_mac_stat_meta(
+    const uint8_t *path_ptr, uint64_t path_len,
+    uint8_t *out_ptr, uint64_t out_cap
+) {
+    @autoreleasepool {
+        NSString *path = mc_str_from_slice(path_ptr, path_len);
+        if (path.length == 0) return -1;
+        const char *cpath = path.fileSystemRepresentation;
+        struct stat st;
+        if (lstat(cpath, &st) != 0) return -1;
+
+        NSString *typeStr = @"other";
+        bool isSymlink = false;
+        if (S_ISDIR(st.st_mode)) {
+            typeStr = @"dir";
+        } else if (S_ISREG(st.st_mode)) {
+            typeStr = @"file";
+        } else if (S_ISLNK(st.st_mode)) {
+            typeStr = @"symlink";
+            isSymlink = true;
+        }
+
+        NSURL *url = [NSURL fileURLWithPath:path];
+        NSString *resolved = url.URLByResolvingSymlinksInPath.path ?: @"";
+
+        NSNumber *ubiqVal = nil;
+        [url getResourceValue:&ubiqVal forKey:NSURLIsUbiquitousItemKey error:nil];
+        BOOL isUbiquitous = [ubiqVal boolValue];
+
+        NSNumber *pkgVal = nil;
+        [url getResourceValue:&pkgVal forKey:NSURLIsPackageKey error:nil];
+        BOOL isPackage = [pkgVal boolValue];
+
+        BOOL isExecutable = [[NSFileManager defaultManager] isExecutableFileAtPath:path];
+
+        int64_t mtime = (int64_t)st.st_mtimespec.tv_sec;
+        int64_t ctime = st.st_birthtimespec.tv_sec != 0
+            ? (int64_t)st.st_birthtimespec.tv_sec
+            : mtime;
+        int64_t atime = (int64_t)st.st_atimespec.tv_sec;
+        uint64_t allocated = (uint64_t)st.st_blocks * 512ULL;
+
+        NSDictionary *dict = @{
+            @"type": typeStr,
+            @"inode": @((unsigned long long)st.st_ino),
+            @"device": @((int32_t)st.st_dev),
+            @"mtime": @((long long)mtime),
+            @"ctime": @((long long)ctime),
+            @"atime": @((long long)atime),
+            @"uid": @((unsigned int)st.st_uid),
+            @"nlink": @((unsigned long long)st.st_nlink),
+            @"size": @((unsigned long long)st.st_size),
+            @"allocated": @((unsigned long long)allocated),
+            @"isSymlink": @(isSymlink),
+            @"isUbiquitous": @(isUbiquitous),
+            @"isPackage": @(isPackage),
+            @"isExecutable": @(isExecutable),
+            @"realpath": resolved,
+        };
+        NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+        int64_t written = mc_write_data(data, out_ptr, out_cap);
+        return written > 0 ? (int32_t)written : -1;
+    }
+}
+
+static uint64_t mc_fnv1a_bytes(uint64_t h, const void *ptr, size_t len) {
+    const uint8_t *p = (const uint8_t *)ptr;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static uint64_t mc_fnv1a_u64(uint64_t h, uint64_t v) {
+    return mc_fnv1a_bytes(h, &v, sizeof(v));
+}
+
+static bool mc_patterns_cover(NSArray<NSString *> *patterns, NSString *path) {
+    if (patterns.count == 0) return false;
+    for (NSString *rule in patterns) {
+        const char *crule = rule.fileSystemRepresentation;
+        NSString *part = path;
+        while (part.length > 1) {
+            if (fnmatch(crule, part.fileSystemRepresentation, FNM_PATHNAME) == 0) {
+                return true;
+            }
+            NSString *next = [part stringByDeletingLastPathComponent];
+            if ([next isEqualToString:part] || next.length == 0) break;
+            part = next;
+        }
+    }
+    return false;
+}
+
+int32_t mc_mac_measure_dir(
+    const uint8_t *path_ptr, uint64_t path_len,
+    const uint8_t *excl_ptr, uint64_t excl_len,
+    uint8_t *out_ptr, uint64_t out_cap
+) {
+    @autoreleasepool {
+        static NSSet<NSString *> *protectedNames = nil;
+        static NSSet<NSString *> *protectedExts = nil;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            protectedNames = [NSSet setWithArray:@[
+                @".noclean", @".git", @"cookies", @"cookies-journal", @"login data",
+                @"history", @"bookmarks", @"local storage", @"indexeddb", @"sessions",
+                @"session storage", @"org.sparkle-project.sparkle", @"keychains",
+                @"passwords", @"logins.json", @"key4.db", @"cookies.sqlite",
+                @"places.sqlite", @"extensions", @"local extension settings",
+                @"sync extension settings", @"web data", @"wallets", @"credentials",
+                @"auth.json", @"conversations", @"projects", @"backups", @"models"
+            ]];
+            protectedExts = [NSSet setWithArray:@[
+                @"keychain-db", @"kdbx", @"pem", @"p12", @"app"
+            ]];
+        });
+
+        NSString *path = mc_str_from_slice(path_ptr, path_len);
+        if (path.length == 0) return -2;
+        NSURL *dirURL = [NSURL fileURLWithPath:path isDirectory:YES];
+
+        id rootVol = nil;
+        NSError *volErr = nil;
+        if (![dirURL getResourceValue:&rootVol forKey:NSURLVolumeIdentifierKey error:&volErr] || rootVol == nil) {
+            return -2;
+        }
+
+        NSMutableArray<NSString *> *patterns = [NSMutableArray array];
+        if (excl_ptr != NULL && excl_len > 0) {
+            NSString *exclStr = mc_str_from_slice(excl_ptr, excl_len);
+            for (NSString *line in [exclStr componentsSeparatedByString:@"\n"]) {
+                if (line.length > 0 && ([line containsString:@"*"] || [line containsString:@"?"])) {
+                    [patterns addObject:line];
+                }
+            }
+        }
+
+        NSArray<NSURLResourceKey> *keys = @[
+            NSURLFileAllocatedSizeKey,
+            NSURLFileResourceTypeKey,
+            NSURLIsMountTriggerKey,
+            NSURLContentModificationDateKey,
+            NSURLFileResourceIdentifierKey,
+            NSURLVolumeIdentifierKey,
+            NSURLLinkCountKey,
+        ];
+
+        __block NSError *failure = nil;
+        NSDirectoryEnumerator<NSURL *> *files = [[NSFileManager defaultManager]
+            enumeratorAtURL:dirURL
+            includingPropertiesForKeys:keys
+            options:0
+            errorHandler:^BOOL(__unused NSURL *url, NSError *error) {
+                failure = error;
+                return NO;
+            }];
+        if (files == nil) return -2;
+
+        uint64_t totalBytes = 0;
+        uint64_t fingerprint = 0;
+        NSMutableSet *hardLinks = [NSMutableSet set];
+
+        for (NSURL *file in files) {
+            @autoreleasepool {
+                NSError *itemErr = nil;
+                NSDictionary<NSURLResourceKey, id> *info = [file resourceValuesForKeys:keys error:&itemErr];
+                if (info == nil || itemErr != nil) {
+                    return -2;
+                }
+                if ([info[NSURLIsMountTriggerKey] boolValue]) return 0;
+                id vol = info[NSURLVolumeIdentifierKey];
+                if (vol == nil || ![vol isEqual:rootVol]) return 0;
+
+                NSString *lastComp = file.lastPathComponent.lowercaseString ?: @"";
+                if ([protectedNames containsObject:lastComp]) return 0;
+
+                NSString *ext = file.pathExtension.lowercaseString ?: @"";
+                if ([protectedExts containsObject:ext]) return 0;
+
+                NSString *filePath = file.path ?: @"";
+                if (mc_patterns_cover(patterns, filePath)) return 0;
+
+                NSURLFileResourceType resType = info[NSURLFileResourceTypeKey];
+                if ([resType isEqualToString:NSURLFileResourceTypeDirectory] ||
+                    [resType isEqualToString:NSURLFileResourceTypeSymbolicLink]) {
+                    // Directories and symlinks contribute 0 bytes.
+                } else if ([resType isEqualToString:NSURLFileResourceTypeRegular]) {
+                    NSInteger linkCount = [info[NSURLLinkCountKey] integerValue];
+                    uint64_t allocSize = [info[NSURLFileAllocatedSizeKey] unsignedLongLongValue];
+                    id fileId = info[NSURLFileResourceIdentifierKey];
+                    if (linkCount > 1 && fileId != nil) {
+                        if (![hardLinks containsObject:fileId]) {
+                            [hardLinks addObject:fileId];
+                            totalBytes += allocSize;
+                        }
+                    } else {
+                        totalBytes += allocSize;
+                    }
+                } else {
+                    return 0;
+                }
+
+                struct stat st;
+                uint64_t h = 14695981039346656037ULL;
+                const char *cfile = filePath.UTF8String;
+                if (cfile != NULL) {
+                    h = mc_fnv1a_bytes(h, cfile, strlen(cfile));
+                }
+                if (lstat(file.fileSystemRepresentation, &st) == 0) {
+                    h = mc_fnv1a_u64(h, (uint64_t)st.st_mtimespec.tv_sec);
+                    h = mc_fnv1a_u64(h, (uint64_t)st.st_mtimespec.tv_nsec);
+                    h = mc_fnv1a_u64(h, (uint64_t)st.st_dev);
+                    h = mc_fnv1a_u64(h, (uint64_t)st.st_ino);
+                    h = mc_fnv1a_u64(h, (uint64_t)st.st_size);
+                } else {
+                    NSDate *modDate = info[NSURLContentModificationDateKey];
+                    double ts = modDate ? modDate.timeIntervalSince1970 : 0.0;
+                    uint64_t tsBits = 0;
+                    memcpy(&tsBits, &ts, sizeof(tsBits));
+                    h = mc_fnv1a_u64(h, tsBits);
+                }
+                h ^= h >> 30;
+                h *= 0xbf58476d1ce4e5b9ULL;
+                h ^= h >> 27;
+                h *= 0x94d049bb133111ebULL;
+                h ^= h >> 31;
+                fingerprint ^= h;
+            }
+        }
+
+        if (failure != nil) return -2;
+
+        NSString *json = [NSString stringWithFormat:@"{\"bytes\":%llu,\"fingerprint\":%llu}",
+                          (unsigned long long)totalBytes,
+                          (unsigned long long)fingerprint];
+        int64_t written = mc_write_string(json, out_ptr, out_cap);
+        return written > 0 ? (int32_t)written : -1;
+    }
+}
+
+static id mc_plist_to_json_obj(id obj, int depth) {
+    if (obj == nil || depth >= 30) return [NSNull null];
+    if ([obj isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *dict = (NSDictionary *)obj;
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:dict.count];
+        for (id key in dict) {
+            NSString *k = [key isKindOfClass:[NSString class]] ? (NSString *)key : [key description];
+            if (k != nil) {
+                out[k] = mc_plist_to_json_obj(dict[key], depth + 1);
+            }
+        }
+        return out;
+    }
+    if ([obj isKindOfClass:[NSArray class]]) {
+        NSArray *arr = (NSArray *)obj;
+        NSMutableArray *out = [NSMutableArray arrayWithCapacity:arr.count];
+        for (id item in arr) {
+            [out addObject:mc_plist_to_json_obj(item, depth + 1)];
+        }
+        return out;
+    }
+    if ([obj isKindOfClass:[NSString class]]) {
+        return obj;
+    }
+    if ([obj isKindOfClass:[NSNumber class]]) {
+        double d = [(NSNumber *)obj doubleValue];
+        if (!isfinite(d)) return @0;
+        return obj;
+    }
+    if ([obj isKindOfClass:[NSDate class]]) {
+        return @([(NSDate *)obj timeIntervalSince1970]);
+    }
+    if ([obj isKindOfClass:[NSData class]]) {
+        NSData *data = (NSData *)obj;
+        id inner = [NSPropertyListSerialization propertyListWithData:data
+                                                             options:NSPropertyListImmutable
+                                                              format:NULL
+                                                               error:nil];
+        if (inner != nil) {
+            return mc_plist_to_json_obj(inner, depth + 1);
+        }
+        NSString *utf8 = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (utf8 != nil) return utf8;
+        NSString *latin1 = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+        return latin1 ?: @"";
+    }
+    return [obj description] ?: @"";
+}
+
+int32_t mc_mac_plist_json(
+    const uint8_t *path_ptr, uint64_t path_len,
+    uint8_t *out_ptr, uint64_t out_cap
+) {
+    @autoreleasepool {
+        NSString *path = mc_str_from_slice(path_ptr, path_len);
+        if (path.length == 0) return -1;
+        NSURL *url = [NSURL fileURLWithPath:path];
+        if (![url.URLByResolvingSymlinksInPath.path isEqualToString:url.path]) return -1;
+
+        struct stat st;
+        if (lstat(path.fileSystemRepresentation, &st) != 0) return -1;
+        if (!S_ISREG(st.st_mode) || st.st_size >= 4000000LL) return -1;
+
+        NSData *raw = [NSData dataWithContentsOfURL:url];
+        if (raw == nil) return -1;
+        id plist = [NSPropertyListSerialization propertyListWithData:raw
+                                                             options:NSPropertyListImmutable
+                                                              format:NULL
+                                                               error:nil];
+        if (plist == nil) return -1;
+        id converted = mc_plist_to_json_obj(plist, 0);
+        if (![NSJSONSerialization isValidJSONObject:converted]) return -1;
+        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:converted options:0 error:nil];
+        int64_t written = mc_write_data(jsonData, out_ptr, out_cap);
+        if (written == -2) return -2;
+        return written > 0 ? (int32_t)written : -1;
+    }
+}
+
+int32_t mc_mac_can_read_tcc(void) {
+    int fd = open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd >= 0) {
+        close(fd);
+        return 1;
+    }
+    if (errno == EPERM || errno == EACCES) {
+        return 0;
+    }
+    return -1;
+}
+
+int32_t mc_mac_fnmatch(
+    const uint8_t *pat_ptr, uint64_t pat_len,
+    const uint8_t *str_ptr, uint64_t str_len
+) {
+    if (pat_ptr == NULL || str_ptr == NULL) return 0;
+    char *pat = (char *)malloc((size_t)pat_len + 1);
+    char *text = (char *)malloc((size_t)str_len + 1);
+    if (pat == NULL || text == NULL) {
+        free(pat);
+        free(text);
+        return 0;
+    }
+    memcpy(pat, pat_ptr, (size_t)pat_len);
+    pat[pat_len] = '\0';
+    memcpy(text, str_ptr, (size_t)str_len);
+    text[str_len] = '\0';
+    int matched = (fnmatch(pat, text, FNM_PATHNAME) == 0) ? 1 : 0;
+    free(pat);
+    free(text);
+    return matched;
+}
+
+int32_t mc_mac_can_evict_icloud(const uint8_t *path_ptr, uint64_t path_len) {
+    @autoreleasepool {
+        NSString *path = mc_str_from_slice(path_ptr, path_len);
+        if (path.length == 0) return 0;
+        NSURL *url = [NSURL fileURLWithPath:path];
+        NSArray<NSURLResourceKey> *keys = @[
+            NSURLIsUbiquitousItemKey,
+            NSURLUbiquitousItemIsUploadedKey,
+            NSURLUbiquitousItemIsUploadingKey,
+            NSURLUbiquitousItemIsDownloadingKey,
+            NSURLUbiquitousItemDownloadingStatusKey,
+            NSURLUbiquitousItemHasUnresolvedConflictsKey,
+            NSURLIsRegularFileKey,
+            NSURLIsSymbolicLinkKey,
+        ];
+        NSDictionary<NSURLResourceKey, id> *vals = [url resourceValuesForKeys:keys error:nil];
+        if (vals == nil) return 0;
+        BOOL isRegular = [vals[NSURLIsRegularFileKey] boolValue];
+        BOOL isSymlink = [vals[NSURLIsSymbolicLinkKey] boolValue];
+        BOOL isUbiq = [vals[NSURLIsUbiquitousItemKey] boolValue];
+        BOOL isUploaded = [vals[NSURLUbiquitousItemIsUploadedKey] boolValue];
+        NSNumber *uploading = vals[NSURLUbiquitousItemIsUploadingKey];
+        NSNumber *downloading = vals[NSURLUbiquitousItemIsDownloadingKey];
+        NSNumber *conflicts = vals[NSURLUbiquitousItemHasUnresolvedConflictsKey];
+        id dlStatus = vals[NSURLUbiquitousItemDownloadingStatusKey];
+        BOOL ok = isRegular
+            && !isSymlink
+            && isUbiq
+            && isUploaded
+            && (uploading != nil && ![uploading boolValue])
+            && (downloading != nil && ![downloading boolValue])
+            && (conflicts != nil && ![conflicts boolValue])
+            && [dlStatus isEqual:NSURLUbiquitousItemDownloadingStatusCurrent];
+        return ok ? 1 : 0;
+    }
+}
+
+int32_t mc_mac_evict_icloud(const uint8_t *path_ptr, uint64_t path_len) {
+    @autoreleasepool {
+        NSString *path = mc_str_from_slice(path_ptr, path_len);
+        if (path.length == 0) return 0;
+        NSURL *url = [NSURL fileURLWithPath:path];
+        NSError *err = nil;
+        BOOL ok = [[NSFileManager defaultManager] evictUbiquitousItemAtURL:url error:&err];
+        return ok ? 1 : 0;
+    }
+}
+
+int32_t mc_mac_truncate_log(
+    const uint8_t *path_ptr, uint64_t path_len,
+    uint64_t inode, int32_t device, uint64_t expected_size
+) {
+    @autoreleasepool {
+        NSString *path = mc_str_from_slice(path_ptr, path_len);
+        if (path.length == 0) return -1;
+        int fd = open(path.fileSystemRepresentation, O_WRONLY | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0) return -1;
+        struct stat st;
+        int32_t rc = 0;
+        if (fstat(fd, &st) == 0 &&
+            (uint64_t)st.st_ino == inode &&
+            (int32_t)st.st_dev == device &&
+            st.st_nlink == 1 &&
+            st.st_uid == getuid() &&
+            (uint64_t)st.st_size == expected_size &&
+            S_ISREG(st.st_mode) &&
+            st.st_size >= 100LL * 1024LL * 1024LL) {
+            if (ftruncate(fd, 0) == 0) {
+                rc = 1;
+            } else {
+                rc = -1;
+            }
+        }
+        close(fd);
+        return rc;
+    }
+}
+
+int32_t mc_mac_flock_open(const uint8_t *path_ptr, uint64_t path_len) {
+    @autoreleasepool {
+        NSString *path = mc_str_from_slice(path_ptr, path_len);
+        if (path.length == 0) return -1;
+        int fd = open(path.fileSystemRepresentation, O_RDWR | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0) return -1;
+        if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            close(fd);
+            return -1;
+        }
+        return (int32_t)fd;
+    }
+}
+
+int32_t mc_mac_flock_close(int32_t fd) {
+    if (fd < 0) return -1;
+    return close(fd) == 0 ? 0 : -1;
+}
+
+int32_t mc_mac_temp_dir(uint8_t *out_ptr, uint64_t out_cap) {
+    @autoreleasepool {
+        NSString *raw = NSTemporaryDirectory();
+        if (raw == nil || raw.length == 0) return -1;
+        NSString *resolved = [NSURL fileURLWithPath:raw].URLByResolvingSymlinksInPath.path;
+        if (resolved == nil || resolved.length == 0) return -1;
+        int64_t written = mc_write_string(resolved, out_ptr, out_cap);
+        return written > 0 ? (int32_t)written : -1;
+    }
+}
+
+uint32_t mc_mac_uid(void) {
+    return (uint32_t)getuid();
+}
+
+int32_t mc_mac_is_writable(const uint8_t *path_ptr, uint64_t path_len) {
+    @autoreleasepool {
+        NSString *path = mc_str_from_slice(path_ptr, path_len);
+        if (path.length == 0) return 0;
+        return [[NSFileManager defaultManager] isWritableFileAtPath:path] ? 1 : 0;
     }
 }

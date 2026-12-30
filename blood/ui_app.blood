@@ -1,0 +1,175 @@
+namespace macclean
+
+// =========================================================================
+// Background Worker & Desktop Application Runner
+// =========================================================================
+
+fn flush_outbox(
+    mut state: UiState,
+    job_ch: std.sync.Channel<BgJob>,
+    mut bridge_queue: Vec<BgJob>,
+) {
+    if state.outbox.is_empty() { return }
+    let jobs = move state.outbox
+    state.outbox = []
+    for job in move jobs {
+        if bg_job_needs_bridge(job) {
+            bridge_queue.push(move job)
+            state.in_flight_jobs += 1u64
+        } else {
+            match job_ch.try_send(move job) {
+                .Ok(()) => state.in_flight_jobs += 1u64
+                .Err(_) => ()
+            }
+        }
+    }
+}
+
+fn step_one_bridge_job(
+    mut state: UiState,
+    mut bridge_queue: Vec<BgJob>,
+    res_sink: std.sync.Sink<BgResult>,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
+    if bridge_queue.is_empty() { return }
+    let next_job = try { bridge_queue.remove(0u64)? } catch { _ => return }
+    let result = execute_bg_job(move next_job, res_sink)
+    if state.in_flight_jobs > 0u64 {
+        state.in_flight_jobs -= 1u64
+    }
+    apply_bg_result(mut state, move result)
+}
+
+fn drain_bg_results(mut state: UiState, res_ch: std.sync.Channel<BgResult>) needs { MacBridgeSys } {
+    loop {
+        match res_ch.try_recv() {
+            .Ok(res) => {
+                let is_progress = res is .Progress { .. }
+                if !is_progress && state.in_flight_jobs > 0u64 {
+                    state.in_flight_jobs -= 1u64
+                }
+                apply_bg_result(mut state, move res)
+            }
+            .Err(_) => break
+        }
+    }
+}
+
+fn run_headless_render(png_path: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys, ui.WindowHost } {
+    provide { ui.desktop.Host.Memory } {
+        let state = build_sample_ui_state()
+        let w = ui.Scene.open<UiMsg>(2048u64, 920.0, 680.0)
+        let sh = ui.Window.open(920.0, 680.0, "MacClean", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        if sh.is_open() {
+            defer sh.close()
+            let k0 = w.step_host_with(state, mut sh, draw_macclean)
+            let _ = sh.present_offscreen(mut w, k0, false)
+            w.invalidate()
+            let k1 = w.step_host_with(state, mut sh, draw_macclean)
+            let _ = sh.present_offscreen(mut w, k1, false)
+            if !png_path.is_empty() {
+                if !sh.screenshot(png_path) {
+                    return 1u8
+                }
+            }
+            return 0u8
+        }
+        // Fallback offscreen CPU verification when no native GPU host is available
+        let fallback = ui.Window.headless(ui.tokens.Theme.Dark)
+        let _ = w.step_with(state, mut fallback, ui.OutlineText {}, draw_macclean)
+        w.invalidate()
+        let _ = w.step_with(state, mut fallback, ui.OutlineText {}, draw_macclean)
+        0u8
+    }
+}
+
+pub fn run_gui(headless_render_path: Option<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys, ui.WindowHost, ui.desktop.DesktopSys } {
+    if headless_render_path is .Some(png_path) {
+        return run_headless_render(png_path)
+    }
+
+    provide { ui.desktop.Host.Live } {
+        let state = load_initial_ui_state()
+        let now_secs = now_unix_secs()
+        queue_scan(mut state)
+        if should_auto_check_updates(state.config.updates.auto_check, state.config.updates.last_checked_secs, now_secs) {
+            queue_bg_job(mut state, .CheckUpdates {
+                manual: false
+                config: state.config.clone()
+                config_path: default_config_path()
+                channel: state.install_channel
+            })
+        }
+
+        let job_ch = std.sync.Channel.unbounded<BgJob>()
+        let res_ch = std.sync.Channel.unbounded<BgResult>()
+        let res_sink = res_ch.sink()
+        let bridge_queue: Vec<BgJob> = []
+        defer std.sync.Sink.release(move res_sink)
+        defer std.sync.Channel.release(move res_ch)
+        defer std.sync.Channel.release(move job_ch)
+
+        // Dispatch initial startup jobs
+        flush_outbox(mut state, job_ch, mut bridge_queue)
+
+        scope {
+            let worker = fork {
+                loop {
+                    let job_opt: Option<BgJob> = try {
+                        .Some(job_ch.recv()?)
+                    } catch {
+                        _ => .None
+                    }
+                    let job = match move job_opt {
+                        .Some(j) => move j
+                        .None => break
+                    }
+                    if job is .Shutdown { break }
+                    let result = execute_fork_job(move job, res_sink)
+                    let _ = res_sink.try_send(move result)
+                }
+            }
+
+            let r = ui.app.Runner.open<ui.app.Main, UiMsg>()
+            defer r.close()
+
+            let win_spec = ui.app.WindowSpec {
+                kind: .Standard {
+                    initial_size: ui.Size.new(920.0, 680.0)
+                    min: .Some(ui.Size.new(760.0, 520.0))
+                    close: .Close
+                }
+                theme: ui.tokens.Theme.Dark
+                capacity: 2048u64
+            }
+
+            while r.next(
+                mut state,
+                |s, mut sh| {
+                    sh.window_with(ui.app.MAIN, "MacClean", win_spec)
+                    if ui_state_is_busy(s) || !s.outbox.is_empty() {
+                        sh.every("bg_poll", std.time.millis(50i64), .PollBg)
+                    }
+                },
+                |_wid, s, mut v| {
+                    draw_macclean(s, mut v)
+                },
+                |mut s, move msg, mut cmds| {
+                    let is_poll = msg is .PollBg
+                    handle_ui_msg(mut s, move msg, mut cmds)
+                    flush_outbox(mut s, job_ch, mut bridge_queue)
+                    drain_bg_results(mut s, res_ch)
+                    if is_poll && !bridge_queue.is_empty() {
+                        step_one_bridge_job(mut s, mut bridge_queue, res_sink)
+                    }
+                    flush_outbox(mut s, job_ch, mut bridge_queue)
+                },
+            ) {}
+
+            let _ = job_ch.try_send(.Shutdown)
+            std.sync.Channel.close(job_ch)
+            std.tasks.Task.join_ok(move worker)
+        }
+
+        0u8
+    }
+}

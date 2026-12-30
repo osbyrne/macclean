@@ -20,6 +20,57 @@ pub extern service MacBridgeSys {
 
     @target(os = "macos")
     fn updater_call(req: [u8], mut out: [u8]) -> i64 = "mc_mac_updater_call"
+
+    @target(os = "macos")
+    fn running_apps(mut out: [u8]) -> i64 = "mc_mac_running_apps"
+
+    @target(os = "macos")
+    fn app_installed(id: [u8]) -> i32 = "mc_mac_app_installed"
+
+    @target(os = "macos")
+    fn quit_app(pid: i32, force: i32) -> i32 = "mc_mac_quit_app"
+
+    @target(os = "macos")
+    fn reopen_app(path: [u8]) -> i32 = "mc_mac_reopen_app"
+
+    @target(os = "macos")
+    fn stat_meta(path: [u8], mut out: [u8]) -> i32 = "mc_mac_stat_meta"
+
+    @target(os = "macos")
+    fn measure_dir(path: [u8], excl: [u8], mut out: [u8]) -> i32 = "mc_mac_measure_dir"
+
+    @target(os = "macos")
+    fn plist_json(path: [u8], mut out: [u8]) -> i32 = "mc_mac_plist_json"
+
+    @target(os = "macos")
+    fn can_read_tcc() -> i32 = "mc_mac_can_read_tcc"
+
+    @target(os = "macos")
+    fn fnmatch(pat: [u8], text: [u8]) -> i32 = "mc_mac_fnmatch"
+
+    @target(os = "macos")
+    fn can_evict_icloud(path: [u8]) -> i32 = "mc_mac_can_evict_icloud"
+
+    @target(os = "macos")
+    fn evict_icloud(path: [u8]) -> i32 = "mc_mac_evict_icloud"
+
+    @target(os = "macos")
+    fn truncate_log(path: [u8], inode: u64, device: i32, expected_size: u64) -> i32 = "mc_mac_truncate_log"
+
+    @target(os = "macos")
+    fn flock_open(path: [u8]) -> i32 = "mc_mac_flock_open"
+
+    @target(os = "macos")
+    fn flock_close(fd: i32) -> i32 = "mc_mac_flock_close"
+
+    @target(os = "macos")
+    fn temp_dir(mut out: [u8]) -> i32 = "mc_mac_temp_dir"
+
+    @target(os = "macos")
+    fn uid() -> u32 = "mc_mac_uid"
+
+    @target(os = "macos")
+    fn is_writable(path: [u8]) -> i32 = "mc_mac_is_writable"
 }
 
 pub fn now_unix_secs() -> u64 needs { std.sys.Clock } {

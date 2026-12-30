@@ -132,12 +132,13 @@ pub fn detect_nix_update() -> NixUpdateInfo needs { std.sys.Env, std.sys.Fs, std
     let xdg_state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
 
     // 1. Nix App Store managed bundle check
-    let store_core = std.path.join(home, "Applications/Nix App Store Apps/Applications/MacClean.app/Contents/MacOS/macclean-core")
-    let store_resolved = try { std.sys.Fs.resolve(store_core)? } catch { _ => "" }
-    let sys_core = "/Applications/Nix Apps/MacClean.app/Contents/MacOS/macclean-core"
-    let sys_resolved = try { std.sys.Fs.resolve(sys_core)? } catch { _ => "" }
+    let store_app = std.path.join(home, "Applications/Nix App Store Apps/Applications/MacClean.app/Contents/MacOS/MacClean")
+    let store_resolved = try { std.sys.Fs.resolve(store_app)? } catch { _ => "" }
+    let sys_app = "/Applications/Nix Apps/MacClean.app/Contents/MacOS/MacClean"
+    let sys_resolved = try { std.sys.Fs.resolve(sys_app)? } catch { _ => "" }
     let cloned = app_updater.is_apfs_managed_store_app(std.path.join(home, "Applications/Nix App Store Apps/MacClean.app"))
-        && exe == std.path.join(home, "Applications/Nix App Store Apps/MacClean.app/Contents/MacOS/macclean-core")
+        && (exe == std.path.join(home, "Applications/Nix App Store Apps/MacClean.app/Contents/MacOS/MacClean")
+            || exe == std.path.join(home, "Applications/Nix App Store Apps/MacClean.app/Contents/MacOS/macclean-core"))
     let in_store = cloned || (!store_resolved.is_empty() && store_resolved == exe)
         || (!sys_resolved.is_empty() && sys_resolved == exe
             && (store_manages_flake("/etc/nix-darwin")

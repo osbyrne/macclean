@@ -1,13 +1,12 @@
 # MacClean
 
-A native **macOS (Apple Silicon)** desktop utility built on a headless **Blood** core with a **SwiftUI** interface. Review and clean stale developer build artifacts, package manager caches, and Mac caches with full visibility before anything is deleted.
+A native **macOS (Apple Silicon)** desktop utility written entirely in **Blood** (using Blood's GPU-rendered `pkg/ui`, `ui.app`, and `ui.desktop` packages). Review and clean stale developer build artifacts, package manager caches, and Mac caches with full visibility before anything is deleted.
 
 ![MacClean Screenshot](Assets/screenshot.png)
 
 ## Architecture
 
-- **Common Core (`blood/`, compiled as `macclean-core`)**: written in **Blood** with a minimal Objective-C ARC bridge (`blood/mac/macos_bridge.m`). Owns repository scanning, APFS copy-on-write clone sizing, direct deletion, opt-in Cargo auto-clean, system package cache detection, background scheduling (`launchd`), update checks, and CLI commands (`scan`, `clean`, `autoclean`, `check`, `--worker`).
-- **macOS (`macos/`)**: native **SwiftUI + AppKit** desktop app communicating with sibling `macclean-core --worker` over NDJSON inside `MacClean.app/Contents/MacOS/`.
+- **Single Blood binary (`blood/`, compiled as `MacClean`)**: written in **Blood** (`v0.0.28`) with a small Objective-C ARC bridge (`blood/mac/macos_bridge.m`). Owns the native macOS desktop GUI (`pkg/ui` + `ui.app` + `ui.desktop`), repository scanning, APFS copy-on-write clone sizing, Mac Cleanup scanning and maintenance, direct permanent deletion, opt-in Cargo auto-clean, system package cache detection, background scheduling (`launchd`), update checks, and CLI commands (`scan`, `clean`, `autoclean`, `check`). A `macclean-core` symlink inside `MacClean.app/Contents/MacOS/` preserves compatibility with existing `launchd` plists.
 
 ## Features
 
@@ -31,21 +30,16 @@ A native **macOS (Apple Silicon)** desktop utility built on a headless **Blood**
 
 ## Mac cleanup
 
-Open **Mac cleanup** in the macOS toolbar. Use the filter to find an app or category. **Review selection** shows the path and action for every item. The selection includes checked items hidden by a filter.
+**Mac Cleanup** lives directly inside **All Cleanup Targets** on the main screen alongside **Repositories** and **System & Package Managers**, with tri-state checkboxes on the section, every category dropdown, and every item. Use the toolbar search (`⌘F`) to filter across repositories and Mac Cleanup items together.
 
-- **Review** covers browser and app caches, offline website data, opened Mail attachment copies, app leftovers, logs, installers, temporary files, downloaded wallpapers, and developer tools. Most additions start unchecked. Check possible leftovers carefully because an app on a disconnected drive can appear uninstalled.
+- **Categories** cover browser and app caches, offline website data, opened Mail attachment copies, app leftovers, logs, installers, temporary files, downloaded wallpapers, and developer tools.
 - **Previous Codex versions** lists old CLI and app-server packages separately. MacClean checks the current link, update marker, installer lock, manifest and open files. These versions may be useful for rollback. Sessions, plugins and worktrees are outside this rule.
-- **Exclusions** accepts files, folders and absolute paths with wildcards. For example, `~/Library/Caches/com.example.*` protects matching folders and their contents. An excluded child also protects a selected parent directory. A `.noclean` marker protects a folder and its descendants.
-- **History** records the latest 500 results on this Mac, including paths and skipped items. Clear it from the History tab.
-- **System** offers opt-in iCloud Drive download removal, simulator cleanup, Time Machine snapshot removal, emptying Trash and erasing unified logs. These actions have separate controls. Measuring managed storage leaves backups, live macOS installation data and other managed files in place.
+- **System Maintenance** offers simulator cleanup, Time Machine snapshot removal, emptying Trash, and erasing unified logs.
+- **Settings** holds **Mac Cleanup Options** (opt-in iCloud Drive download scanning, Full Disk Access, macOS Storage Settings and managed storage measurement), **Mac Cleanup Exclusions** (files, folders, and wildcard patterns such as `~/Library/Caches/com.example.*`), and **Mac Cleanup History** (latest 500 entries).
 
-MacClean checks selected items again before removal. You can quit a running app from its row and rescan. MacClean reopens apps it quit when cleanup finishes or the sheet closes. Save your work first. Active helpers, changing files and permissions can still prevent cleanup. The access indicator probes a protected location. It cannot guarantee access to every directory.
+MacClean checks selected items again before removal and deletes selected items directly. You can quit a running app from its row and rescan; MacClean reopens apps it quit when cleanup finishes. Emptying a large log clears its contents permanently, and removing an iCloud download uses the macOS eviction API only after verifying upload and sync status.
 
-The default action moves files to Trash. Space may only become available after emptying Trash. **System** can enable permanent deletion for eligible user files. This preference persists. Sensitive review items and system files still use Trash. Finder may request authorization. Emptying a large log clears its contents permanently. Removing an iCloud download uses the macOS eviction API only after verifying upload and sync status.
-
-The main developer cleanup still deletes directly. Mac cleanup exclusions and removal preferences apply only to this sheet. Scheduled cleanup and the CLI are unchanged.
-
-Run the macOS fixtures with `swiftc macos/MacCleanup*.swift scripts/test-mac-cleanup.swift -o /tmp/macclean-fixtures && /tmp/macclean-fixtures`.
+Run all core, Mac Cleanup fixture, and headless UI tests with `(cd blood && blood check && blood test)`.
 
 ## Install
 
@@ -88,10 +82,10 @@ The Blood toolchain and platform dependencies are pinned with Nix in `flake.nix`
 # Enter the pinned dev shell
 nix develop
 
-# Check and test the Blood core
+# Check and test MacClean (core, Mac Cleanup fixtures, and headless UI tests)
 (cd blood && blood check && blood test)
 
-# Build the macOS Apple Silicon .app bundle (Blood core + SwiftUI + libapp_updater.dylib)
+# Build the macOS Apple Silicon .app bundle (single Blood binary + libapp_updater.dylib)
 ./scripts/build-app.sh
 open --env MACCLEAN_INSTALL_CHANNEL=dev ./MacClean.app
 

@@ -1,0 +1,345 @@
+namespace macclean
+
+// =========================================================================
+// Headless UI & State Tests
+// =========================================================================
+
+test "default select-all selects unpinned repos, available system items, and non-running non-excluded mac cleanup items" {
+    let state = UiState {
+        home_dir: "/Users/demo"
+        config: AppConfig { show_stale_only: false }
+        mac_prefs: MacCleanupPrefs {
+            excluded: ["/Users/demo/Library/Caches/excluded.app"]
+        }
+    }
+    let repos: Vec<RepoGroup> = [
+        RepoGroup {
+            id: "/Users/demo/code/app-a"
+            root_path: "/Users/demo/code/app-a"
+            display_name: "app-a"
+            parent_path: "/Users/demo/code"
+            last_activity_secs: 100u64
+            days_since_activity: 20u64
+            is_pinned: false
+            artifacts: [
+                ArtifactItem {
+                    id: "/Users/demo/code/app-a/node_modules"
+                    path: "/Users/demo/code/app-a/node_modules"
+                    relative_path: "node_modules"
+                    kind: .Javascript
+                    size_bytes: 500000u64
+                    age_days: 20u64
+                    is_stale: true
+                    is_selected: false
+                },
+                ArtifactItem {
+                    id: "/Users/demo/code/app-a/.next"
+                    path: "/Users/demo/code/app-a/.next"
+                    relative_path: ".next"
+                    kind: .Javascript
+                    size_bytes: 100000u64
+                    age_days: 2u64
+                    is_stale: false
+                    is_selected: false
+                },
+            ]
+        },
+        RepoGroup {
+            id: "/Users/demo/code/pinned-repo"
+            root_path: "/Users/demo/code/pinned-repo"
+            display_name: "pinned-repo"
+            parent_path: "/Users/demo/code"
+            last_activity_secs: 100u64
+            days_since_activity: 45u64
+            is_pinned: true
+            artifacts: [
+                ArtifactItem {
+                    id: "/Users/demo/code/pinned-repo/target"
+                    path: "/Users/demo/code/pinned-repo/target"
+                    relative_path: "target"
+                    kind: .Rust
+                    size_bytes: 900000u64
+                    age_days: 45u64
+                    is_stale: true
+                    is_selected: true
+                },
+            ]
+        },
+    ]
+    let sys_items: Vec<SystemCleanupItem> = [
+        SystemCleanupItem {
+            id: "bunCache"
+            id_str: "bunCache"
+            title: "Bun Global Cache"
+            subtitle: "~/.bun/install/cache"
+            command_description: "rm -rf ~/.bun/install/cache"
+            estimated_size_bytes: .Some(250000u64)
+            is_available: true
+            is_selected: false
+        },
+        SystemCleanupItem {
+            id: "missingTool"
+            id_str: "missingTool"
+            title: "Unavailable Tool"
+            subtitle: ""
+            command_description: "none"
+            is_available: false
+            is_selected: false
+        },
+    ]
+    let mac_inv = MacInventory {
+        items: [
+            MacCandidate {
+                path: "/Users/demo/Library/Caches/com.apple.Safari"
+                group: "Browsers"
+                owner: .Some("com.apple.Safari")
+                bytes: 300000u64
+                is_selected: false
+            },
+            MacCandidate {
+                path: "/Users/demo/Library/Caches/com.microsoft.VSCode"
+                group: "Developer tools"
+                owner: .Some("com.microsoft.VSCode")
+                bytes: 400000u64
+                is_selected: true
+            },
+            MacCandidate {
+                path: "/Users/demo/Library/Caches/excluded.app"
+                group: "Applications"
+                owner: .Some("excluded.app")
+                bytes: 150000u64
+                is_selected: true
+            },
+        ]
+    }
+    let running: Vec<RunningAppInfo> = [
+        RunningAppInfo {
+            bundle_id: "com.microsoft.VSCode"
+            name: "Visual Studio Code"
+            bundle_path: "/Applications/Visual Studio Code.app"
+            pid: 999i32
+            is_regular: true
+        },
+    ]
+
+    apply_scan_results(mut state, repos, sys_items, .None, mac_inv, running, "Done")
+
+    // Unpinned repo: ALL artifacts selected (including recent ones)
+    assert state.repos[0].artifacts[0].is_selected
+    assert state.repos[0].artifacts[1].is_selected
+    // Pinned repo: artifacts NOT selected
+    assert !state.repos[1].artifacts[0].is_selected
+    // System items: available selected, unavailable unselected
+    assert state.system_items[0].is_selected
+    assert !state.system_items[1].is_selected
+    // Mac Cleanup: Safari selected, running VSCode unselected, excluded unselected
+    assert state.mac_inventory.items[0].is_selected
+    assert !state.mac_inventory.items[1].is_selected
+    assert !state.mac_inventory.items[2].is_selected
+
+    // Root is indeterminate because pinned repo is visible (show_stale_only: false) and unselected
+    assert ui_repos_check_state(state) == .Indeterminate
+    assert ui_system_check_state(state) == .Checked
+    assert ui_mac_cleanup_check_state(state) == .Checked
+    assert ui_root_check_state(state) == .Indeterminate
+}
+
+test "tri-state checkbox transitions across root, repos, system, mac cleanup section, category, and items" {
+    let state = build_sample_ui_state()
+    state.config.show_stale_only = false
+
+    // Initially: unpinned repo (2 arts) selected, pinned repo (1 art) unselected -> repos Indeterminate
+    assert ui_repo_check_state(state.repos[0]) == .Checked
+    assert ui_repo_check_state(state.repos[1]) == .Unchecked
+    assert ui_repos_check_state(state) == .Indeterminate
+    assert ui_system_check_state(state) == .Checked
+    assert ui_mac_cleanup_check_state(state) == .Checked
+    assert ui_mac_group_check_state(state, "Browsers") == .Checked
+    assert ui_root_check_state(state) == .Indeterminate
+
+    // Toggle root from Indeterminate -> Checked (selects everything selectable, including pinned repo)
+    ui_toggle_root_selection(mut state)
+    assert ui_root_check_state(state) == .Checked
+    assert ui_repos_check_state(state) == .Checked
+    assert ui_repo_check_state(state.repos[1]) == .Checked
+    assert ui_system_check_state(state) == .Checked
+    assert ui_mac_cleanup_check_state(state) == .Checked
+
+    // Toggle one artifact off -> repo becomes Indeterminate, repos Indeterminate, root Indeterminate
+    ui_toggle_artifact_selection(mut state, 0u64, 0u64)
+    assert ui_repo_check_state(state.repos[0]) == .Indeterminate
+    assert ui_repos_check_state(state) == .Indeterminate
+    assert ui_root_check_state(state) == .Indeterminate
+
+    // Toggle repo 0 from Indeterminate -> Checked
+    ui_toggle_repo_selection(mut state, 0u64)
+    assert ui_repo_check_state(state.repos[0]) == .Checked
+    assert ui_root_check_state(state) == .Checked
+
+    // Toggle system item 0 off -> system Indeterminate, root Indeterminate
+    ui_toggle_system_item(mut state, 0u64)
+    assert ui_system_check_state(state) == .Indeterminate
+    assert ui_root_check_state(state) == .Indeterminate
+
+    // Toggle system section -> Checked (and does NOT disturb Mac Cleanup!)
+    ui_toggle_system_selection(mut state)
+    assert ui_system_check_state(state) == .Checked
+    assert ui_mac_cleanup_check_state(state) == .Checked
+
+    // Toggle Mac Cleanup category "Browsers" off -> category Unchecked, Mac Cleanup Unchecked (VSCode is running/unselectable)
+    ui_toggle_mac_group_selection(mut state, "Browsers")
+    assert ui_mac_group_check_state(state, "Browsers") == .Unchecked
+    assert ui_mac_cleanup_check_state(state) == .Unchecked
+    assert ui_root_check_state(state) == .Indeterminate
+
+    // Toggle Mac Cleanup section -> Checked
+    ui_toggle_mac_cleanup_selection(mut state)
+    assert ui_mac_cleanup_check_state(state) == .Checked
+    assert ui_root_check_state(state) == .Checked
+
+    // Toggle root from Checked -> Unchecked (everything unselected)
+    ui_toggle_root_selection(mut state)
+    assert ui_root_check_state(state) == .Unchecked
+    assert ui_repos_check_state(state) == .Unchecked
+    assert ui_system_check_state(state) == .Unchecked
+    assert ui_mac_cleanup_check_state(state) == .Unchecked
+    let (ac, sc, mc) = ui_selected_counts(state)
+    assert ac == 0u64 && sc == 0u64 && mc == 0u64
+}
+
+test "headless draw renders main screen, settings modal, and dialogs without panics or layout errors" {
+    provide { ui.desktop.Host.Memory } {
+        let state = build_sample_ui_state()
+        state.expanded_repo_ids.push("/Users/demo/code/web-app")
+        state.expanded_mac_groups.push("Browsers")
+        state.is_maintenance_expanded = true
+        state.snapshots.push("2026-12-30-120000")
+
+        let w = ui.Scene.open<UiMsg>(2048u64, 920.0, 680.0)
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let text = ui.OutlineText {}
+
+        // 1. Main screen
+        let _ = w.step_with(state, mut sh, text, draw_macclean)
+        assert w.slab.shown.presented.len() > 20u64
+
+        // 2. Main screen with search expanded
+        state.is_search_expanded = true
+        state.search_query = "web"
+        w.invalidate()
+        let _ = w.step_with(state, mut sh, text, draw_macclean)
+        assert w.slab.shown.presented.len() > 10u64
+        state.is_search_expanded = false
+        state.search_query = ""
+
+        // 3. Settings modal
+        state.active_modal = .Settings
+        state.config.notifications.schedule = .Custom
+        state.managed_storage.push(MacManagedEntry { label: "Xcode", bytes: 4200000000u64 })
+        state.mac_prefs.excluded.push("/Users/demo/Library/Caches/keep.me")
+        state.mac_prefs.history.push("Deleted 100 MB")
+        w.invalidate()
+        let _ = w.step_with(state, mut sh, text, draw_macclean)
+        assert w.slab.shown.presented.len() > 40u64
+
+        // 4. Confirm Clean modal
+        state.active_modal = .ConfirmClean
+        w.invalidate()
+        let _ = w.step_with(state, mut sh, text, draw_macclean)
+        assert w.slab.shown.presented.len() > 25u64
+
+        // 5. Exclude Repo modal
+        state.active_modal = .ExcludeRepo { repo_idx: 0u64 }
+        w.invalidate()
+        let _ = w.step_with(state, mut sh, text, draw_macclean)
+        assert w.slab.shown.presented.len() > 20u64
+
+        // 6. Software Update modal
+        state.update_status = .Available {
+            release: UpdateReleaseInfo {
+                version: "0.13.0"
+                tag: "v0.13.0"
+                html_url: "https://github.com/osbyrne/macclean/releases/tag/v0.13.0"
+                body: "Native Blood UI release."
+                asset_name: .Some("MacClean-0.13.0.dmg")
+                asset_size: .Some(12500000u64)
+                can_self_install: true
+            }
+        }
+        state.active_modal = .Update
+        w.invalidate()
+        let _ = w.step_with(state, mut sh, text, draw_macclean)
+        assert w.slab.shown.presented.len() > 25u64
+
+        // 7. Maintenance Confirm modal
+        state.active_modal = .MaintenanceConfirm { op: .EmptyTrash }
+        w.invalidate()
+        let _ = w.step_with(state, mut sh, text, draw_macclean)
+        assert w.slab.shown.presented.len() > 20u64
+
+        // 8. Quit App modal
+        state.active_modal = .QuitApp {
+            app: RunningAppInfo {
+                bundle_id: "com.microsoft.VSCode"
+                name: "Visual Studio Code"
+                bundle_path: "/Applications/Visual Studio Code.app"
+                pid: 4242i32
+                is_regular: true
+            }
+            force: false
+        }
+        w.invalidate()
+        let _ = w.step_with(state, mut sh, text, draw_macclean)
+        assert w.slab.shown.presented.len() > 20u64
+    }
+}
+
+test "desktop Host.Memory integration handles reveal_file and open_files for watched folders" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let state = build_sample_ui_state()
+        let cmds = ui.Cmds.new<UiMsg>()
+
+        // Reveal file records path in MemoryDesktopCtrl
+        handle_ui_msg(mut state, .RevealFile { path: "/Users/demo/code/web-app/node_modules" }, mut cmds)
+        let revealed = ui.desktop.MemoryDesktopCtrl.revealed_files()
+        assert revealed.len() == 1u64
+        assert revealed[0] == "/Users/demo/code/web-app/node_modules"
+
+        // Choose watched folders adds returned path and queues save + scan
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["/Users/demo/Projects"]))
+        handle_ui_msg(mut state, .ChooseWatchedFolders, mut cmds)
+        assert vec_contains_str(state.config.watched_folders, "/Users/demo/Projects")
+        assert !state.outbox.is_empty()
+    }
+}
+
+test "search query filters both repos and Mac Cleanup items and auto-expands matching categories" {
+    let state = build_sample_ui_state()
+    state.config.show_stale_only = false
+    assert ui_filtered_repo_indices(state).len() == 2u64
+    assert ui_visible_mac_indices(state).len() == 2u64
+
+    state.search_query = "safari"
+    assert ui_filtered_repo_indices(state).len() == 0u64
+    let mac_vis = ui_visible_mac_indices(state)
+    assert mac_vis.len() == 1u64
+    assert state.mac_inventory.items[mac_vis[0]].group == "Browsers"
+
+    state.search_query = "rust"
+    let repo_vis = ui_filtered_repo_indices(state)
+    assert repo_vis.len() == 1u64
+    assert state.repos[repo_vis[0]].display_name == "rust-engine"
+}
+
+test "headless run_gui renders offscreen frame cleanly" {
+    provide { std.sys.Host, std.tasks.PoolTasks, MacBridgeSys, ui.WindowHost, ui.desktop.DesktopSys } {
+        let out_path = "/tmp/macclean-headless-test.png"
+        let rc = run_gui(.Some(out_path.clone()))
+        assert rc == 0u8
+        if std.os.macos() && file_exists(out_path) {
+            let st = try { std.sys.Fs.stat(out_path)? } catch { _ => return }
+            assert st.len > 1000u64
+            let _ = try { std.sys.Fs.remove(out_path)? } catch { _ => () }
+        }
+    }
+}

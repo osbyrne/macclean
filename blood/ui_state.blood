@@ -1,0 +1,2136 @@
+namespace macclean
+
+// =========================================================================
+// UI Core Types, State, Messages & Background Jobs
+// =========================================================================
+
+@derive(Copy, Eq)
+pub enum RepoSort {
+    SizeDesc
+    Oldest
+    Name
+}
+
+pub fn repo_sort_label(sort: RepoSort) -> str {
+    match sort {
+        .SizeDesc => "Largest"
+        .Oldest => "Oldest"
+        .Name => "Name"
+    }
+}
+
+pub fn repo_sort_next(sort: RepoSort) -> RepoSort {
+    match sort {
+        .SizeDesc => .Oldest
+        .Oldest => .Name
+        .Name => .SizeDesc
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ThresholdField {
+    Js
+    Rust
+    Android
+    Swift
+    Python
+    NixGc
+}
+
+pub fn threshold_field_label(field: ThresholdField) -> str {
+    match field {
+        .Js => "JS / Bun"
+        .Rust => "Rust"
+        .Android => "Android"
+        .Swift => "Swift"
+        .Python => "Python"
+        .NixGc => "Nix GC"
+    }
+}
+
+pub enum ActiveModal {
+    None
+    Settings
+    ConfirmClean
+    ExcludeRepo { repo_idx: u64 }
+    Update
+    MaintenanceConfirm { op: MacMaintenanceOp }
+    QuitApp { app: RunningAppInfo, force: bool }
+}
+
+@derive(Eq)
+pub struct UpdateReleaseInfo {
+    pub version: str
+    pub tag: str
+    pub html_url: str
+    pub body: str
+    pub asset_name: Option<str> = .None
+    pub asset_size: Option<u64> = .None
+    pub can_self_install: bool = false
+}
+
+pub enum UpdateStatus {
+    Idle
+    Checking
+    UpToDate { latest_version: str }
+    Available { release: UpdateReleaseInfo }
+    Downloading { release: UpdateReleaseInfo }
+    Verifying { release: UpdateReleaseInfo }
+    Installing { release: UpdateReleaseInfo }
+    OpenedInstaller { release: UpdateReleaseInfo, path: str }
+    Error { release: Option<UpdateReleaseInfo>, message: str }
+}
+
+pub fn update_status_is_busy(st: UpdateStatus) -> bool {
+    match st {
+        .Checking | .Downloading { .. } | .Verifying { .. } | .Installing { .. } => true
+        _ => false
+    }
+}
+
+pub fn update_status_release(st: UpdateStatus) -> Option<UpdateReleaseInfo> {
+    match st {
+        .Available { release } => .Some(release.clone())
+        .Downloading { release } => .Some(release.clone())
+        .Verifying { release } => .Some(release.clone())
+        .Installing { release } => .Some(release.clone())
+        .OpenedInstaller { release, .. } => .Some(release.clone())
+        .Error { release, .. } => release.clone()
+        _ => .None
+    }
+}
+
+@derive(Eq)
+pub struct NotificationFeedback {
+    pub message: str
+    pub is_error: bool
+}
+
+pub enum BgJob {
+    Scan { config: AppConfig, home: str, mac_excluded: Vec<str>, mac_include_cloud: bool }
+    MeasureNix
+    Clean {
+        artifacts: Vec<DeleteTarget>
+        system_items: Vec<SystemCleanupItem>
+        nix_gc_days: u64
+        mac_items: Vec<MacCandidate>
+        home: str
+        mac_excluded: Vec<str>
+        mac_include_cloud: bool
+    }
+    ExcludeRepo { repo_id: str, root_path: str, display_name: str }
+    SaveConfig { config: AppConfig, config_path: str, sync_scheduler: bool }
+    SaveMacPrefs { prefs: MacCleanupPrefs }
+    SendTestNotification { available_bytes: Option<u64>, reclaimable_bytes: u64 }
+    CheckUpdates { manual: bool, config: AppConfig, config_path: str, channel: app_updater.InstallChannel }
+    InstallUpdate { release: UpdateReleaseInfo }
+    LoadNixUpdate
+    SimPreview { runtimes: bool }
+    ListSnapshots
+    RunMaintenance { op: MacMaintenanceOp }
+    MeasureManaged { home: str }
+    QuitApp { app: RunningAppInfo, force: bool, home: str, mac_excluded: Vec<str>, mac_include_cloud: bool }
+    Shutdown
+}
+
+pub enum BgResult {
+    Progress { message: str }
+    ScanDone {
+        repos: Vec<RepoGroup>
+        system_items: Vec<SystemCleanupItem>
+        disk_space: Option<DiskSpace>
+        mac_inventory: MacInventory
+        running_apps: Vec<RunningAppInfo>
+        message: str
+    }
+    NixSizeDone { bytes: Option<u64> }
+    CleanDone {
+        message: str
+        mac_summary: Option<MacCleanSummary>
+        running_apps: Vec<RunningAppInfo>
+        should_rescan: bool
+    }
+    ExcludeRepoDone { repo_id: str, display_name: str, error: Option<str> }
+    SaveConfigDone { feedback: Option<NotificationFeedback> }
+    TestNotifDone { feedback: NotificationFeedback }
+    CheckUpdatesDone {
+        manual: bool
+        release: Option<UpdateReleaseInfo>
+        latest_version: str
+        error: Option<str>
+    }
+    InstallUpdateDone { release: UpdateReleaseInfo, restarting: bool, error: Option<str> }
+    NixUpdateLoaded { info: NixUpdateInfo }
+    SimPreviewDone { runtimes: bool, preview: str }
+    SnapshotsDone { snapshots: Vec<str>, message: str }
+    MaintenanceDone { title: str, result: str }
+    ManagedSizesDone { entries: Vec<MacManagedEntry> }
+    QuitAppDone {
+        app: RunningAppInfo
+        force: bool
+        terminated: bool
+        mac_inventory: Option<MacInventory>
+        running_apps: Vec<RunningAppInfo>
+    }
+}
+
+pub struct UiState {
+    pub config: AppConfig = AppConfig {}
+    pub suggested_folders: Vec<str> = []
+    pub app_version: str = APP_VERSION
+    pub install_channel: app_updater.InstallChannel = .MacOsApp
+    pub install_channel_name: str = "macOS App"
+    pub supports_in_app_install: bool = true
+    pub scheduler_backend: str = "launchd"
+    pub home_dir: str = ""
+
+    pub repos: Vec<RepoGroup> = []
+    pub system_items: Vec<SystemCleanupItem> = []
+    pub disk_space: Option<DiskSpace> = .None
+    pub mac_inventory: MacInventory = MacInventory {}
+    pub mac_prefs: MacCleanupPrefs = MacCleanupPrefs {}
+    pub running_apps: Vec<RunningAppInfo> = []
+    pub reopen_bundle_paths: Vec<str> = []
+
+    pub is_scanning: bool = false
+    pub is_cleaning: bool = false
+    pub is_measuring_nix: bool = false
+    pub is_mac_busy: bool = false
+    pub is_measuring_managed: bool = false
+    pub has_initial_scan: bool = false
+    pub status_message: str = "Ready to scan"
+    pub exclude_error: Option<str> = .None
+    pub notification_feedback: Option<NotificationFeedback> = .None
+    pub custom_cron_valid: bool = true
+
+    pub is_search_expanded: bool = false
+    pub search_query: str = ""
+    pub repo_sort: RepoSort = .SizeDesc
+    pub is_root_expanded: bool = true
+    pub is_repos_expanded: bool = true
+    pub is_system_expanded: bool = true
+    pub is_mac_cleanup_expanded: bool = true
+    pub is_maintenance_expanded: bool = false
+    pub expanded_repo_ids: Vec<str> = []
+    pub expanded_mac_groups: Vec<str> = []
+
+    pub snapshots: Vec<str> = []
+    pub maintenance_message: str = ""
+    pub managed_storage: Vec<MacManagedEntry> = []
+    pub exclusion_pattern_input: str = ""
+
+    pub low_disk_banner_dismissed: bool = false
+    pub active_modal: ActiveModal = .None
+    pub update_status: UpdateStatus = .Idle
+    pub nix_update: Option<NixUpdateInfo> = .None
+    pub update_copied_command: bool = false
+
+    pub outbox: Vec<BgJob> = []
+    pub in_flight_jobs: u64 = 0u64
+}
+
+pub enum UiMsg {
+    NoOp
+    PollBg
+    Rescan
+    ToggleSearchExpanded
+    CloseSearch
+    SetSearchQuery { query: str }
+    DismissLowDiskBanner
+    DismissExcludeError
+    OpenSettings
+    CloseModal
+    OpenConfirmClean
+    ConfirmClean
+    OpenUpdateModal
+    ToggleRootExpanded
+    ToggleRootSelection
+    ToggleReposExpanded
+    ToggleReposSelection
+    SetShowStaleOnly { stale_only: bool }
+    CycleRepoSort
+    ToggleExpandAllRepos
+    ToggleRepoExpanded { repo_idx: u64 }
+    ToggleRepoSelection { repo_idx: u64 }
+    ToggleArtifactSelection { repo_idx: u64, art_idx: u64 }
+    ToggleRepoPin { repo_idx: u64 }
+    RequestExcludeRepo { repo_idx: u64 }
+    ConfirmExcludeRepo
+    RevealFile { path: str }
+    ToggleSystemExpanded
+    ToggleSystemSelection
+    ToggleSystemItem { sys_idx: u64 }
+    ToggleMacCleanupExpanded
+    ToggleMacCleanupSelection
+    ToggleMacGroupExpanded { group: str }
+    ToggleMacGroupSelection { group: str }
+    ToggleMacItemSelection { item_idx: u64 }
+    ExcludeMacPath { path: str }
+    IncludeMacPath { path: str }
+    RequestQuitApp { app: RunningAppInfo }
+    ConfirmQuitApp
+    ToggleMaintenanceExpanded
+    ReviewSimRuntimes
+    ReviewSimUnavailable
+    RequestMaintenance { op: MacMaintenanceOp }
+    ConfirmMaintenance
+    ListSnapshots
+    // Settings messages
+    ChooseWatchedFolders
+    AddWatchedFolderPath { path: str }
+    RemoveWatchedFolder { path: str }
+    SetThreshold { field: ThresholdField, days: u64 }
+    StepThreshold { field: ThresholdField, delta: i64 }
+    ToggleAutoCargo
+    SetAutoCargoInterval { days: u64 }
+    ToggleIncludeCloud
+    OpenFullDiskAccess
+    OpenStorageSettings
+    MeasureManagedStorage
+    ChooseMacExclusionFiles
+    SetExclusionPatternInput { text: str }
+    AddExclusionPattern
+    ClearMacHistory
+    ToggleNotifications
+    SetLowDiskThreshold { gb: u64 }
+    StepLowDiskThreshold { delta: i64 }
+    SetNotificationSchedule { schedule: NotificationSchedule }
+    SetCustomCron { expr: str }
+    SetMinReclaimable { gb: u64 }
+    SendTestNotification
+    ToggleAutoCheckUpdates
+    CheckUpdatesManual
+    StartUpdateInstall
+    SkipAvailableUpdate
+    OpenExternalUrl { url: str }
+    OpenNixAppStore
+    CopyNixCommand { command: str }
+    Quit
+}
+
+// =========================================================================
+// State Helpers, Sorting, Filtering & Tri-State Checkbox Logic
+// =========================================================================
+
+pub fn ui_state_is_busy(state: UiState) -> bool {
+    state.is_scanning
+        || state.is_cleaning
+        || state.is_measuring_nix
+        || state.is_mac_busy
+        || state.is_measuring_managed
+        || state.in_flight_jobs > 0u64
+        || update_status_is_busy(state.update_status)
+}
+
+pub fn vec_remove_str(mut items: Vec<str>, target: str) -> bool {
+    let found = false
+    let next: Vec<str> = []
+    for it in items {
+        if it == target {
+            found = true
+        } else {
+            next.push(it.clone())
+        }
+    }
+    if found {
+        items.clear()
+        for it in move next {
+            items.push(it)
+        }
+    }
+    found
+}
+
+pub fn running_bundle_ids_from(apps: Vec<RunningAppInfo>) -> Vec<str> {
+    let out: Vec<str> = []
+    for app in apps {
+        if !app.bundle_id.is_empty() {
+            out.push(app.bundle_id.clone())
+        }
+    }
+    out
+}
+
+pub fn ui_mac_candidate_is_running(state: UiState, item: MacCandidate) -> bool {
+    mac_candidate_is_busy(item, running_bundle_ids_from(state.running_apps))
+}
+
+pub fn ui_find_quittable_app(state: UiState, item: MacCandidate) -> Option<RunningAppInfo> {
+    for app in state.running_apps {
+        if !app.is_regular || app.bundle_id.is_empty() || app.bundle_path.is_empty() { continue }
+        if app.bundle_id == "com.apple.finder" { continue }
+        if !mac_candidate_is_busy(item, [app.bundle_id.clone()]) { continue }
+        let allow_apple = !app.bundle_id.starts_with("com.apple.")
+            || app.bundle_id == "com.apple.Safari"
+            || app.bundle_id == "com.apple.mail"
+            || app.bundle_id == "com.apple.dt.Xcode"
+            || app.bundle_id == "com.apple.iphonesimulator"
+            || app.bundle_id == "com.apple.MobileSMS"
+            || app.bundle_id == "com.apple.Maps"
+            || app.bundle_id == "com.apple.Music"
+            || app.bundle_id == "com.apple.Photos"
+            || app.bundle_id == "com.apple.AppStore"
+            || app.bundle_id == "com.apple.dt.Instruments"
+        if allow_apple {
+            return .Some(app.clone())
+        }
+    }
+    .None
+}
+
+pub fn apply_default_selection(mut state: UiState) {
+    // Select ALL artifacts in unpinned repos; unselect artifacts in pinned repos.
+    for i in 0..state.repos.len() {
+        let select_repo = !state.repos[i].is_pinned
+        for j in 0..state.repos[i].artifacts.len() {
+            state.repos[i].artifacts[j].is_selected = select_repo
+        }
+    }
+    // Select ALL available system items.
+    for i in 0..state.system_items.len() {
+        state.system_items[i].is_selected = state.system_items[i].is_available
+    }
+    // Select ALL non-running, non-excluded Mac Cleanup items.
+    let running_ids = running_bundle_ids_from(state.running_apps)
+    for i in 0..state.mac_inventory.items.len() {
+        let item = state.mac_inventory.items[i]
+        let busy = mac_candidate_is_busy(item, running_ids)
+        let excluded = vec_contains_str(state.mac_prefs.excluded, item.path)
+        state.mac_inventory.items[i].is_selected = !busy && !excluded
+    }
+}
+
+pub fn apply_scan_results(
+    mut state: UiState,
+    repos: Vec<RepoGroup>,
+    system_items: Vec<SystemCleanupItem>,
+    disk_space: Option<DiskSpace>,
+    mac_inventory: MacInventory,
+    running_apps: Vec<RunningAppInfo>,
+    message: str,
+) {
+    state.repos = repos.clone()
+    state.system_items = system_items.clone()
+    state.disk_space = disk_space.clone()
+    state.mac_inventory = mac_inventory.clone()
+    state.running_apps = running_apps.clone()
+    apply_default_selection(mut state)
+    state.is_scanning = false
+    state.is_mac_busy = false
+    state.status_message = message.clone()
+}
+
+fn str_ascii_less_ci(a: str, b: str) -> bool {
+    let la = ascii_lower(a)
+    let lb = ascii_lower(b)
+    let ba = std.bytes.of_str(la)
+    let bb = std.bytes.of_str(lb)
+    let va = ba.view_of()
+    let vb = bb.view_of()
+    let n = std.num.min(va.len(), vb.len())
+    for i in 0..n {
+        if va[i] != vb[i] {
+            return va[i] < vb[i]
+        }
+    }
+    va.len() < vb.len()
+}
+
+fn repo_comes_before(a: RepoGroup, b: RepoGroup, sort: RepoSort) -> bool {
+    match sort {
+        .SizeDesc => {
+            let sa = repo_total_size_bytes(a)
+            let sb = repo_total_size_bytes(b)
+            if sa != sb { return sa > sb }
+            let ca = repo_total_shared_clone_bytes(a)
+            let cb = repo_total_shared_clone_bytes(b)
+            if ca != cb { return ca > cb }
+            str_ascii_less_ci(a.display_name, b.display_name)
+        }
+        .Oldest => {
+            if a.days_since_activity != b.days_since_activity {
+                return a.days_since_activity > b.days_since_activity
+            }
+            repo_total_size_bytes(a) > repo_total_size_bytes(b)
+        }
+        .Name => str_ascii_less_ci(a.display_name, b.display_name)
+    }
+}
+
+pub fn ui_filtered_repo_indices(state: UiState) -> Vec<u64> {
+    let q = ascii_lower(state.search_query.trim())
+    let indices: Vec<u64> = []
+    for i in 0..state.repos.len() {
+        let repo = state.repos[i]
+        if state.config.show_stale_only && !repo_has_stale_artifacts(repo) {
+            continue
+        }
+        if !q.is_empty() {
+            let match_name = ascii_lower(repo.display_name).contains(q)
+            let match_path = ascii_lower(repo.root_path).contains(q)
+            if !match_name && !match_path {
+                continue
+            }
+        }
+        indices.push(i)
+    }
+    // Insertion sort (repo counts are small; deterministic and zero recursion)
+    for i in 1..indices.len() {
+        let cur = indices[i]
+        let j = i
+        while j > 0u64 && repo_comes_before(state.repos[cur], state.repos[indices[j - 1u64]], state.repo_sort) {
+            indices[j] = indices[j - 1u64]
+            j -= 1u64
+        }
+        indices[j] = cur
+    }
+    indices
+}
+
+pub fn ui_visible_mac_indices(state: UiState) -> Vec<u64> {
+    let q = ascii_lower(state.search_query.trim())
+    let out: Vec<u64> = []
+    for i in 0..state.mac_inventory.items.len() {
+        let item = state.mac_inventory.items[i]
+        if vec_contains_str(state.mac_prefs.excluded, item.path) { continue }
+        if !q.is_empty() {
+            let mp = ascii_lower(item.path).contains(q)
+            let mg = ascii_lower(item.group).contains(q)
+            if !mp && !mg { continue }
+        }
+        out.push(i)
+    }
+    out
+}
+
+pub fn ui_mac_sorted_groups(state: UiState) -> Vec<str> {
+    let vis = ui_visible_mac_indices(state)
+    let groups: Vec<str> = []
+    for idx in vis {
+        let g = state.mac_inventory.items[idx].group
+        if !vec_contains_str(groups, g) {
+            groups.push(g.clone())
+        }
+    }
+    for i in 1..groups.len() {
+        let cur = groups[i].clone()
+        let j = i
+        while j > 0u64 && str_ascii_less_ci(cur, groups[j - 1u64]) {
+            groups[j] = groups[j - 1u64].clone()
+            j -= 1u64
+        }
+        groups[j] = cur
+    }
+    groups
+}
+
+pub fn ui_mac_group_indices(state: UiState, group: str) -> Vec<u64> {
+    let vis = ui_visible_mac_indices(state)
+    let out: Vec<u64> = []
+    for idx in vis {
+        if state.mac_inventory.items[idx].group == group {
+            out.push(idx)
+        }
+    }
+    out
+}
+
+pub fn check_state_from_counts(selected: u64, total: u64) -> ui.kit.CheckState {
+    if total == 0u64 || selected == 0u64 { return .Unchecked }
+    if selected >= total { return .Checked }
+    .Indeterminate
+}
+
+pub fn ui_repo_check_state(repo: RepoGroup) -> ui.kit.CheckState {
+    let total = repo.artifacts.len()
+    let sel: u64 = 0u64
+    for a in repo.artifacts {
+        if a.is_selected { sel += 1u64 }
+    }
+    check_state_from_counts(sel, total)
+}
+
+pub fn ui_repos_check_state(state: UiState) -> ui.kit.CheckState {
+    let indices = ui_filtered_repo_indices(state)
+    let total: u64 = 0u64
+    let sel: u64 = 0u64
+    for idx in indices {
+        for a in state.repos[idx].artifacts {
+            total += 1u64
+            if a.is_selected { sel += 1u64 }
+        }
+    }
+    check_state_from_counts(sel, total)
+}
+
+pub fn ui_system_check_state(state: UiState) -> ui.kit.CheckState {
+    let total: u64 = 0u64
+    let sel: u64 = 0u64
+    for item in state.system_items {
+        if !item.is_available { continue }
+        total += 1u64
+        if item.is_selected { sel += 1u64 }
+    }
+    check_state_from_counts(sel, total)
+}
+
+pub fn ui_mac_group_check_state(state: UiState, group: str) -> ui.kit.CheckState {
+    let indices = ui_mac_group_indices(state, group)
+    let running_ids = running_bundle_ids_from(state.running_apps)
+    let total: u64 = 0u64
+    let sel: u64 = 0u64
+    for idx in indices {
+        let item = state.mac_inventory.items[idx]
+        if mac_candidate_is_busy(item, running_ids) { continue }
+        total += 1u64
+        if item.is_selected { sel += 1u64 }
+    }
+    check_state_from_counts(sel, total)
+}
+
+pub fn ui_mac_cleanup_check_state(state: UiState) -> ui.kit.CheckState {
+    let indices = ui_visible_mac_indices(state)
+    let running_ids = running_bundle_ids_from(state.running_apps)
+    let total: u64 = 0u64
+    let sel: u64 = 0u64
+    for idx in indices {
+        let item = state.mac_inventory.items[idx]
+        if mac_candidate_is_busy(item, running_ids) { continue }
+        total += 1u64
+        if item.is_selected { sel += 1u64 }
+    }
+    check_state_from_counts(sel, total)
+}
+
+pub fn ui_root_check_state(state: UiState) -> ui.kit.CheckState {
+    let total: u64 = 0u64
+    let sel: u64 = 0u64
+    for idx in ui_filtered_repo_indices(state) {
+        for a in state.repos[idx].artifacts {
+            total += 1u64
+            if a.is_selected { sel += 1u64 }
+        }
+    }
+    for item in state.system_items {
+        if !item.is_available { continue }
+        total += 1u64
+        if item.is_selected { sel += 1u64 }
+    }
+    let running_ids = running_bundle_ids_from(state.running_apps)
+    for idx in ui_visible_mac_indices(state) {
+        let item = state.mac_inventory.items[idx]
+        if mac_candidate_is_busy(item, running_ids) { continue }
+        total += 1u64
+        if item.is_selected { sel += 1u64 }
+    }
+    check_state_from_counts(sel, total)
+}
+
+pub fn ui_filtered_repos_total_bytes(state: UiState) -> u64 {
+    let sum: u64 = 0u64
+    for idx in ui_filtered_repo_indices(state) {
+        sum += repo_total_size_bytes(state.repos[idx])
+    }
+    sum
+}
+
+pub fn ui_repo_selected_bytes(repo: RepoGroup) -> u64 {
+    let sum: u64 = 0u64
+    for a in repo.artifacts {
+        if a.is_selected { sum += a.size_bytes }
+    }
+    sum
+}
+
+pub fn ui_system_total_bytes(state: UiState) -> u64 {
+    let sum: u64 = 0u64
+    for item in state.system_items {
+        if item.is_available {
+            sum += item.estimated_size_bytes ?? 0u64
+        }
+    }
+    sum
+}
+
+pub fn ui_mac_total_bytes(state: UiState) -> u64 {
+    let sum: u64 = 0u64
+    for idx in ui_visible_mac_indices(state) {
+        sum += state.mac_inventory.items[idx].bytes
+    }
+    sum
+}
+
+pub fn ui_selected_counts(state: UiState) -> (u64, u64, u64) {
+    let art_count: u64 = 0u64
+    for idx in ui_filtered_repo_indices(state) {
+        for a in state.repos[idx].artifacts {
+            if a.is_selected { art_count += 1u64 }
+        }
+    }
+    let sys_count: u64 = 0u64
+    for item in state.system_items {
+        if item.is_available && item.is_selected { sys_count += 1u64 }
+    }
+    let mac_count: u64 = 0u64
+    let running_ids = running_bundle_ids_from(state.running_apps)
+    for idx in ui_visible_mac_indices(state) {
+        let item = state.mac_inventory.items[idx]
+        if item.is_selected && !mac_candidate_is_busy(item, running_ids) {
+            mac_count += 1u64
+        }
+    }
+    (art_count, sys_count, mac_count)
+}
+
+pub fn ui_selected_bytes(state: UiState) -> u64 {
+    let sum: u64 = 0u64
+    for idx in ui_filtered_repo_indices(state) {
+        sum += ui_repo_selected_bytes(state.repos[idx])
+    }
+    for item in state.system_items {
+        if item.is_available && item.is_selected {
+            sum += item.estimated_size_bytes ?? 0u64
+        }
+    }
+    let running_ids = running_bundle_ids_from(state.running_apps)
+    for idx in ui_visible_mac_indices(state) {
+        let item = state.mac_inventory.items[idx]
+        if item.is_selected && !mac_candidate_is_busy(item, running_ids) {
+            sum += item.bytes
+        }
+    }
+    sum
+}
+
+pub fn ui_selected_shared_clone_bytes(state: UiState) -> u64 {
+    let sum: u64 = 0u64
+    for idx in ui_filtered_repo_indices(state) {
+        for a in state.repos[idx].artifacts {
+            if a.is_selected { sum += a.shared_clone_bytes }
+        }
+    }
+    for item in state.system_items {
+        if item.is_available && item.is_selected {
+            sum += item.shared_clone_bytes
+        }
+    }
+    sum
+}
+
+pub fn ui_total_reclaimable_stale_bytes(state: UiState) -> u64 {
+    let sum: u64 = 0u64
+    for r in state.repos {
+        if r.is_pinned { continue }
+        for a in r.artifacts {
+            if a.is_stale { sum += a.size_bytes }
+        }
+    }
+    for item in state.system_items {
+        if item.is_available {
+            sum += item.estimated_size_bytes ?? 0u64
+        }
+    }
+    sum
+}
+
+pub fn ui_is_disk_space_low(state: UiState) -> bool {
+    if !state.config.notifications.enabled || state.config.notifications.low_disk_threshold_gb == 0u64 {
+        return false
+    }
+    match state.disk_space {
+        .Some(ds) => ds.available_bytes < low_disk_threshold_bytes(state.config.notifications)
+        .None => false
+    }
+}
+
+pub fn ui_are_all_filtered_repos_expanded(state: UiState) -> bool {
+    let indices = ui_filtered_repo_indices(state)
+    if indices.is_empty() { return false }
+    for idx in indices {
+        if !vec_contains_str(state.expanded_repo_ids, state.repos[idx].id) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn ui_should_show_toolbar_update(state: UiState) -> bool {
+    match state.update_status {
+        .Available { release } => match state.config.updates.skipped_version {
+            .Some(skipped) => skipped != release.version
+            .None => true
+        }
+        .Downloading { .. } | .Verifying { .. } | .Installing { .. } | .OpenedInstaller { .. } => true
+        _ => false
+    }
+}
+
+pub fn ui_can_self_install_update(state: UiState) -> bool {
+    if !state.supports_in_app_install { return false }
+    match update_status_release(state.update_status) {
+        .Some(rel) => rel.can_self_install && rel.asset_name is .Some(_)
+        .None => false
+    }
+}
+
+pub fn ui_abbreviate_home(path: str, home: str) -> str {
+    if home.is_empty() { return path.clone() }
+    if path == home { return "~" }
+    if path.starts_with("$home/") || path.starts_with("$home\\") {
+        let rest = path[home.len()..path.len()].clone()
+        return "~$rest"
+    }
+    path.clone()
+}
+
+pub fn ui_expand_tilde(path: str, home: str) -> str {
+    let trimmed = path.trim()
+    if trimmed == "~" { return home.clone() }
+    if trimmed.starts_with("~/") && !home.is_empty() {
+        let rest = trimmed[1u64..trimmed.len()].clone()
+        return "$home$rest"
+    }
+    trimmed.clone()
+}
+
+pub fn ui_threshold_value(cfg: AppConfig, field: ThresholdField) -> u64 {
+    match field {
+        .Js => cfg.thresholds.js_days
+        .Rust => cfg.thresholds.rust_days
+        .Android => cfg.thresholds.android_days
+        .Swift => cfg.thresholds.swift_days
+        .Python => cfg.thresholds.python_days
+        .NixGc => cfg.thresholds.nix_gc_days
+    }
+}
+
+// =========================================================================
+// Selection Mutators (Pure, Tested Directly & Used by Update)
+// =========================================================================
+
+pub fn ui_toggle_root_selection(mut state: UiState) {
+    let should_select = !(ui_root_check_state(state) is .Checked)
+    let repo_indices = ui_filtered_repo_indices(state)
+    for idx in repo_indices {
+        for j in 0..state.repos[idx].artifacts.len() {
+            state.repos[idx].artifacts[j].is_selected = should_select
+        }
+    }
+    for i in 0..state.system_items.len() {
+        if state.system_items[i].is_available {
+            state.system_items[i].is_selected = should_select
+        }
+    }
+    let running_ids = running_bundle_ids_from(state.running_apps)
+    for idx in ui_visible_mac_indices(state) {
+        if !mac_candidate_is_busy(state.mac_inventory.items[idx], running_ids) {
+            state.mac_inventory.items[idx].is_selected = should_select
+        }
+    }
+}
+
+pub fn ui_toggle_repos_selection(mut state: UiState) {
+    let should_select = !(ui_repos_check_state(state) is .Checked)
+    let indices = ui_filtered_repo_indices(state)
+    for idx in indices {
+        for j in 0..state.repos[idx].artifacts.len() {
+            state.repos[idx].artifacts[j].is_selected = should_select
+        }
+    }
+}
+
+pub fn ui_toggle_system_selection(mut state: UiState) {
+    let should_select = !(ui_system_check_state(state) is .Checked)
+    for i in 0..state.system_items.len() {
+        if state.system_items[i].is_available {
+            state.system_items[i].is_selected = should_select
+        }
+    }
+}
+
+pub fn ui_toggle_repo_selection(mut state: UiState, repo_idx: u64) {
+    if repo_idx >= state.repos.len() { return }
+    let should_select = !(ui_repo_check_state(state.repos[repo_idx]) is .Checked)
+    for j in 0..state.repos[repo_idx].artifacts.len() {
+        state.repos[repo_idx].artifacts[j].is_selected = should_select
+    }
+}
+
+pub fn ui_toggle_artifact_selection(mut state: UiState, repo_idx: u64, art_idx: u64) {
+    if repo_idx >= state.repos.len() || art_idx >= state.repos[repo_idx].artifacts.len() { return }
+    state.repos[repo_idx].artifacts[art_idx].is_selected = !state.repos[repo_idx].artifacts[art_idx].is_selected
+}
+
+pub fn ui_toggle_system_item(mut state: UiState, sys_idx: u64) {
+    if sys_idx >= state.system_items.len() || !state.system_items[sys_idx].is_available { return }
+    state.system_items[sys_idx].is_selected = !state.system_items[sys_idx].is_selected
+}
+
+pub fn ui_toggle_mac_cleanup_selection(mut state: UiState) {
+    let should_select = !(ui_mac_cleanup_check_state(state) is .Checked)
+    let running_ids = running_bundle_ids_from(state.running_apps)
+    for idx in ui_visible_mac_indices(state) {
+        if !mac_candidate_is_busy(state.mac_inventory.items[idx], running_ids) {
+            state.mac_inventory.items[idx].is_selected = should_select
+        }
+    }
+}
+
+pub fn ui_toggle_mac_group_selection(mut state: UiState, group: str) {
+    let should_select = !(ui_mac_group_check_state(state, group) is .Checked)
+    let running_ids = running_bundle_ids_from(state.running_apps)
+    for idx in ui_mac_group_indices(state, group) {
+        if !mac_candidate_is_busy(state.mac_inventory.items[idx], running_ids) {
+            state.mac_inventory.items[idx].is_selected = should_select
+        }
+    }
+}
+
+pub fn ui_toggle_mac_item_selection(mut state: UiState, item_idx: u64) {
+    if item_idx >= state.mac_inventory.items.len() { return }
+    if ui_mac_candidate_is_running(state, state.mac_inventory.items[item_idx]) { return }
+    state.mac_inventory.items[item_idx].is_selected = !state.mac_inventory.items[item_idx].is_selected
+}
+
+fn recompute_staleness(mut state: UiState) {
+    for i in 0..state.repos.len() {
+        for j in 0..state.repos[i].artifacts.len() {
+            let art = state.repos[i].artifacts[j]
+            state.repos[i].artifacts[j].is_stale = art.age_days >= threshold_max_age_days(state.config.thresholds, art.kind)
+        }
+    }
+    let nix_days = state.config.thresholds.nix_gc_days
+    for i in 0..state.system_items.len() {
+        if state.system_items[i].id == "nixGc" {
+            if state.system_items[i].is_available {
+                state.system_items[i].subtitle = "Delete generations older than $nix_days days"
+            }
+            state.system_items[i].command_description = "nix-collect-garbage --delete-older-than ${nix_days}d"
+        }
+    }
+}
+
+pub fn queue_bg_job(mut state: UiState, move job: BgJob) {
+    state.outbox.push(move job)
+}
+
+pub fn queue_scan(mut state: UiState) {
+    if state.is_scanning { return }
+    state.is_scanning = true
+    state.is_mac_busy = true
+    state.is_measuring_nix = true
+    state.has_initial_scan = true
+    state.status_message = "Scanning repositories and caches..."
+    queue_bg_job(mut state, .Scan {
+        config: state.config.clone()
+        home: state.home_dir.clone()
+        mac_excluded: state.mac_prefs.excluded.clone()
+        mac_include_cloud: state.mac_prefs.include_cloud
+    })
+    queue_bg_job(mut state, .MeasureNix)
+}
+
+fn queue_save_config(mut state: UiState, sync_sched: bool) needs { std.sys.Env } {
+    queue_bg_job(mut state, .SaveConfig {
+        config: state.config.clone()
+        config_path: default_config_path()
+        sync_scheduler: sync_sched
+    })
+}
+
+fn queue_save_mac_prefs(mut state: UiState) {
+    queue_bg_job(mut state, .SaveMacPrefs { prefs: state.mac_prefs.clone() })
+}
+
+fn copy_text_to_clipboard(text: str) needs { std.sys.Process } {
+    if std.os.macos() {
+        let cmd = std.sys.command("/usr/bin/pbcopy")
+        let child_opt: Option<std.sys.PipeChild> = try {
+            .Some(std.sys.spawn_stdin(cmd)?)
+        } catch {
+            _ => .None
+        }
+        if move child_opt is .Some(child) {
+            let bytes = std.bytes.of_str(text)
+            let _ = try { child.write_all(bytes.view_of())? } catch { _ => () }
+            let _ = try { child.close_exit()? } catch { _ => std.sys.Exit.Unknown }
+        }
+    }
+}
+
+// =========================================================================
+// Main Message Handler (Called from Runner Update)
+// =========================================================================
+
+pub fn handle_ui_msg(
+    mut state: UiState,
+    move msg: UiMsg,
+    mut cmds: ui.Cmds<UiMsg>,
+) needs { std.sys.Env, std.sys.Process, ui.desktop.Host } {
+    match move msg {
+        .NoOp | .PollBg => ()
+        .Quit => cmds.quit()
+        .Rescan => {
+            if !state.is_scanning && !state.is_cleaning {
+                queue_scan(mut state)
+            }
+        }
+        .ToggleSearchExpanded => {
+            state.is_search_expanded = !state.is_search_expanded
+            if !state.is_search_expanded {
+                state.search_query = ""
+            }
+        }
+        .CloseSearch => {
+            state.is_search_expanded = false
+            state.search_query = ""
+        }
+        .SetSearchQuery { query } => {
+            state.search_query = query
+        }
+        .DismissLowDiskBanner => {
+            state.low_disk_banner_dismissed = true
+        }
+        .DismissExcludeError => {
+            state.exclude_error = .None
+        }
+        .OpenSettings => {
+            state.notification_feedback = .None
+            state.active_modal = .Settings
+        }
+        .CloseModal => {
+            state.notification_feedback = .None
+            state.active_modal = .None
+        }
+        .OpenConfirmClean => {
+            let (a, s, m) = ui_selected_counts(state)
+            if a + s + m > 0u64 && !state.is_scanning && !state.is_cleaning {
+                state.active_modal = .ConfirmClean
+            }
+        }
+        .ConfirmClean => {
+            let (a, s, m) = ui_selected_counts(state)
+            if state.is_cleaning || a + s + m == 0u64 { return }
+            state.active_modal = .None
+            state.is_cleaning = true
+            state.is_mac_busy = m > 0u64
+            state.status_message = "Cleaning selected items..."
+
+            let artifacts: Vec<DeleteTarget> = []
+            for idx in ui_filtered_repo_indices(state) {
+                for art in state.repos[idx].artifacts {
+                    if art.is_selected {
+                        artifacts.push(DeleteTarget {
+                            target_name: art.path.clone()
+                            label: if art.relative_path.is_empty() { art.path.clone() } else { art.relative_path.clone() }
+                            paths: [art.path.clone()]
+                            expected_size: art.size_bytes
+                            is_system_cache: false
+                        })
+                    }
+                }
+            }
+
+            let sys_selected: Vec<SystemCleanupItem> = []
+            for item in state.system_items {
+                if item.is_available && item.is_selected {
+                    sys_selected.push(item.clone())
+                }
+            }
+
+            let mac_selected: Vec<MacCandidate> = []
+            let running_ids = running_bundle_ids_from(state.running_apps)
+            for idx in ui_visible_mac_indices(state) {
+                let item = state.mac_inventory.items[idx]
+                if item.is_selected && !mac_candidate_is_busy(item, running_ids) {
+                    mac_selected.push(item.clone())
+                }
+            }
+
+            queue_bg_job(mut state, .Clean {
+                artifacts
+                system_items: sys_selected
+                nix_gc_days: state.config.thresholds.nix_gc_days
+                mac_items: mac_selected
+                home: state.home_dir.clone()
+                mac_excluded: state.mac_prefs.excluded.clone()
+                mac_include_cloud: state.mac_prefs.include_cloud
+            })
+        }
+        .OpenUpdateModal => {
+            state.update_copied_command = false
+            if state.install_channel == .Nix && state.nix_update is .None {
+                queue_bg_job(mut state, .LoadNixUpdate)
+            }
+            state.active_modal = .Update
+        }
+        .ToggleRootExpanded => {
+            state.is_root_expanded = !state.is_root_expanded
+        }
+        .ToggleRootSelection => {
+            ui_toggle_root_selection(mut state)
+        }
+        .ToggleReposExpanded => {
+            state.is_repos_expanded = !state.is_repos_expanded
+        }
+        .ToggleReposSelection => {
+            ui_toggle_repos_selection(mut state)
+        }
+        .SetShowStaleOnly { stale_only } => {
+            if state.config.show_stale_only != stale_only {
+                state.config.show_stale_only = stale_only
+                queue_save_config(mut state, false)
+            }
+        }
+        .CycleRepoSort => {
+            state.repo_sort = repo_sort_next(state.repo_sort)
+        }
+        .ToggleExpandAllRepos => {
+            let indices = ui_filtered_repo_indices(state)
+            if ui_are_all_filtered_repos_expanded(state) {
+                for idx in indices {
+                    let _ = vec_remove_str(mut state.expanded_repo_ids, state.repos[idx].id)
+                }
+            } else {
+                for idx in indices {
+                    let rid = state.repos[idx].id
+                    if !vec_contains_str(state.expanded_repo_ids, rid) {
+                        state.expanded_repo_ids.push(rid.clone())
+                    }
+                }
+            }
+        }
+        .ToggleRepoExpanded { repo_idx } => {
+            if repo_idx < state.repos.len() {
+                let rid = state.repos[repo_idx].id
+                if !vec_remove_str(mut state.expanded_repo_ids, rid) {
+                    state.expanded_repo_ids.push(rid.clone())
+                }
+            }
+        }
+        .ToggleRepoSelection { repo_idx } => {
+            ui_toggle_repo_selection(mut state, repo_idx)
+        }
+        .ToggleArtifactSelection { repo_idx, art_idx } => {
+            ui_toggle_artifact_selection(mut state, repo_idx, art_idx)
+        }
+        .ToggleRepoPin { repo_idx } => {
+            if repo_idx < state.repos.len() {
+                let now_pinned = !state.repos[repo_idx].is_pinned
+                state.repos[repo_idx].is_pinned = now_pinned
+                let rid = state.repos[repo_idx].id
+                if now_pinned {
+                    if !vec_contains_str(state.config.pinned_repo_paths, rid) {
+                        state.config.pinned_repo_paths.push(rid.clone())
+                    }
+                    for j in 0..state.repos[repo_idx].artifacts.len() {
+                        state.repos[repo_idx].artifacts[j].is_selected = false
+                    }
+                } else {
+                    let _ = vec_remove_str(mut state.config.pinned_repo_paths, rid)
+                }
+                queue_save_config(mut state, false)
+            }
+        }
+        .RequestExcludeRepo { repo_idx } => {
+            if !state.is_scanning && !state.is_cleaning && repo_idx < state.repos.len() {
+                state.active_modal = .ExcludeRepo { repo_idx }
+            }
+        }
+        .ConfirmExcludeRepo => {
+            if state.active_modal is .ExcludeRepo { repo_idx } {
+                state.active_modal = .None
+                if repo_idx < state.repos.len() {
+                    let repo = state.repos[repo_idx]
+                    queue_bg_job(mut state, .ExcludeRepo {
+                        repo_id: repo.id.clone()
+                        root_path: repo.root_path.clone()
+                        display_name: repo.display_name.clone()
+                    })
+                }
+            }
+        }
+        .RevealFile { path } => {
+            let _ = try { ui.desktop.reveal_file(path)? } catch { _ => () }
+        }
+        .ToggleSystemExpanded => {
+            state.is_system_expanded = !state.is_system_expanded
+        }
+        .ToggleSystemSelection => {
+            ui_toggle_system_selection(mut state)
+        }
+        .ToggleSystemItem { sys_idx } => {
+            ui_toggle_system_item(mut state, sys_idx)
+        }
+        .ToggleMacCleanupExpanded => {
+            state.is_mac_cleanup_expanded = !state.is_mac_cleanup_expanded
+        }
+        .ToggleMacCleanupSelection => {
+            ui_toggle_mac_cleanup_selection(mut state)
+        }
+        .ToggleMacGroupExpanded { group } => {
+            if !vec_remove_str(mut state.expanded_mac_groups, group) {
+                state.expanded_mac_groups.push(group)
+            }
+        }
+        .ToggleMacGroupSelection { group } => {
+            ui_toggle_mac_group_selection(mut state, group)
+        }
+        .ToggleMacItemSelection { item_idx } => {
+            ui_toggle_mac_item_selection(mut state, item_idx)
+        }
+        .ExcludeMacPath { path } => {
+            if !path.is_empty() {
+                if !vec_contains_str(state.mac_prefs.excluded, path) {
+                    state.mac_prefs.excluded.push(path.clone())
+                }
+                for i in 0..state.mac_inventory.items.len() {
+                    if state.mac_inventory.items[i].path == path {
+                        state.mac_inventory.items[i].is_selected = false
+                    }
+                }
+                queue_save_mac_prefs(mut state)
+            }
+        }
+        .IncludeMacPath { path } => {
+            if vec_remove_str(mut state.mac_prefs.excluded, path) {
+                queue_save_mac_prefs(mut state)
+                queue_scan(mut state)
+            }
+        }
+        .RequestQuitApp { app } => {
+            state.active_modal = .QuitApp { app, force: false }
+        }
+        .ConfirmQuitApp => {
+            if state.active_modal.clone() is .QuitApp { app, force } {
+                state.active_modal = .None
+                state.is_mac_busy = true
+                queue_bg_job(mut state, .QuitApp {
+                    app: app.clone()
+                    force
+                    home: state.home_dir.clone()
+                    mac_excluded: state.mac_prefs.excluded.clone()
+                    mac_include_cloud: state.mac_prefs.include_cloud
+                })
+            }
+        }
+        .ToggleMaintenanceExpanded => {
+            state.is_maintenance_expanded = !state.is_maintenance_expanded
+        }
+        .ReviewSimRuntimes => {
+            if !state.is_mac_busy {
+                state.is_mac_busy = true
+                queue_bg_job(mut state, .SimPreview { runtimes: true })
+            }
+        }
+        .ReviewSimUnavailable => {
+            if !state.is_mac_busy {
+                state.is_mac_busy = true
+                queue_bg_job(mut state, .SimPreview { runtimes: false })
+            }
+        }
+        .RequestMaintenance { op } => {
+            state.active_modal = .MaintenanceConfirm { op }
+        }
+        .ConfirmMaintenance => {
+            if state.active_modal.clone() is .MaintenanceConfirm { op } {
+                state.active_modal = .None
+                state.is_mac_busy = true
+                queue_bg_job(mut state, .RunMaintenance { op: op.clone() })
+            }
+        }
+        .ListSnapshots => {
+            if !state.is_mac_busy {
+                state.is_mac_busy = true
+                queue_bg_job(mut state, .ListSnapshots)
+            }
+        }
+        .ChooseWatchedFolders => {
+            let opts = ui.desktop.OpenFileOptions {
+                title: .Some("Choose Watched Folders")
+                prompt: .Some("Add Folder")
+                can_choose_files: false
+                can_choose_directories: true
+                allows_multiple: true
+            }
+            let picked = try { ui.desktop.open_files(opts)? } catch { _ => .None }
+            if picked is .Some(paths) {
+                let changed = false
+                for p in paths {
+                    if !p.is_empty() && !vec_contains_str(state.config.watched_folders, p) {
+                        state.config.watched_folders.push(p.clone())
+                        changed = true
+                    }
+                }
+                if changed {
+                    queue_save_config(mut state, false)
+                    queue_scan(mut state)
+                }
+            }
+        }
+        .AddWatchedFolderPath { path } => {
+            if !path.is_empty() && !vec_contains_str(state.config.watched_folders, path) {
+                state.config.watched_folders.push(path)
+                queue_save_config(mut state, false)
+                queue_scan(mut state)
+            }
+        }
+        .RemoveWatchedFolder { path } => {
+            if vec_remove_str(mut state.config.watched_folders, path) {
+                queue_save_config(mut state, false)
+                queue_scan(mut state)
+            }
+        }
+        .SetThreshold { field, days } => {
+            let clamped = std.num.clamp(days, 1u64, 365u64)
+            match field {
+                .Js => state.config.thresholds.js_days = clamped
+                .Rust => state.config.thresholds.rust_days = clamped
+                .Android => state.config.thresholds.android_days = clamped
+                .Swift => state.config.thresholds.swift_days = clamped
+                .Python => state.config.thresholds.python_days = clamped
+                .NixGc => state.config.thresholds.nix_gc_days = clamped
+            }
+            recompute_staleness(mut state)
+            queue_save_config(mut state, false)
+        }
+        .StepThreshold { field, delta } => {
+            let cur = ui_threshold_value(state.config, field).to_i64()
+            let next_i = std.num.clamp(cur + delta, 1i64, 365i64)
+            let clamped = next_i.to_u64()
+            match field {
+                .Js => state.config.thresholds.js_days = clamped
+                .Rust => state.config.thresholds.rust_days = clamped
+                .Android => state.config.thresholds.android_days = clamped
+                .Swift => state.config.thresholds.swift_days = clamped
+                .Python => state.config.thresholds.python_days = clamped
+                .NixGc => state.config.thresholds.nix_gc_days = clamped
+            }
+            recompute_staleness(mut state)
+            queue_save_config(mut state, false)
+        }
+        .ToggleAutoCargo => {
+            state.config.auto_clean.cargo_enabled = !state.config.auto_clean.cargo_enabled
+            state.notification_feedback = .None
+            queue_save_config(mut state, true)
+        }
+        .SetAutoCargoInterval { days } => {
+            state.config.auto_clean.cargo_interval_days = std.num.clamp(days, 1u64, 90u64)
+            queue_save_config(mut state, false)
+        }
+        .ToggleIncludeCloud => {
+            state.mac_prefs.include_cloud = !state.mac_prefs.include_cloud
+            queue_save_mac_prefs(mut state)
+            queue_scan(mut state)
+        }
+        .OpenFullDiskAccess => {
+            let _ = try { open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")? } catch { _ => () }
+        }
+        .OpenStorageSettings => {
+            let _ = try { open_url("x-apple.systempreferences:com.apple.settings.Storage")? } catch { _ => () }
+        }
+        .MeasureManagedStorage => {
+            if !state.is_measuring_managed {
+                state.is_measuring_managed = true
+                queue_bg_job(mut state, .MeasureManaged { home: state.home_dir.clone() })
+            }
+        }
+        .ChooseMacExclusionFiles => {
+            let opts = ui.desktop.OpenFileOptions {
+                title: .Some("Exclude Files or Folders")
+                prompt: .Some("Exclude")
+                can_choose_files: true
+                can_choose_directories: true
+                allows_multiple: true
+            }
+            let picked = try { ui.desktop.open_files(opts)? } catch { _ => .None }
+            if picked is .Some(paths) {
+                let changed = false
+                for p in paths {
+                    if !p.is_empty() && !vec_contains_str(state.mac_prefs.excluded, p) {
+                        state.mac_prefs.excluded.push(p.clone())
+                        changed = true
+                    }
+                }
+                if changed {
+                    queue_save_mac_prefs(mut state)
+                    queue_scan(mut state)
+                }
+            }
+        }
+        .SetExclusionPatternInput { text } => {
+            state.exclusion_pattern_input = text
+        }
+        .AddExclusionPattern => {
+            let raw = state.exclusion_pattern_input.trim()
+            if raw.starts_with("/") || raw.starts_with("~/") {
+                let expanded = ui_expand_tilde(raw, state.home_dir)
+                if !expanded.is_empty() && !vec_contains_str(state.mac_prefs.excluded, expanded) {
+                    state.mac_prefs.excluded.push(expanded)
+                    queue_save_mac_prefs(mut state)
+                    queue_scan(mut state)
+                }
+                state.exclusion_pattern_input = ""
+            }
+        }
+        .ClearMacHistory => {
+            state.mac_prefs.history.clear()
+            queue_save_mac_prefs(mut state)
+        }
+        .ToggleNotifications => {
+            state.config.notifications.enabled = !state.config.notifications.enabled
+            state.low_disk_banner_dismissed = false
+            state.notification_feedback = .None
+            queue_save_config(mut state, true)
+        }
+        .SetLowDiskThreshold { gb } => {
+            state.config.notifications.low_disk_threshold_gb = std.num.clamp(gb, 5u64, 500u64)
+            state.low_disk_banner_dismissed = false
+            queue_save_config(mut state, false)
+        }
+        .StepLowDiskThreshold { delta } => {
+            let cur = state.config.notifications.low_disk_threshold_gb.to_i64()
+            let next_i = std.num.clamp(cur + delta, 5i64, 500i64)
+            state.config.notifications.low_disk_threshold_gb = next_i.to_u64()
+            state.low_disk_banner_dismissed = false
+            queue_save_config(mut state, false)
+        }
+        .SetNotificationSchedule { schedule } => {
+            state.config.notifications.schedule = schedule
+            queue_save_config(mut state, false)
+        }
+        .SetCustomCron { expr } => {
+            state.config.notifications.custom_cron = expr.clone()
+            let valid = try {
+                validate_cron(expr)?
+                true
+            } catch {
+                _ => false
+            }
+            state.custom_cron_valid = valid
+            if valid {
+                queue_save_config(mut state, false)
+            }
+        }
+        .SetMinReclaimable { gb } => {
+            state.config.notifications.min_reclaimable_gb = gb
+            queue_save_config(mut state, false)
+        }
+        .SendTestNotification => {
+            let avail: Option<u64> = match state.disk_space {
+                .Some(ds) => .Some(ds.available_bytes)
+                .None => .None
+            }
+            queue_bg_job(mut state, .SendTestNotification {
+                available_bytes: avail
+                reclaimable_bytes: ui_total_reclaimable_stale_bytes(state)
+            })
+        }
+        .ToggleAutoCheckUpdates => {
+            state.config.updates.auto_check = !state.config.updates.auto_check
+            queue_save_config(mut state, false)
+        }
+        .CheckUpdatesManual => {
+            if !update_status_is_busy(state.update_status) {
+                if state.config.updates.skipped_version is .Some(_) {
+                    state.config.updates.skipped_version = .None
+                }
+                state.update_status = .Checking
+                queue_bg_job(mut state, .CheckUpdates {
+                    manual: true
+                    config: state.config.clone()
+                    config_path: default_config_path()
+                    channel: state.install_channel
+                })
+            }
+        }
+        .StartUpdateInstall => {
+            if !update_status_is_busy(state.update_status) && ui_can_self_install_update(state) {
+                if update_status_release(state.update_status) is .Some(rel) {
+                    state.update_status = .Installing { release: rel.clone() }
+                    queue_bg_job(mut state, .InstallUpdate { release: rel })
+                }
+            }
+        }
+        .SkipAvailableUpdate => {
+            if update_status_release(state.update_status) is .Some(rel) {
+                state.config.updates.skipped_version = .Some(rel.version)
+                state.active_modal = .None
+                queue_save_config(mut state, false)
+            }
+        }
+        .OpenExternalUrl { url } => {
+            if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
+                let _ = try { ui.desktop.open_url(url)? } catch { _ => () }
+            } else {
+                let _ = try { open_url(url)? } catch { _ => () }
+            }
+        }
+        .OpenNixAppStore => {
+            let _ = try { open_nix_app_store()? } catch { _ => () }
+        }
+        .CopyNixCommand { command } => {
+            copy_text_to_clipboard(command)
+            state.update_copied_command = true
+        }
+    }
+}
+
+// =========================================================================
+// Background Result Reducer & Worker Execution
+// =========================================================================
+
+pub fn apply_bg_result(mut state: UiState, move result: BgResult) needs { MacBridgeSys } {
+    match move result {
+        .Progress { message } => {
+            if state.is_scanning || state.is_cleaning {
+                state.status_message = message
+            }
+        }
+        .ScanDone { repos, system_items, disk_space, mac_inventory, running_apps, message } => {
+            apply_scan_results(mut state, repos, system_items, disk_space, mac_inventory, running_apps, message)
+        }
+        .NixSizeDone { bytes } => {
+            state.is_measuring_nix = false
+            for i in 0..state.system_items.len() {
+                if state.system_items[i].id == "nixStoreGc" {
+                    state.system_items[i].estimated_size_bytes = bytes
+                }
+            }
+        }
+        .CleanDone { message, mac_summary, running_apps, should_rescan } => {
+            state.is_cleaning = false
+            state.is_mac_busy = false
+            state.running_apps = running_apps
+            if mac_summary is .Some(summary) {
+                state.mac_inventory = summary.inventory
+                if !summary.status.is_empty() {
+                    let entry = summary.status.clone()
+                    let next_hist: Vec<str> = [entry]
+                    let max_keep = std.num.min(state.mac_prefs.history.len(), 499u64)
+                    for i in 0..max_keep {
+                        next_hist.push(state.mac_prefs.history[i].clone())
+                    }
+                    state.mac_prefs.history = next_hist
+                    queue_save_mac_prefs(mut state)
+                }
+            }
+            for bp in state.reopen_bundle_paths {
+                mac_reopen_app(bp)
+            }
+            state.reopen_bundle_paths.clear()
+            state.status_message = message
+            if should_rescan {
+                queue_scan(mut state)
+            }
+        }
+        .ExcludeRepoDone { repo_id, display_name, error } => {
+            match error {
+                .Some(err) => state.exclude_error = .Some(err)
+                .None => {
+                    let kept: Vec<RepoGroup> = []
+                    for r in state.repos {
+                        if r.id != repo_id { kept.push(r.clone()) }
+                    }
+                    state.repos = kept
+                    let _ = vec_remove_str(mut state.expanded_repo_ids, repo_id)
+                    state.status_message = "Excluded $display_name from cleanup"
+                }
+            }
+        }
+        .SaveConfigDone { feedback } => {
+            if feedback is .Some(fb) {
+                state.notification_feedback = .Some(fb)
+            }
+        }
+        .TestNotifDone { feedback } => {
+            state.notification_feedback = .Some(feedback)
+        }
+        .CheckUpdatesDone { manual, release, latest_version, error } => {
+            match error {
+                .Some(err) => {
+                    state.update_status = if manual {
+                        .Error { release: .None, message: err }
+                    } else {
+                        .Idle
+                    }
+                }
+                .None => {
+                    match release {
+                        .Some(rel) => state.update_status = .Available { release: rel }
+                        .None => state.update_status = .UpToDate { latest_version }
+                    }
+                }
+            }
+        }
+        .InstallUpdateDone { release, restarting, error } => {
+            match error {
+                .Some(err) => state.update_status = .Error { release: .Some(release), message: err }
+                .None => {
+                    if restarting {
+                        state.update_status = .Installing { release }
+                    } else {
+                        state.update_status = .Available { release }
+                    }
+                }
+            }
+        }
+        .NixUpdateLoaded { info } => {
+            state.nix_update = .Some(info)
+        }
+        .SimPreviewDone { runtimes, preview } => {
+            state.is_mac_busy = false
+            state.maintenance_message = preview.clone()
+            if mac_maintenance_can_remove(preview) {
+                let op: MacMaintenanceOp = if runtimes {
+                    .Runtimes { preview }
+                } else {
+                    .Unavailable { preview }
+                }
+                state.active_modal = .MaintenanceConfirm { op }
+            }
+        }
+        .SnapshotsDone { snapshots, message } => {
+            state.is_mac_busy = false
+            state.snapshots = snapshots
+            state.maintenance_message = message
+        }
+        .MaintenanceDone { title, result } => {
+            state.is_mac_busy = false
+            state.maintenance_message = result.clone()
+            state.snapshots.clear()
+            let next_hist: Vec<str> = ["$title · $result"]
+            let max_keep = std.num.min(state.mac_prefs.history.len(), 499u64)
+            for i in 0..max_keep {
+                next_hist.push(state.mac_prefs.history[i].clone())
+            }
+            state.mac_prefs.history = next_hist
+            queue_save_mac_prefs(mut state)
+        }
+        .ManagedSizesDone { entries } => {
+            state.is_measuring_managed = false
+            state.managed_storage = entries
+        }
+        .QuitAppDone { app, force, terminated, mac_inventory, running_apps } => {
+            state.is_mac_busy = false
+            state.running_apps = running_apps
+            if terminated {
+                if !app.bundle_path.is_empty() && !vec_contains_str(state.reopen_bundle_paths, app.bundle_path) {
+                    state.reopen_bundle_paths.push(app.bundle_path.clone())
+                }
+                if mac_inventory is .Some(inv) {
+                    state.mac_inventory = inv
+                    let running_ids = running_bundle_ids_from(state.running_apps)
+                    for i in 0..state.mac_inventory.items.len() {
+                        let it = state.mac_inventory.items[i]
+                        state.mac_inventory.items[i].is_selected = !mac_candidate_is_busy(it, running_ids)
+                            && !vec_contains_str(state.mac_prefs.excluded, it.path)
+                    }
+                }
+            } else if !force {
+                state.active_modal = .QuitApp { app, force: true }
+            }
+        }
+    }
+}
+
+pub fn bg_job_needs_bridge(job: BgJob) -> bool {
+    match job {
+        .ExcludeRepo { .. }
+        | .CheckUpdates { .. }
+        | .Shutdown => false
+        .SaveConfig { sync_scheduler, .. } => sync_scheduler
+        .Clean { system_items, mac_items, .. } => {
+            if !mac_items.is_empty() { return true }
+            for item in system_items {
+                if item.is_cli_task { return true }
+            }
+            false
+        }
+        _ => true
+    }
+}
+
+pub fn execute_fork_job(
+    move job: BgJob,
+    res_sink: std.sync.Sink<BgResult>,
+) -> BgResult needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    match move job {
+        .Clean { artifacts, system_items, .. } => {
+            let delete_targets: Vec<DeleteTarget> = []
+            for a in artifacts { delete_targets.push(a.clone()) }
+            for item in system_items {
+                if !item.is_cli_task {
+                    delete_targets.push(DeleteTarget {
+                        target_name: item.title.clone()
+                        label: item.title.clone()
+                        paths: item.paths.clone()
+                        expected_size: item.estimated_size_bytes ?? 0u64
+                        is_system_cache: true
+                    })
+                }
+            }
+            let outcomes: Vec<CleanupOutcome> = []
+            if !delete_targets.is_empty() {
+                let _ = res_sink.try_send(.Progress { message: "Deleting ${delete_targets.len()} folder(s)..." })
+                let del_out = delete_directories_parallel(delete_targets, "", delete_targets.len())
+                for o in del_out { outcomes.push(o.clone()) }
+            }
+            let failures: u64 = 0u64
+            let freed: u64 = 0u64
+            for o in outcomes {
+                if !o.succeeded { failures += 1u64 } else { freed += o.freed_bytes ?? 0u64 }
+            }
+            let msg = if failures > 0u64 {
+                "Finished with $failures error(s)"
+            } else {
+                "Cleaned ${outcomes.len()} item(s), freed ${format_bytes(freed)}"
+            }
+            .CleanDone {
+                message: msg
+                mac_summary: .None
+                running_apps: []
+                should_rescan: true
+            }
+        }
+        .ExcludeRepo { repo_id, root_path, display_name } => {
+            let err: Option<str> = try {
+                exclude_repo(root_path)?
+                .None
+            } catch {
+                e => .Some(e.message)
+            }
+            .ExcludeRepoDone { repo_id, display_name, error: err }
+        }
+        .SaveConfig { config, config_path, .. } => {
+            let _ = try { save_config_at(config_path, config)? } catch { _ => () }
+            .SaveConfigDone { feedback: .None }
+        }
+        .CheckUpdates { manual, config, config_path, channel } => {
+            let cfg = config
+            if manual && cfg.updates.skipped_version is .Some(_) {
+                cfg.updates.skipped_version = .None
+            }
+            let res: Result<Option<app_updater.Release>, str> = try {
+                .Ok(update_client(channel).check()?)
+            } catch {
+                e => .Err(e.message)
+            }
+            match res {
+                .Err(err) => .CheckUpdatesDone { manual, release: .None, latest_version: APP_VERSION, error: .Some(err) }
+                .Ok(rel_opt) => {
+                    cfg.updates.last_checked_secs = .Some(now_unix_secs())
+                    let _ = try { save_config_at(config_path, cfg)? } catch { _ => () }
+                    let info: Option<UpdateReleaseInfo> = match rel_opt {
+                        .None => .None
+                        .Some(r) => .Some(UpdateReleaseInfo {
+                            version: r.version
+                            tag: r.tag
+                            html_url: r.page
+                            body: r.notes
+                            asset_name: if r.asset is .Some(_) { .Some(r.name) } else { .None }
+                            asset_size: r.size
+                            can_self_install: r.asset is .Some(_)
+                        })
+                    }
+                    .CheckUpdatesDone { manual, release: info, latest_version: APP_VERSION, error: .None }
+                }
+            }
+        }
+        _ => .Progress { message: "" }
+    }
+}
+
+pub fn execute_bg_job(
+    move job: BgJob,
+    res_sink: std.sync.Sink<BgResult>,
+) -> BgResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
+    if !bg_job_needs_bridge(job) {
+        return execute_fork_job(move job, res_sink)
+    }
+    match move job {
+        .Scan { config, home, mac_excluded, mac_include_cloud } => {
+            let _ = res_sink.try_send(.Progress { message: "Scanning repositories..." })
+            let now_secs = now_unix_secs()
+            let repos = scan_repos_with_worktrees(
+                config.watched_folders,
+                config.thresholds,
+                config.pinned_repo_paths,
+                now_secs,
+                "",
+                .Some(home.clone()),
+            )
+            let _ = res_sink.try_send(.Progress { message: "Measuring package caches..." })
+            let sys_items = detect_system_items_filtered(config.thresholds.nix_gc_days, [], true)
+            let _ = res_sink.try_send(.Progress { message: "Scanning Mac Cleanup caches..." })
+            let mac_inv = scan_mac_cleanup(home.clone(), true, now_secs.to_i64(), mac_excluded, mac_include_cloud)
+            let running = mac_running_apps()
+            let probe = if config.watched_folders.is_empty() { home } else { config.watched_folders[0].clone() }
+            let ds = disk_space_for_path(probe)
+            let total_arts: u64 = 0u64
+            for r in repos { total_arts += r.artifacts.len() }
+            .ScanDone {
+                repos
+                system_items: sys_items
+                disk_space: ds
+                mac_inventory: mac_inv
+                running_apps: running
+                message: "Found $total_arts artifact folders across ${repos.len()} repos"
+            }
+        }
+        .MeasureNix => {
+            .NixSizeDone { bytes: estimate_nix_garbage() }
+        }
+        .Clean { artifacts, system_items, nix_gc_days, mac_items, home, mac_excluded, mac_include_cloud } => {
+            let delete_targets: Vec<DeleteTarget> = []
+            for a in artifacts { delete_targets.push(a.clone()) }
+            let cli_sys: Vec<SystemCleanupItem> = []
+            for item in system_items {
+                if item.is_cli_task {
+                    cli_sys.push(item.clone())
+                } else {
+                    delete_targets.push(DeleteTarget {
+                        target_name: item.title.clone()
+                        label: item.title.clone()
+                        paths: item.paths.clone()
+                        expected_size: item.estimated_size_bytes ?? 0u64
+                        is_system_cache: true
+                    })
+                }
+            }
+
+            let outcomes: Vec<CleanupOutcome> = []
+            if !delete_targets.is_empty() {
+                let _ = res_sink.try_send(.Progress { message: "Deleting ${delete_targets.len()} folder(s)..." })
+                let del_out = delete_directories_parallel(delete_targets, "", delete_targets.len())
+                for o in del_out { outcomes.push(o.clone()) }
+            }
+            for item in cli_sys {
+                let _ = res_sink.try_send(.Progress { message: "Running ${item.title}..." })
+                outcomes.push(run_system_cleanup(item, nix_gc_days))
+            }
+
+            let mac_summary: Option<MacCleanSummary> = if !mac_items.is_empty() {
+                let _ = res_sink.try_send(.Progress { message: "Cleaning ${mac_items.len()} Mac Cleanup item(s)..." })
+                .Some(clean_mac_candidates(mac_items, home, mac_excluded, mac_include_cloud))
+            } else {
+                .None
+            }
+
+            let failures: u64 = 0u64
+            let freed: u64 = 0u64
+            for o in outcomes {
+                if !o.succeeded { failures += 1u64 } else { freed += o.freed_bytes ?? 0u64 }
+            }
+            let total_count = outcomes.len()
+            let mac_freed: u64 = match mac_summary {
+                .Some(s) => s.freed_bytes
+                .None => 0u64
+            }
+            let mac_removed: u64 = match mac_summary {
+                .Some(s) => s.removed_count
+                .None => 0u64
+            }
+            let msg = if failures > 0u64 {
+                "Finished with $failures error(s)"
+            } else if total_count == 0u64 && mac_summary is .Some(s) {
+                if s.status.is_empty() { "Cleaned $mac_removed item(s), freed ${format_bytes(mac_freed)}" } else { s.status.clone() }
+            } else {
+                "Cleaned ${total_count + mac_removed} item(s), freed ${format_bytes(freed + mac_freed)}"
+            }
+            .CleanDone {
+                message: msg
+                mac_summary
+                running_apps: mac_running_apps()
+                should_rescan: true
+            }
+        }
+        .ExcludeRepo { repo_id, root_path, display_name } => {
+            let err: Option<str> = try {
+                exclude_repo(root_path)?
+                .None
+            } catch {
+                e => .Some(e.message)
+            }
+            .ExcludeRepoDone { repo_id, display_name, error: err }
+        }
+        .SaveConfig { config, config_path, sync_scheduler: do_sync } => {
+            let save_err: Option<str> = try {
+                save_config_at(config_path, config)?
+                .None
+            } catch {
+                e => .Some(e.message)
+            }
+            if save_err is .Some(err) {
+                return .SaveConfigDone {
+                    feedback: if do_sync { .Some(NotificationFeedback { message: "Save error: $err", is_error: true }) } else { .None }
+                }
+            }
+            if do_sync {
+                let enabled = config.notifications.enabled || config.auto_clean.cargo_enabled
+                let fb = try {
+                    sync_scheduler(enabled)?
+                    NotificationFeedback {
+                        message: if enabled { "Background checks enabled" } else { "Background checks paused" }
+                        is_error: false
+                    }
+                } catch {
+                    e => NotificationFeedback { message: "Scheduler error: ${e.message}", is_error: true }
+                }
+                return .SaveConfigDone { feedback: .Some(fb) }
+            }
+            .SaveConfigDone { feedback: .None }
+        }
+        .SaveMacPrefs { prefs } => {
+            let _ = try { save_mac_cleanup_prefs(prefs)? } catch { _ => () }
+            .SaveConfigDone { feedback: .None }
+        }
+        .SendTestNotification { available_bytes, reclaimable_bytes } => {
+            let free_str = match available_bytes {
+                .Some(b) => "${format_bytes(b)} free"
+                .None => "disk space monitored"
+            }
+            let body = "Proactive alerts are working ($free_str, ${format_bytes(reclaimable_bytes)} reclaimable)."
+            let fb = try {
+                send_notification("MacClean", body)?
+                NotificationFeedback { message: "Test notification sent", is_error: false }
+            } catch {
+                e => NotificationFeedback { message: "Notification failed: ${e.message}", is_error: true }
+            }
+            .TestNotifDone { feedback: fb }
+        }
+        .CheckUpdates { manual, config, config_path, channel } => {
+            let cfg = config
+            if manual && cfg.updates.skipped_version is .Some(_) {
+                cfg.updates.skipped_version = .None
+            }
+            let res: Result<Option<app_updater.Release>, str> = try {
+                .Ok(update_client(channel).check()?)
+            } catch {
+                e => .Err(e.message)
+            }
+            match res {
+                .Err(err) => .CheckUpdatesDone { manual, release: .None, latest_version: APP_VERSION, error: .Some(err) }
+                .Ok(rel_opt) => {
+                    cfg.updates.last_checked_secs = .Some(now_unix_secs())
+                    let _ = try { save_config_at(config_path, cfg)? } catch { _ => () }
+                    let info: Option<UpdateReleaseInfo> = match rel_opt {
+                        .None => .None
+                        .Some(r) => .Some(UpdateReleaseInfo {
+                            version: r.version
+                            tag: r.tag
+                            html_url: r.page
+                            body: r.notes
+                            asset_name: if r.asset is .Some(_) { .Some(r.name) } else { .None }
+                            asset_size: r.size
+                            can_self_install: r.asset is .Some(_)
+                        })
+                    }
+                    .CheckUpdatesDone { manual, release: info, latest_version: APP_VERSION, error: .None }
+                }
+            }
+        }
+        .InstallUpdate { release } => {
+            let pid = std.sys.Process.pid().to_u64()
+            let res: Result<bool, str> = try {
+                .Ok(install_update(release.version, pid, "")?)
+            } catch {
+                e => .Err(e.message)
+            }
+            match res {
+                .Ok(restarting) => .InstallUpdateDone { release, restarting, error: .None }
+                .Err(err) => .InstallUpdateDone { release, restarting: false, error: .Some(err) }
+            }
+        }
+        .LoadNixUpdate => {
+            .NixUpdateLoaded { info: detect_nix_update() }
+        }
+        .SimPreview { runtimes } => {
+            .SimPreviewDone { runtimes, preview: mac_maintenance_simulator_preview(runtimes) }
+        }
+        .ListSnapshots => {
+            let (snaps, msg) = mac_maintenance_list_snapshots()
+            .SnapshotsDone { snapshots: snaps, message: msg }
+        }
+        .RunMaintenance { op } => {
+            let title = mac_maintenance_op_title(op)
+            let result = mac_maintenance_perform(op)
+            .MaintenanceDone { title, result }
+        }
+        .MeasureManaged { home } => {
+            .ManagedSizesDone { entries: mac_maintenance_managed_sizes(home) }
+        }
+        .QuitApp { app, force, home, mac_excluded, mac_include_cloud } => {
+            let terminated = mac_quit_app(app.pid, force)
+            let inv: Option<MacInventory> = if terminated {
+                .Some(scan_mac_cleanup(home, true, now_unix_secs().to_i64(), mac_excluded, mac_include_cloud))
+            } else {
+                .None
+            }
+            .QuitAppDone {
+                app
+                force
+                terminated
+                mac_inventory: inv
+                running_apps: mac_running_apps()
+            }
+        }
+        .Shutdown => .Progress { message: "" }
+    }
+}
+
+pub fn load_initial_ui_state() -> UiState needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cfg = load_config()
+    let ch = detect_install_channel()
+    let home = home_dir()
+    let mac_prefs = load_mac_cleanup_prefs()
+    let cron_ok = try {
+        validate_cron(cfg.notifications.custom_cron)?
+        true
+    } catch {
+        _ => false
+    }
+    UiState {
+        config: cfg
+        suggested_folders: suggested_watched_folders()
+        app_version: APP_VERSION
+        install_channel: ch
+        install_channel_name: app_updater.install_channel_display_name(ch)
+        supports_in_app_install: app_updater.channel_supports_in_app_install(ch)
+        scheduler_backend: scheduler_backend_name()
+        home_dir: home
+        mac_prefs
+        custom_cron_valid: cron_ok
+    }
+}
+
+pub fn build_sample_ui_state() -> UiState {
+    let cfg = AppConfig {
+        watched_folders: ["/Users/demo/code"]
+        show_stale_only: true
+        notifications: NotificationConfig {
+            enabled: true
+            low_disk_threshold_gb: 20u64
+            schedule: .Weekly
+            custom_cron: "0 9 * * 1"
+            min_reclaimable_gb: 1u64
+        }
+    }
+    let state = UiState {
+        config: cfg
+        home_dir: "/Users/demo"
+        has_initial_scan: true
+        status_message: "Found 3 artifact folders across 2 repos"
+        disk_space: .Some(DiskSpace { available_bytes: 18500000000u64, total_bytes: 512000000000u64 })
+        repos: [
+            RepoGroup {
+                id: "/Users/demo/code/web-app"
+                root_path: "/Users/demo/code/web-app"
+                display_name: "web-app"
+                parent_path: "/Users/demo/code"
+                last_activity_secs: 1000u64
+                days_since_activity: 42u64
+                is_pinned: false
+                artifacts: [
+                    ArtifactItem {
+                        id: "/Users/demo/code/web-app/node_modules"
+                        path: "/Users/demo/code/web-app/node_modules"
+                        relative_path: "node_modules"
+                        kind: .Javascript
+                        size_bytes: 842000000u64
+                        shared_clone_bytes: 128000000u64
+                        age_days: 42u64
+                        is_stale: true
+                        is_selected: true
+                    },
+                    ArtifactItem {
+                        id: "/Users/demo/code/web-app/.next"
+                        path: "/Users/demo/code/web-app/.next"
+                        relative_path: ".next"
+                        kind: .Javascript
+                        size_bytes: 164000000u64
+                        age_days: 42u64
+                        is_stale: true
+                        is_selected: true
+                    },
+                ]
+            },
+            RepoGroup {
+                id: "/Users/demo/code/rust-engine"
+                root_path: "/Users/demo/code/rust-engine"
+                display_name: "rust-engine"
+                parent_path: "/Users/demo/code"
+                last_activity_secs: 1000u64
+                days_since_activity: 65u64
+                is_pinned: true
+                artifacts: [
+                    ArtifactItem {
+                        id: "/Users/demo/code/rust-engine/target"
+                        path: "/Users/demo/code/rust-engine/target"
+                        relative_path: "target"
+                        kind: .Rust
+                        size_bytes: 2450000000u64
+                        age_days: 65u64
+                        is_stale: true
+                        is_selected: false
+                    },
+                ]
+            },
+        ]
+        system_items: [
+            SystemCleanupItem {
+                id: "bunCache"
+                id_str: "bunCache"
+                title: "Bun Global Cache"
+                subtitle: "~/.bun/install/cache"
+                command_description: "rm -rf ~/.bun/install/cache"
+                estimated_size_bytes: .Some(620000000u64)
+                is_available: true
+                is_selected: true
+                is_cli_task: false
+                paths: ["/Users/demo/.bun/install/cache"]
+            },
+            SystemCleanupItem {
+                id: "homebrew"
+                id_str: "homebrew"
+                title: "Homebrew Cleanup"
+                subtitle: "Remove old formula versions and downloads"
+                command_description: "brew cleanup --prune=all"
+                estimated_size_bytes: .None
+                is_available: true
+                is_selected: true
+                is_cli_task: true
+                paths: []
+            },
+        ]
+        mac_inventory: MacInventory {
+            items: [
+                MacCandidate {
+                    path: "/Users/demo/Library/Caches/com.apple.Safari"
+                    group: "Browsers"
+                    owner: .Some("com.apple.Safari")
+                    bytes: 310000000u64
+                    is_selected: true
+                },
+                MacCandidate {
+                    path: "/Users/demo/Library/Caches/com.microsoft.VSCode"
+                    group: "Developer tools"
+                    owner: .Some("com.microsoft.VSCode")
+                    bytes: 540000000u64
+                    is_selected: false
+                },
+            ]
+        }
+        running_apps: [
+            RunningAppInfo {
+                bundle_id: "com.microsoft.VSCode"
+                name: "Visual Studio Code"
+                bundle_path: "/Applications/Visual Studio Code.app"
+                pid: 4242i32
+                is_regular: true
+            },
+        ]
+    }
+    apply_default_selection(mut state)
+    state
+}

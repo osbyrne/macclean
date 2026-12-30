@@ -13,11 +13,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BLOOD_VERSION: "0.0.22"
+  BLOOD_VERSION: "0.0.28"
 
 jobs:
   test-macos:
-    name: Test macOS (Blood core + SwiftUI)
+    name: Test macOS (Blood)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -27,29 +27,25 @@ jobs:
           mkdir -p target/blood
           ARCHIVE="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}" -o "target/${ARCHIVE}"
-          echo "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  target/${ARCHIVE}" | shasum -a 256 -c -
+          echo "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  target/${ARCHIVE}" | shasum -a 256 -c -
           tar -xzf "target/${ARCHIVE}" -C target/blood
           echo "$PWD/target/blood" >> "$GITHUB_PATH"
 
       - name: Sync portable updater from locked flake revision
         run: ./scripts/sync-updater.sh
 
-      - name: Check & test Blood core
+      - name: Fetch Blood UI packages, check, test, and build MacClean
         run: |
           cd blood
+          blood pkg fetch
           blood check
           blood test
-          blood build macclean.main -o ../target/macclean-core
+          blood build macclean.main -o ../target/MacClean
 
-      - name: Typecheck SwiftUI app (arm64)
+      - name: Verify headless GUI render
         run: |
-          SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
-          /usr/bin/swiftc -typecheck -warnings-as-errors -parse-as-library -target arm64-apple-macosx14.0 -sdk "$SDKROOT" macos/*.swift
-
-      - name: Test Mac cleanup rules on disposable fixtures
-        run: |
-          /usr/bin/swiftc -warnings-as-errors macos/MacCleanup*.swift scripts/test-mac-cleanup.swift -o target/test-mac-cleanup
-          target/test-mac-cleanup
+          ./target/MacClean --headless-render target/macclean-headless.png
+          test -s target/macclean-headless.png
 
   docs:
     name: Docs Typecheck & Tests

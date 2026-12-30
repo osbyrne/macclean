@@ -1,0 +1,392 @@
+namespace macclean
+
+pub fn mac_cleanup_prefs_path() -> str needs { std.sys.Env } {
+    std.path.join(config_dir_path(), "mac_cleanup.json")
+}
+
+pub fn load_mac_cleanup_prefs_at(path: str) -> MacCleanupPrefs needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return MacCleanupPrefs {} }
+    let parsed = std.json.Value.parse(text) ?? std.json.Value.Null
+    if !(parsed is .Object { .. }) {
+        return MacCleanupPrefs {}
+    }
+    MacCleanupPrefs {
+        include_cloud: jbool(parsed, "includeCloud", false)
+        excluded: jstr_list(parsed, "excluded")
+        history: jstr_list(parsed, "history")
+    }
+}
+
+pub fn save_mac_cleanup_prefs_at(path: str, prefs: MacCleanupPrefs) needs { std.sys.Fs } fails { OpError } {
+    let dir = path_parent(path)
+    if !dir.is_empty() {
+        try { std.sys.Fs.make_dir_all(dir)? } catch {
+            e => fail OpError { message: "Failed to create config directory: ${io_err_msg(e)}" }
+        }
+    }
+    let trimmed_history: Vec<str> = []
+    let limit = std.num.min(prefs.history.len(), 500u64)
+    for i in 0..limit {
+        trimmed_history.push(prefs.history[i].clone())
+    }
+    let fields: Vec<str> = [
+        jbool_field("includeCloud", prefs.include_cloud),
+        "\"excluded\":${encode_str_vec_json(prefs.excluded)}",
+        "\"history\":${encode_str_vec_json(trimmed_history)}",
+    ]
+    let compact = "{${std.text.join(fields, ",")}}"
+    let pretty = std.json.format_pretty(compact) ?? compact
+    let bytes = std.bytes.of_str(pretty)
+    try { std.sys.Fs.write_atomic(path, bytes.view_of())? } catch {
+        e => fail OpError { message: "Failed to save Mac Cleanup preferences: ${io_err_msg(e)}" }
+    }
+}
+
+pub fn load_mac_cleanup_prefs() -> MacCleanupPrefs needs { std.sys.Env, std.sys.Fs } {
+    load_mac_cleanup_prefs_at(mac_cleanup_prefs_path())
+}
+
+pub fn save_mac_cleanup_prefs(prefs: MacCleanupPrefs) needs { std.sys.Env, std.sys.Fs } fails { OpError } {
+    save_mac_cleanup_prefs_at(mac_cleanup_prefs_path(), prefs)?
+}
+
+pub fn mac_running_apps() -> Vec<RunningAppInfo> needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) { return [] }
+    let buf = std.buf.filled<u8>(262144, 0u8)
+    let slice = std.buf.slice_mut<u8>(mut buf, 0, 262144)
+    let n = MacBridgeSys.running_apps(mut slice)
+    if n <= 0i64 { return [] }
+    let len = std.num.min(n.to_u64(), 262144u64)
+    let text = std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0, len))
+    let parsed = std.json.Value.parse(text) ?? std.json.Value.Null
+    let out: Vec<RunningAppInfo> = []
+    if parsed is .List { items } {
+        for i in 0..items.len() {
+            let item = items[i].clone()
+            out.push(RunningAppInfo {
+                bundle_id: jstr(item, "bundleId")
+                name: jstr(item, "name")
+                bundle_path: jstr(item, "bundlePath")
+                pid: ji32(item, "pid", 0i32)
+                is_regular: jbool(item, "isRegular", false)
+            })
+        }
+    }
+    out
+}
+
+pub fn mac_running_bundle_ids() -> Vec<str> needs { MacBridgeSys } {
+    let ids: Vec<str> = []
+    for app in mac_running_apps() {
+        if !app.bundle_id.is_empty() {
+            ids.push(app.bundle_id.clone())
+        }
+    }
+    ids
+}
+
+pub fn mac_quit_app(pid: i32, force: bool) -> bool needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) { return false }
+    MacBridgeSys.quit_app(pid, if force { 1i32 } else { 0i32 }) == 1i32
+}
+
+pub fn mac_reopen_app(bundle_path: str) needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) || bundle_path.is_empty() { return }
+    let pb = std.bytes.of_str(bundle_path)
+    let _ = MacBridgeSys.reopen_app(pb.view_of())
+}
+
+pub fn scan_mac_cleanup(
+    home: str,
+    system: bool,
+    now_secs: i64,
+    excluded: Vec<str>,
+    include_cloud: bool,
+) -> MacInventory needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    let effective_now = if now_secs > 0i64 { now_secs } else { now_unix_secs().to_i64() }
+    let running = mac_running_apps()
+    scan_mac_inventory(home, system, effective_now, excluded, include_cloud, running)
+}
+
+fn candidate_identity_eq(a: MacCandidate, b: MacCandidate) -> bool {
+    a.path == b.path
+        && a.group == b.group
+        && a.owner == b.owner
+        && a.review == b.review
+        && a.inode == b.inode
+        && a.device == b.device
+        && a.modified_secs == b.modified_secs
+        && a.bytes == b.bytes
+        && a.fingerprint == b.fingerprint
+        && a.removal == b.removal
+}
+
+fn remove_path_permanently(path: str, is_dir: bool) -> Result<(), str> needs { std.sys.Fs } {
+    if is_dir {
+        try { std.sys.Fs.remove_tree(path)? } catch {
+            e => return .Err(io_err_msg(e))
+        }
+    } else {
+        try { std.sys.Fs.remove(path)? } catch {
+            e => return .Err(io_err_msg(e))
+        }
+    }
+    .Ok(())
+}
+
+pub fn remove_mac_candidate(
+    item: MacCandidate,
+    home: str,
+    excluded: Vec<str>,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    let raw_home = mac_normalize_path(home)
+    let norm_home = match mac_stat_meta(raw_home) {
+        .Some(m) => if !m.realpath.is_empty() { m.realpath } else { raw_home.clone() }
+        .None => raw_home.clone()
+    }
+    let path = item.path.clone()
+    let exclusions = MacExclusions { paths: excluded.clone() }
+    if mac_exclusions_covers(exclusions, path) || !mac_permitted(path, norm_home) {
+        return "Skipped · changed"
+    }
+    let .Some(meta) = mac_stat_meta(path) else {
+        return "Skipped · changed"
+    }
+    if meta.inode != item.inode || meta.device != item.device || meta.mtime != item.modified_secs {
+        return "Skipped · changed"
+    }
+
+    let is_codex = item.group == CODEX_RELEASE_GROUP
+    let lock_fd = if is_codex { codex_release_lock(path) } else { -1i32 }
+    defer { if lock_fd >= 0i32 { mac_flock_close(lock_fd) } }
+    if is_codex && (lock_fd < 0i32 || !codex_release_eligible(path)) {
+        return "Skipped · Codex version active, updating or in use"
+    }
+
+    let is_dir = meta.file_type == "dir"
+    if is_dir {
+        match mac_measure_dir(path, excluded) {
+            .Ok { bytes, fingerprint } => {
+                if bytes != item.bytes || fingerprint != item.fingerprint {
+                    return "Skipped · contents changed"
+                }
+            }
+            .Skipped => return "Skipped · contents changed"
+            .Denied => return "Skipped · contents changed"
+        }
+    }
+
+    if item.owner is .Some(owner) {
+        if mac_candidate_is_busy(item, mac_running_bundle_ids()) {
+            return "Skipped · $owner is running"
+        }
+    }
+
+    if item.removal == .Evict {
+        let icloud_prefix = "$norm_home/Library/Mobile Documents/com~apple~CloudDocs/"
+        if !path.starts_with(icloud_prefix) || !mac_can_evict_icloud(path) {
+            return "Skipped · iCloud sync changed"
+        }
+        if mac_evict_icloud(path) {
+            return "Removed local download"
+        }
+        return "Failed · could not remove local download"
+    }
+
+    if item.removal == .Truncate {
+        let logs_prefix = "$norm_home/Library/Logs/"
+        if !path.starts_with(logs_prefix) || ascii_lower(mac_path_extension(path)) != "log" {
+            return "Skipped · protected"
+        }
+        let rc = mac_truncate_log(path, item.inode, item.device, item.bytes)
+        if rc == 1i32 { return "Emptied log" }
+        if rc == 0i32 { return "Skipped · log changed" }
+        return "Failed · could not empty log"
+    }
+
+    if path.starts_with("$norm_home/") {
+        if path.starts_with("$norm_home/Library/Mobile Documents/")
+            || path.starts_with("$norm_home/Library/CloudStorage/")
+        {
+            return "Skipped · cloud file"
+        }
+        match remove_path_permanently(path, is_dir) {
+            .Ok(_) => return "Deleted permanently"
+            .Err(msg) => return "Failed · $msg"
+        }
+    }
+
+    let temp_prefix = "${mac_temp_dir()}/"
+    let system_roots: Vec<str> = [
+        "/Library/Caches/",
+        "/Library/Logs/",
+        "/var/log/",
+        "/var/db/DiagnosticPipeline/",
+        "/var/db/powerlog/",
+        "/var/db/reportmemoryexception/",
+        "/Library/LaunchAgents/",
+        "/Library/LaunchDaemons/",
+        "/Library/Application Support/com.apple.idleassetsd/Customer/",
+        "/tmp/",
+        "/var/tmp/",
+        temp_prefix.clone(),
+    ]
+    let in_sys_root = false
+    for r in system_roots {
+        if path.starts_with(r) {
+            in_sys_root = true
+            break
+        }
+    }
+    let simulator = path.starts_with("/Library/Developer/CoreSimulator/Caches/dyld/") && item.removal == .TrashOnly
+    let ext = mac_path_extension(path)
+    let installer = path.starts_with("/Applications/")
+        && path_parent(path) == "/Applications"
+        && (ext == "app" || ext == "pkg")
+        && item.removal == .TrashOnly
+    let xcode_temp = item.group == "Xcode temporary files"
+        && item.removal == .TrashOnly
+        && (path.starts_with("/tmp/") || path.starts_with("/var/tmp/") || path.starts_with(temp_prefix))
+    let regular_sys = in_sys_root && meta.file_type == "file"
+    if !installer && !simulator && !xcode_temp && !regular_sys {
+        return "Skipped · protected"
+    }
+
+    if installer || !mac_is_writable(path_parent(path)) || meta.uid != mac_uid() {
+        let script = "on run argv\ndo shell script \"/bin/rm -rf \" & quoted form of (item 1 of argv) with administrator privileges\nend run"
+        let result = mac_maintenance_command("/usr/bin/osascript", ["-e", script, "--", path.clone()])
+        if result.starts_with("Failed") || file_exists(path) {
+            return "Skipped · $result"
+        }
+        return "Deleted permanently"
+    }
+
+    match remove_path_permanently(path, is_dir) {
+        .Ok(_) => "Deleted permanently"
+        .Err(msg) => "Failed · $msg"
+    }
+}
+
+fn format_history_timestamp(now_secs: u64) -> str {
+    let ts = std.time.Timestamp { ns: now_secs.to_i64() * 1000000000i64 }
+    let dt = std.time.utc(ts)
+    std.time.format_datetime_utc(dt)
+}
+
+pub fn clean_mac_candidates(
+    pending: Vec<MacCandidate>,
+    home: str,
+    excluded: Vec<str>,
+    include_cloud: bool,
+) -> MacCleanSummary needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    let now_secs = now_unix_secs()
+    let fresh = scan_mac_cleanup(home, true, now_secs.to_i64(), excluded, include_cloud)
+    if pending.is_empty() {
+        return MacCleanSummary {
+            removed_count: 0u64
+            skipped_count: 0u64
+            freed_bytes: 0u64
+            status: "${fresh.items.len()} items found"
+            inventory: fresh
+        }
+    }
+
+    let by_path: Map<str, MacCandidate> = Map.new()
+    for item in fresh.items {
+        by_path.insert(item.path.clone(), item.clone())
+    }
+    let excl_set: Set<str> = Set.new()
+    for p in excluded {
+        let _ = excl_set.insert(p.clone())
+    }
+
+    let open_paths = mac_open_files()
+    let last_check_ns = std.time.wall_ns()
+    let moved: Set<str> = Set.new()
+    let removed_count: u64 = 0u64
+    let skipped_count: u64 = 0u64
+    let freed_bytes: u64 = 0u64
+
+    let prefs = load_mac_cleanup_prefs()
+    let new_entries: Vec<str> = []
+
+    for item in pending {
+        let cur_ns = std.time.wall_ns()
+        if cur_ns - last_check_ns > 3000000000i64 {
+            open_paths = mac_open_files()
+            last_check_ns = cur_ns
+        }
+        let outcome = "Skipped · changed, excluded or in use"
+        let project_in_use = if item.group == "Old project output" {
+            match open_paths {
+                .Some(op) => mac_in_use(path_parent(item.path), op)
+                .None => true
+            }
+        } else {
+            false
+        }
+        let matches_fresh = match by_path.get_cloned(item.path) {
+            .Some(cur) => candidate_identity_eq(cur, item)
+            .None => false
+        }
+        let not_in_use = match open_paths {
+            .Some(op) => item.removal == .Truncate || !mac_in_use(item.path, op)
+            .None => false
+        }
+        if !project_in_use
+            && matches_fresh
+            && !excl_set.contains(item.path)
+            && !mac_candidate_is_busy(item, mac_running_bundle_ids())
+            && not_in_use
+        {
+            outcome = remove_mac_candidate(item, home, excluded)
+            if outcome == "Deleted permanently" || outcome == "Emptied log" || outcome == "Removed local download" {
+                let _ = moved.insert(item.path.clone())
+                removed_count += 1u64
+                freed_bytes += item.bytes
+            } else {
+                skipped_count += 1u64
+            }
+        } else {
+            skipped_count += 1u64
+        }
+        let stamp = format_history_timestamp(now_unix_secs())
+        new_entries.push("$stamp · $outcome\n${item.path}")
+    }
+
+    // Prepend newest entries in reverse order (matching Swift history.insert(..., at: 0))
+    let combined_history: Vec<str> = []
+    let k = new_entries.len()
+    while k > 0u64 {
+        k -= 1u64
+        combined_history.push(new_entries[k].clone())
+    }
+    for h in prefs.history {
+        if combined_history.len() >= 500u64 { break }
+        combined_history.push(h.clone())
+    }
+    prefs.history = combined_history
+    let _ = try { save_mac_cleanup_prefs(prefs)? } catch { _ => () }
+
+    let remaining: Vec<MacCandidate> = []
+    for item in fresh.items {
+        if !moved.contains(item.path) {
+            let c = item.clone()
+            c.is_selected = false
+            remaining.push(c)
+        }
+    }
+    let updated_inventory = MacInventory {
+        items: remaining
+        denied: fresh.denied
+        protected_access: fresh.protected_access
+    }
+
+    MacCleanSummary {
+        removed_count
+        skipped_count
+        freed_bytes
+        status: "$removed_count removed · $skipped_count skipped or failed"
+        inventory: updated_inventory
+    }
+}

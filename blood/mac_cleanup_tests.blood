@@ -1,0 +1,523 @@
+namespace macclean
+
+fn make_mac_test_root(tag: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, MacBridgeSys } fails { std.sys.IoError } {
+    let base = mac_temp_dir()
+    let pid = std.sys.Process.pid()
+    let ns = std.time.wall_ns()
+    let root = std.path.join(base, "macclean-test-$tag-$pid-$ns")
+    std.sys.Fs.make_dir_all(root)?
+    root
+}
+
+fn write_fixture_bytes(root: str, rel: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = std.path.join(root, rel)
+    let parent = path_parent(full)
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let data = std.buf.filled<u8>(8192, 1u8)
+    std.sys.Fs.write_atomic(full, std.buf.slice<u8>(data, 0, 8192))?
+}
+
+fn write_fixture_text(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = std.path.join(root, rel)
+    let parent = path_parent(full)
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let b = std.bytes.of_str(text)
+    std.sys.Fs.write_atomic(full, b.view_of())?
+}
+
+fn write_binary_plist(root: str, rel: str, entries: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, OpError } {
+    let lines: Vec<str> = [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
+        "<plist version=\"1.0\"><dict>",
+    ]
+    for pair in entries {
+        let (k, v) = pair
+        lines.push("<key>$k</key><string>$v</string>")
+    }
+    lines.push("</dict></plist>")
+    let xml = std.text.join(lines, "\n")
+    write_fixture_text(root, rel, xml)?
+    let full = std.path.join(root, rel)
+    let res = run_capturing("/usr/bin/plutil", ["-convert", "binary1", full], "")?
+    assert res.exit_code == 0u8
+}
+
+fn set_executable(path: str) needs { std.sys.Env, std.sys.Process } fails { OpError } {
+    let res = run_capturing("/bin/chmod", ["0755", path.clone()], "")?
+    assert res.exit_code == 0u8
+}
+
+fn rel_paths_set(items: Vec<MacCandidate>, root: str) -> Set<str> {
+    let prefix_len = root.len() + 1u64
+    let out: Set<str> = Set.new()
+    for item in items {
+        if item.path.len() > prefix_len {
+            let _ = out.insert(item.path[prefix_len..item.path.len()].clone())
+        }
+    }
+    out
+}
+
+fn find_item_by_name(items: Vec<MacCandidate>, name: str) -> Option<MacCandidate> {
+    for item in items {
+        if path_file_name(item.path) == name {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+fn find_item_by_path(items: Vec<MacCandidate>, target: str) -> Option<MacCandidate> {
+    for item in items {
+        if item.path == target {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+fn find_item_by_suffix(items: Vec<MacCandidate>, suffix: str) -> Option<MacCandidate> {
+    for item in items {
+        if item.path.ends_with(suffix) {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+fn contains_candidate_identity(items: Vec<MacCandidate>, target: MacCandidate) -> bool {
+    for item in items {
+        if item.path == target.path
+            && item.group == target.group
+            && item.owner == target.owner
+            && item.review == target.review
+            && item.inode == target.inode
+            && item.device == target.device
+            && item.modified_secs == target.modified_secs
+            && item.bytes == target.bytes
+            && item.fingerprint == target.fingerprint
+            && item.removal == target.removal
+        {
+            return true
+        }
+    }
+    false
+}
+
+test "mac cleanup snapshot date and maintenance preview guards" {
+    assert mac_snapshot_date("com.apple.TimeMachine.2026-10-11-121212.local") == .Some("2026-10-11-121212")
+    assert mac_snapshot_date("com.apple.os.update.test") == .None
+    assert !mac_maintenance_can_remove("No matching images found to delete")
+    assert !mac_maintenance_can_remove("Failed · Xcode unavailable")
+    assert !mac_maintenance_can_remove("")
+    assert !mac_maintenance_can_remove("Completed")
+    assert mac_maintenance_can_remove("iPhone 15 · 12345678-ABCD-1234-BBBB-123456789012")
+}
+
+test "mac cleanup prefs round trip and cap history at 500" {
+    provide { std.sys.Host, MacBridgeSys } {
+        let root = make_mac_test_root("prefs")?
+        defer { let _ = try { std.sys.Fs.remove_tree(root)? } catch { _ => () } }
+
+        let path = std.path.join(root, "mac_cleanup.json")
+        let hist: Vec<str> = []
+        for i in 0..520u64 {
+            hist.push("entry-$i")
+        }
+        let prefs = MacCleanupPrefs {
+            include_cloud: true
+            excluded: ["/tmp/a", "/tmp/b/*"]
+            history: hist
+        }
+        save_mac_cleanup_prefs_at(path, prefs)?
+        let loaded = load_mac_cleanup_prefs_at(path)
+        assert loaded.include_cloud == true
+        assert loaded.excluded.len() == 2u64
+        assert loaded.excluded[0] == "/tmp/a"
+        assert loaded.excluded[1] == "/tmp/b/*"
+        assert loaded.history.len() == 500u64
+        assert loaded.history[0] == "entry-0"
+        assert loaded.history[499] == "entry-499"
+    }
+}
+
+test "mac cleanup core scan safety fingerprint and installer removal" {
+    provide { std.sys.Host, MacBridgeSys } {
+        let root = make_mac_test_root("core")?
+        defer { let _ = try { std.sys.Fs.remove_tree(root)? } catch { _ => () } }
+
+        write_fixture_bytes(root, "Library/Caches/Google/Chrome/Default/Cache/data")?
+        write_fixture_bytes(root, "Library/Application Support/Google/Chrome/Default/Cookies")?
+        write_fixture_bytes(root, "Library/Application Support/Claude/Local Storage/data")?
+        write_fixture_bytes(root, "Library/Application Support/Slack/Cache/data")?
+        write_fixture_bytes(root, "Downloads/new.dmg")?
+        write_fixture_bytes(root, "Library/Logs/new.log")?
+        write_fixture_bytes(root, "Library/Caches/com.apple.protected/data")?
+        std.sys.Fs.symlink(
+            std.path.join(root, "Downloads"),
+            std.path.join(root, "Library/Caches/com.openai.codex"),
+        )?
+
+        let now = now_unix_secs().to_i64()
+        let scan = scan_mac_cleanup(root, false, now, [], false)
+        assert scan.items.len() == 2u64
+        let has_chrome = false
+        let has_slack = false
+        for item in scan.items {
+            if mac_candidate_is_busy(item, ["com.google.Chrome"]) && !item.review {
+                has_chrome = true
+            }
+            if mac_candidate_is_busy(item, ["com.tinyspeck.slackmacgap"]) && item.review {
+                has_slack = true
+            }
+        }
+        assert has_chrome
+        assert has_slack
+
+        write_fixture_bytes(root, "Library/Caches/Google/Chrome/ShaderCache/data")?
+        write_fixture_bytes(root, "Library/Caches/com.apple.Safari/History")?
+        write_fixture_bytes(root, "Library/Application Support/Signal/Cache/.noclean")?
+        write_fixture_bytes(root, "Library/Messages/Caches/Previews/Attachments/preview")?
+        write_fixture_bytes(root, "Library/Messages/Attachments/original")?
+        write_fixture_bytes(root, "Library/Containers/com.apple.AppStore/Data/Library/Caches/store/data")?
+        write_fixture_bytes(root, "Library/Caches/com.example.test.ShipIt/pending.zip")?
+        write_fixture_bytes(root, "Library/Caches/com.example.test.ShipIt/update.app/binary")?
+        write_fixture_bytes(root, ".android/avd/test.avd/snapshots/default_boot/ram")?
+        write_fixture_bytes(root, ".android/avd/test.avd/userdata.img")?
+        write_fixture_bytes(root, ".android/avd/test.avd/hardware-qemu.ini.lock")?
+        write_fixture_bytes(root, "Library/Application Support/Codex/Cache/org.sparkle-project.Sparkle/Installation/data")?
+
+        let later = now + 16i64 * 86400i64
+        let next = scan_mac_cleanup(root, false, later, [], false)
+        let paths = rel_paths_set(next.items, root)
+        let expected: [str; 8] = [
+            "Library/Caches/Google/Chrome/Default/Cache",
+            "Library/Application Support/Slack/Cache",
+            "Library/Caches/Google/Chrome/ShaderCache",
+            "Library/Messages/Caches/Previews/Attachments",
+            "Library/Containers/com.apple.AppStore/Data/Library/Caches/store",
+            "Library/Caches/com.example.test.ShipIt/pending.zip",
+            "Downloads/new.dmg",
+            "Library/Logs/new.log",
+        ]
+        assert next.items.len() == 8u64
+        assert paths.len() == 8u64
+        for p in expected {
+            assert paths.contains(p)
+        }
+
+        // Fingerprint stability and change detection
+        let .Some(cache) = find_item_by_name(next.items, "ShaderCache") else {
+            assert false
+            return
+        }
+        let repeat_scan = scan_mac_cleanup(root, false, later, [], false)
+        assert contains_candidate_identity(repeat_scan.items, cache)
+        write_fixture_bytes(root, "Library/Caches/Google/Chrome/ShaderCache/data")?
+        let modified_scan = scan_mac_cleanup(root, false, later, [], false)
+        assert !contains_candidate_identity(modified_scan.items, cache)
+
+        // Removing Android AVD lock exposes Quick Boot snapshot
+        std.sys.Fs.remove(std.path.join(root, ".android/avd/test.avd/hardware-qemu.ini.lock"))?
+        let unlocked = scan_mac_cleanup(root, false, later, [], false)
+        let found_boot = false
+        for item in unlocked.items {
+            if path_file_name(item.path) == "default_boot" && item.review {
+                found_boot = true
+            }
+        }
+        assert found_boot
+
+        // Installer permanent removal preserves Messages attachments
+        let .Some(installer) = find_item_by_name(next.items, "new.dmg") else {
+            assert false
+            return
+        }
+        let outcome = remove_mac_candidate(installer, root, [])
+        assert outcome == "Deleted permanently"
+        assert !file_exists(installer.path)
+        assert file_exists(std.path.join(root, "Library/Messages/Attachments/original"))
+
+        // Old Claude Code versions & Android system images outside known devices
+        for ver in ["1.0.1", "1.0.2", "1.0.3", "1.0.4"] {
+            write_fixture_bytes(root, ".local/share/claude/versions/$ver")?
+        }
+        let active_claude = std.path.join(root, ".local/share/claude/versions/1.0.1")
+        set_executable(active_claude)?
+        std.sys.Fs.make_dir_all(std.path.join(root, ".local/bin"))?
+        std.sys.Fs.symlink(active_claude, std.path.join(root, ".local/bin/claude"))?
+
+        write_fixture_bytes(root, ".android/avd/test.ini")?
+        write_fixture_text(root, ".android/avd/test.avd/config.ini", "image.sysdir.1=system-images/android-35/google/arm64/")?
+        for platform in ["android-34", "android-35"] {
+            write_fixture_bytes(root, "Library/Android/sdk/system-images/$platform/google/arm64/system.img")?
+            write_fixture_bytes(root, "Library/Android/sdk/system-images/$platform/google/arm64/package.xml")?
+        }
+        let tools = scan_mac_cleanup(root, false, later, [], false)
+        let old_claude: Vec<str> = []
+        let android_imgs: Vec<MacCandidate> = []
+        for item in tools.items {
+            if item.group == "Old Claude Code versions" {
+                old_claude.push(path_file_name(item.path))
+            }
+            if item.group.starts_with("Android images") {
+                android_imgs.push(item.clone())
+            }
+        }
+        assert old_claude.len() == 1u64
+        assert old_claude[0] == "1.0.2"
+        assert android_imgs.len() == 1u64
+        assert android_imgs[0].path.contains("android-34")
+        assert android_imgs[0].review
+    }
+}
+
+test "mac cleanup codex release eligibility lock guard and deletion" {
+    provide { std.sys.Host, MacBridgeSys } {
+        let root = make_mac_test_root("codex")?
+        defer { let _ = try { std.sys.Fs.remove_tree(root)? } catch { _ => () } }
+
+        let target = "aarch64-apple-darwin"
+        for ver in ["0.9.0", "0.10.0", "0.11.0"] {
+            let rel = ".codex/packages/standalone/releases/$ver-$target"
+            write_fixture_bytes(root, "$rel/bin/codex")?
+            set_executable(std.path.join(root, "$rel/bin/codex"))?
+            let json = "{\"layoutVersion\":1,\"variant\":\"codex\",\"entrypoint\":\"bin/codex\",\"version\":\"$ver\",\"target\":\"$target\"}"
+            write_fixture_text(root, "$rel/codex-package.json", json)?
+        }
+        write_fixture_bytes(root, ".codex/packages/standalone/install.lock")?
+        let pkg = std.path.join(root, ".codex/packages/standalone")
+        let current = std.path.join(pkg, "current")
+        let update = std.path.join(pkg, "auto-update-version")
+        std.sys.Fs.symlink("releases/0.10.0-$target", current)?
+        write_fixture_text(root, ".codex/packages/standalone/auto-update-version", "0.10.0-$target")?
+
+        let now = now_unix_secs().to_i64()
+        let scan = scan_mac_cleanup(root, false, now, [], false)
+        let previous: Vec<MacCandidate> = []
+        for item in scan.items {
+            if item.group == CODEX_RELEASE_GROUP {
+                previous.push(item.clone())
+            }
+        }
+        assert previous.len() == 1u64
+        assert previous[0].review
+        assert path_file_name(previous[0].path) == "0.9.0-$target"
+        let candidate = previous[0].clone()
+
+        // Open binary handle makes release ineligible via lsof
+        let bin_fd = std.sys.Fs.open(std.path.join(candidate.path, "bin/codex"), .Read)?
+        let elig_while_open = codex_release_eligible(candidate.path)
+        std.sys.Fs.close(move bin_fd)?
+        assert !elig_while_open
+
+        // Holding install.lock skips deletion
+        let lock_fd = codex_release_lock(candidate.path)
+        assert lock_fd >= 0i32
+        let locked = remove_mac_candidate(candidate, root, [])
+        mac_flock_close(lock_fd)
+        assert locked.starts_with("Skipped")
+
+        // Changing auto-update-version skips deletion
+        write_fixture_text(root, ".codex/packages/standalone/auto-update-version", "0.9.0-$target")?
+        let changed = remove_mac_candidate(candidate, root, [])
+        assert changed.starts_with("Skipped")
+
+        // Restoring auto-update-version allows permanent deletion while preserving current
+        write_fixture_text(root, ".codex/packages/standalone/auto-update-version", "0.10.0-$target")?
+        let deleted = remove_mac_candidate(candidate, root, [])
+        assert deleted == "Deleted permanently"
+        assert !file_exists(candidate.path)
+        assert file_exists(current)
+        let _ = update
+    }
+}
+
+test "mac cleanup large recent log truncation and open files detection" {
+    provide { std.sys.Host, MacBridgeSys } {
+        let root = make_mac_test_root("log")?
+        defer { let _ = try { std.sys.Fs.remove_tree(root)? } catch { _ => () } }
+
+        write_fixture_bytes(root, "Library/Logs/Sample/big.log")?
+        let big = std.path.join(root, "Library/Logs/Sample/big.log")
+        let wfd = std.sys.Fs.open(big, .WriteOnly)?
+        let trunc_ok = try {
+            std.sys.Fs.truncate(wfd, 105u64 * 1024u64 * 1024u64)?
+            true
+        } catch { _ => false }
+        std.sys.Fs.close(move wfd)?
+        assert trunc_ok
+
+        let now = now_unix_secs().to_i64()
+        let current_scan = scan_mac_cleanup(root, false, now, [], false)
+        let .Some(log_item) = find_item_by_path(current_scan.items, big) else {
+            assert false
+            return
+        }
+        assert log_item.removal == .Truncate
+        assert log_item.review
+
+        let emptied = remove_mac_candidate(log_item, root, [])
+        assert emptied == "Emptied log"
+        let .Some(meta_after) = mac_stat_meta(big) else {
+            assert false
+            return
+        }
+        assert meta_after.size == 0u64
+
+        // lsof open files check
+        let open_fd = std.sys.Fs.open(big, .Read)?
+        let live = mac_open_files()
+        std.sys.Fs.close(move open_fd)?
+        let .Some(open_set) = live else {
+            assert false
+            return
+        }
+        assert mac_in_use(big, open_set)
+        assert mac_in_use(root, open_set)
+    }
+}
+
+test "mac cleanup full rules exclusions wallpapers services and noclean" {
+    provide { std.sys.Host, MacBridgeSys } {
+        let root = make_mac_test_root("full")?
+        defer { let _ = try { std.sys.Fs.remove_tree(root)? } catch { _ => () } }
+
+        write_fixture_bytes(root, "Library/Application Support/t3code-v2/Partitions/demo/GPUCache/data")?
+        write_fixture_bytes(root, "Library/Application Support/t3code-v2/Partitions/demo/IndexedDB/data")?
+        write_fixture_bytes(root, "Library/Application Support/Google/Chrome/Profile 1/Service Worker/CacheStorage/asset")?
+        write_fixture_bytes(root, "Library/Application Support/Example/Local State")?
+        write_fixture_bytes(root, "Library/Application Support/Example/Code Cache/data")?
+        write_fixture_bytes(root, "Library/Application Support/Example/Cache/Local Storage/private")?
+        write_fixture_bytes(root, "Library/Application Support/Random/Cache/data")?
+        write_fixture_bytes(root, "Library/Caches/com.example.password-manager/cache")?
+        write_fixture_bytes(root, "Library/Caches/com.example.protected/cache")?
+        write_fixture_bytes(root, "Library/Caches/com.example.inuse/socket")?
+        let fifo_res = run_capturing("/usr/bin/mkfifo", ["-m", "600", std.path.join(root, "Library/Caches/com.example.inuse/pipe")], "")?
+        assert fifo_res.exit_code == 0u8
+
+        write_fixture_bytes(root, "Library/Logs/Sample/app.log.1.gz")?
+        write_fixture_bytes(root, "Library/Logs/Sample/data.gz")?
+        write_fixture_bytes(root, "Library/Developer/Xcode/iOS DeviceSupport/17.0/symbols")?
+        write_fixture_bytes(root, "Library/Developer/Xcode/DeviceInstallDeltas/phone/app")?
+        write_fixture_bytes(root, "Library/Developer/Xcode/TemporaryItems/partial")?
+        write_fixture_bytes(root, "Library/Containers/com.apple.mail/Data/Library/Mail Downloads/12345678-ABCD-1234-BBBB-123456789012/file.pdf")?
+        write_fixture_bytes(root, "Library/Mail/V10/Attachments/file.pdf")?
+        write_fixture_bytes(root, ".conda/pkgs/test.conda")?
+        write_fixture_bytes(root, ".gradle/caches/8.1/data")?
+        write_fixture_bytes(root, "Developer/Example/package.json")?
+        write_fixture_bytes(root, "Developer/Example/node_modules/module.js")?
+        write_fixture_bytes(root, "Developer/Keep/.noclean")?
+        write_fixture_bytes(root, "Developer/Keep/package.json")?
+        write_fixture_bytes(root, "Developer/Keep/dist/bundle.js")?
+        write_fixture_bytes(root, "Library/Mobile Documents/com~apple~CloudDocs/unsynced")?
+
+        let wall = "Library/Application Support/com.apple.wallpaper/"
+        let used = "11111111-2222-3333-4444-555555555555"
+        let unused = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        write_binary_plist(root, "${wall}Store/Index.plist", [
+            ("Provider", "com.apple.wallpaper.choice.aerial"),
+            ("Asset", used.clone()),
+        ])?
+        write_fixture_bytes(root, "${wall}aerials/videos/$used.mov")?
+        write_fixture_bytes(root, "${wall}aerials/videos/$unused.mov")?
+
+        write_binary_plist(root, "Applications/Foo.app/Contents/Info.plist", [
+            ("CFBundleIdentifier", "com.example.foo"),
+            ("CFBundleVersion", "2"),
+        ])?
+        write_binary_plist(root, "Applications/Foo old.app/Contents/Info.plist", [
+            ("CFBundleIdentifier", "com.example.foo"),
+            ("CFBundleVersion", "1"),
+        ])?
+
+        write_binary_plist(root, "Library/LaunchAgents/org.example.missing.plist", [
+            ("Label", "org.example.missing"),
+            ("Program", "/Applications/Missing-Test-993045.app/Contents/MacOS/Missing"),
+        ])?
+        write_binary_plist(root, "Library/LaunchAgents/org.example.external.plist", [
+            ("Label", "org.example.external"),
+            ("Program", "/Volumes/Unplugged/Test.app/Contents/MacOS/Test"),
+        ])?
+        write_binary_plist(root, "Library/LaunchAgents/org.example.existing.plist", [
+            ("Label", "org.example.existing"),
+            ("Program", "$root/Applications/Foo.app/Contents/MacOS/Foo"),
+        ])?
+
+        let future = now_unix_secs().to_i64() + 95i64 * 86400i64
+        let blocked = std.path.join(root, "Library/Caches/com.example.protected/cache")
+        let scan2 = scan_mac_cleanup(root, false, future, [blocked], true)
+        let offered = rel_paths_set(scan2.items, root)
+
+        let expected: [str; 14] = [
+            "Library/Application Support/t3code-v2/Partitions/demo/GPUCache",
+            "Library/Application Support/Google/Chrome/Profile 1/Service Worker/CacheStorage",
+            "Library/Application Support/Example/Code Cache",
+            "Library/Logs/Sample/app.log.1.gz",
+            "Library/Developer/Xcode/iOS DeviceSupport/17.0",
+            "Library/Developer/Xcode/DeviceInstallDeltas/phone",
+            "Library/Developer/Xcode/TemporaryItems/partial",
+            ".conda/pkgs/test.conda",
+            ".gradle/caches/8.1",
+            "Developer/Example/node_modules",
+            "Library/LaunchAgents/org.example.missing.plist",
+            "Applications/Foo old.app",
+            "${wall}aerials/videos/$unused.mov",
+            "Library/Containers/com.apple.mail/Data/Library/Mail Downloads/12345678-ABCD-1234-BBBB-123456789012/file.pdf",
+        ]
+        for p in expected {
+            assert offered.contains(p)
+        }
+
+        let protected_suffixes: [str; 14] = [
+            "inuse",
+            "unsynced",
+            "Example/Cache",
+            "Random/Cache",
+            "com.example.password-manager",
+            "protected",
+            "org.example.external.plist",
+            "org.example.existing.plist",
+            "$used.mov",
+            "Developer/Keep/dist",
+            "Foo.app",
+            "data.gz",
+            "V10/Attachments/file.pdf",
+            "IndexedDB",
+        ]
+        for off in offered.items() {
+            for suf in protected_suffixes {
+                assert off != suf && !off.ends_with("/$suf")
+            }
+        }
+        assert !offered.contains("Library/Caches/com.example.inuse")
+        assert !offered.contains("Library/Caches/com.example.protected")
+
+        for item in scan2.items {
+            if item.group == "Offline website data" {
+                assert item.review && item.removal == .TrashOnly
+            }
+        }
+
+        // Wildcard exclusion
+        let wildcard = "$root/Library/Application Support/t3*/Partitions/*"
+        let excl_scan = scan_mac_cleanup(root, false, future, [wildcard], false)
+        for item in excl_scan.items {
+            assert !item.path.contains("t3code-v2/Partitions")
+        }
+
+        // Adding .noclean after scan blocks removal
+        let .Some(project) = find_item_by_suffix(scan2.items, "Example/node_modules") else {
+            assert false
+            return
+        }
+        write_fixture_bytes(root, "Developer/Example/.noclean")?
+        let refused = remove_mac_candidate(project, root, [])
+        assert refused.starts_with("Skipped")
+    }
+}

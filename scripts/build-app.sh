@@ -7,8 +7,8 @@ BUNDLE_ID="com.osbyrne.MacClean"
 APP_VERSION="${VERSION:-0.12.0}"
 APP_DIR="$ROOT_DIR/$APP_NAME.app"
 INSTALL_DIR="/Applications/$APP_NAME.app"
-BLOOD_VERSION="0.0.22"
-BLOOD_MACOS_SHA256="c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4"
+BLOOD_VERSION="0.0.28"
+BLOOD_MACOS_SHA256="67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
 DO_INSTALL=false
 
 while [[ $# -gt 0 ]]; do
@@ -46,7 +46,7 @@ if [[ -z "$BLOOD_BIN" ]]; then
   BLOOD_BIN="$SDK_DIR/blood"
 fi
 
-echo "Building $APP_NAME $APP_VERSION (Apple Silicon arm64, Blood core + SwiftUI)..."
+echo "Building $APP_NAME $APP_VERSION (Apple Silicon arm64, Blood)..."
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Frameworks" "$APP_DIR/Contents/Resources"
 
@@ -71,33 +71,21 @@ if [[ -f "$UPDATER_DYLIB" ]]; then
   chmod u+w "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
 fi
 
-# Compile Blood core & SwiftUI shell against Apple SDK
+# Compile single Blood binary against Apple SDK
 (
   unset DEVELOPER_DIR SDKROOT CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH NIX_CFLAGS_COMPILE NIX_LDFLAGS MACOSX_DEPLOYMENT_TARGET CC CXX
   export PATH="$(dirname "$BLOOD_BIN"):/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
   export BLOOD_CC=/usr/bin/clang
   export SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
 
-  (cd "$ROOT_DIR/blood" && "$BLOOD_BIN" build macclean.main -o "$APP_DIR/Contents/MacOS/macclean-core")
-
-  /usr/bin/swiftc \
-    -O \
-    -whole-module-optimization \
-    -parse-as-library \
-    -target arm64-apple-macosx14.0 \
-    -sdk "$SDKROOT" \
-    -framework SwiftUI \
-    -framework AppKit \
-    -framework Foundation \
-    "$ROOT_DIR"/macos/*.swift \
-    -o "$APP_DIR/Contents/MacOS/$APP_NAME"
+  (cd "$ROOT_DIR/blood" && "$BLOOD_BIN" build macclean.main -o "$APP_DIR/Contents/MacOS/$APP_NAME")
 )
 
-chmod +x "$APP_DIR/Contents/MacOS/macclean-core" "$APP_DIR/Contents/MacOS/$APP_NAME"
+chmod +x "$APP_DIR/Contents/MacOS/$APP_NAME"
+ln -sf "$APP_NAME" "$APP_DIR/Contents/MacOS/macclean-core"
 
 # Rewrite any accidental /nix/store libiconv references
 for bin in \
-  "$APP_DIR/Contents/MacOS/macclean-core" \
   "$APP_DIR/Contents/MacOS/$APP_NAME" \
   "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"; do
   if [[ -f "$bin" ]]; then
@@ -123,7 +111,6 @@ fi
 if [[ -f "$APP_DIR/Contents/Frameworks/libapp_updater.dylib" ]]; then
   codesign "${sign_args[@]}" "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
 fi
-codesign "${sign_args[@]}" "$APP_DIR/Contents/MacOS/macclean-core"
 codesign "${sign_args[@]}" "$APP_DIR/Contents/MacOS/$APP_NAME"
 codesign "${sign_args[@]}" "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"

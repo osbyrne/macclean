@@ -3,7 +3,7 @@
   fetchurl,
 }:
 let
-  version = "0.0.22";
+  version = "0.0.28";
 in
 stdenv.mkDerivation {
   pname = "blood";
@@ -11,7 +11,7 @@ stdenv.mkDerivation {
 
   src = fetchurl {
     url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-macos-arm64.tar.gz";
-    sha256 = "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4";
+    sha256 = "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1";
   };
 
   sourceRoot = ".";

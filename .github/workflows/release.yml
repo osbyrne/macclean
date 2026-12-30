@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BLOOD_VERSION: "0.0.22"
+  BLOOD_VERSION: "0.0.28"
 
 jobs:
   build-macos:
@@ -29,16 +29,17 @@ jobs:
           mkdir -p target/blood
           ARCHIVE="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}" -o "target/${ARCHIVE}"
-          echo "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  target/${ARCHIVE}" | shasum -a 256 -c -
+          echo "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  target/${ARCHIVE}" | shasum -a 256 -c -
           tar -xzf "target/${ARCHIVE}" -C target/blood
           echo "$PWD/target/blood" >> "$GITHUB_PATH"
 
       - name: Sync portable updater from locked flake revision
         run: ./scripts/sync-updater.sh
 
-      - name: Check & test Blood core
+      - name: Fetch Blood UI packages, check & test
         run: |
           cd blood
+          blood pkg fetch
           blood check
           blood test
 
@@ -49,7 +50,6 @@ jobs:
           VERSION="${TAG#v}"
           VERSION="$VERSION" ./scripts/build-app.sh
           lipo -archs "MacClean.app/Contents/MacOS/MacClean" | grep -qw arm64
-          lipo -archs "MacClean.app/Contents/MacOS/macclean-core" | grep -qw arm64
 
           DMG_NAME="MacClean-${VERSION}.dmg"
           STAGING_DIR="$(mktemp -d)"

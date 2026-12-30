@@ -8,8 +8,14 @@ Package {
         macos: Link {
             c_sources: ["mac/macos_bridge.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["Foundation", "UserNotifications"]
+            frameworks: ["Foundation", "AppKit", "UserNotifications"]
         }
     }
-    deps: [Dep { name: "app_updater", source: .Path { path: "./vendor/app_updater" }, caps: [.Env, .Fs, .Process] }]
+    deps: [
+        Dep { name: "app_updater", source: .Path { path: "./vendor/app_updater" }, caps: [.Env, .Fs, .Process] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
 }

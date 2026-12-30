@@ -1,0 +1,146 @@
+namespace macclean
+
+@derive(Copy, Eq)
+pub enum MacRemoval {
+    Standard
+    TrashOnly
+    Evict
+    Truncate
+}
+
+@derive(Eq)
+pub struct MacCandidate {
+    pub path: str
+    pub group: str
+    pub owner: Option<str> = .None
+    pub review: bool = false
+    pub inode: u64 = 0u64
+    pub device: i32 = 0i32
+    pub modified_secs: i64 = 0i64
+    pub bytes: u64 = 0u64
+    pub fingerprint: u64 = 0u64
+    pub removal: MacRemoval = .Standard
+    pub is_selected: bool = true
+}
+
+pub struct MacInventory {
+    pub items: Vec<MacCandidate> = []
+    pub denied: Vec<str> = []
+    pub protected_access: Option<bool> = .None
+}
+
+pub struct MacManagedEntry {
+    pub label: str
+    pub bytes: u64
+}
+
+pub struct RunningAppInfo {
+    pub bundle_id: str
+    pub name: str
+    pub bundle_path: str
+    pub pid: i32
+    pub is_regular: bool
+}
+
+@derive(Eq)
+pub enum MacMaintenanceOp {
+    EmptyTrash
+    UnifiedLogs
+    Snapshot { date: str }
+    Runtimes { preview: str }
+    Unavailable { preview: str }
+}
+
+pub struct MacCleanupPrefs {
+    pub include_cloud: bool = false
+    pub excluded: Vec<str> = []
+    pub history: Vec<str> = []
+}
+
+pub struct MacCleanSummary {
+    pub removed_count: u64 = 0u64
+    pub skipped_count: u64 = 0u64
+    pub freed_bytes: u64 = 0u64
+    pub status: str = ""
+    pub inventory: MacInventory = MacInventory {}
+}
+
+pub fn mac_candidate_action_title(removal: MacRemoval) -> str {
+    match removal {
+        .Evict => "Remove download only · Keep in iCloud"
+        .Truncate => "Permanently empty log · Keep the file"
+        .TrashOnly => "Delete permanently"
+        .Standard => "Delete permanently"
+    }
+}
+
+pub fn mac_candidate_is_busy(item: MacCandidate, running_bundle_ids: Vec<str>) -> bool {
+    match item.owner {
+        .None => false
+        .Some(owner) => {
+            for app in running_bundle_ids {
+                if app == owner || app.starts_with("$owner.") || owner.starts_with("$app.") {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
+
+pub fn mac_review_note(group: str) -> Option<str> {
+    if group == "Old project output" {
+        return .Some("Check for published or hand-edited files. These folders will be deleted permanently.")
+    }
+    if group == "Offline website data" {
+        return .Some("Websites may stop working offline until you download their data again.")
+    }
+    if group == "Services for missing apps" {
+        return .Some("Only unloaded launch items pointing to a missing local app are shown.")
+    }
+    if group == "Opened Mail attachment copies" {
+        return .Some("Check for edits you made after opening attachments.")
+    }
+    if group == "Old Instruments recordings" {
+        return .Some("Save a copy before removing recordings you still need.")
+    }
+    if group == "Possible leftovers" {
+        return .Some("An unregistered app or an app on another drive may still need these files.")
+    }
+    if group == "Possible leftover settings" {
+        return .Some("Removing preferences can reset an app's settings.")
+    }
+    if group == "Android images outside known devices" {
+        return .Some("Only default local Android device configurations were checked.")
+    }
+    if group == "Unused aerial videos" {
+        return .Some("macOS can download these videos again.")
+    }
+    if group == "iCloud Drive downloads" {
+        return .Some("Only local downloads are removed. Synced files stay in iCloud.")
+    }
+    if group == "Large recent logs" {
+        return .Some("This permanently clears the log contents, including recent diagnostics.")
+    }
+    .None
+}
+
+pub fn mac_maintenance_op_title(op: MacMaintenanceOp) -> str {
+    match op {
+        .UnifiedLogs => "Erase unified logs"
+        .EmptyTrash => "Empty Trash"
+        .Snapshot { date } => "Remove snapshot $date"
+        .Runtimes { .. } => "Remove unused simulator runtimes"
+        .Unavailable { .. } => "Delete unavailable simulators"
+    }
+}
+
+pub fn mac_maintenance_op_warning(op: MacMaintenanceOp) -> str {
+    match op {
+        .UnifiedLogs => "This permanently erases stored system logs and diagnostic history for all users. You cannot undo this."
+        .EmptyTrash => "All items in Finder's Trash, including connected volumes, will be lost."
+        .Snapshot { .. } => "This permanently removes the local restore point. Backup disks are unaffected."
+        .Runtimes { preview } => "Xcode will remove runtimes unused for 60 days. You may need to download them again.\n$preview"
+        .Unavailable { preview } => "Xcode will permanently remove these devices and all their app data.\n$preview"
+    }
+}
