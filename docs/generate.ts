@@ -1,10 +1,10 @@
-import { transformFileSync } from "@babel/core";
+import { transformFileSync, type PluginItem } from "@babel/core";
 import plugin, { type Rule } from "@stylexjs/babel-plugin";
 import * as stylex from "@stylexjs/stylex";
 import type * as Sheet from "./styles";
 
 const result = transformFileSync("styles.ts", {
-  plugins: [[plugin, { dev: false, runtimeInjection: false }]],
+  plugins: [[plugin, { dev: false, runtimeInjection: false }] as unknown as PluginItem],
 });
 if (!result?.code) throw new Error("StyleX compilation failed");
 const { stylex: rules } = result.metadata as { stylex?: Rule[] };
