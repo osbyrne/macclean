@@ -54,7 +54,7 @@ pub enum ActiveModal {
     ConfirmClean
     ExcludeRepo { repo_idx: u64 }
     Update
-    MaintenanceConfirm { op: MacMaintenanceOp }
+    MaintenanceConfirm { ops: Vec<MacMaintenanceOp>, skipped: Vec<str> }
     QuitApp { app: RunningAppInfo, force: bool }
 }
 
@@ -125,9 +125,9 @@ pub enum BgJob {
     CheckUpdates { manual: bool, config: AppConfig, config_path: str, channel: app_updater.InstallChannel }
     InstallUpdate { release: UpdateReleaseInfo }
     LoadNixUpdate
-    SimPreview { runtimes: bool }
+    ReviewMaintenance { tasks: Vec<MacMaintenanceTask> }
     ListSnapshots
-    RunMaintenance { op: MacMaintenanceOp }
+    RunMaintenance { ops: Vec<MacMaintenanceOp>, skipped: Vec<str> }
     MeasureManaged { home: str }
     QuitApp { app: RunningAppInfo, force: bool, home: str, mac_excluded: Vec<str>, mac_include_cloud: bool }
     Shutdown
@@ -161,9 +161,9 @@ pub enum BgResult {
     }
     InstallUpdateDone { release: UpdateReleaseInfo, restarting: bool, error: Option<str> }
     NixUpdateLoaded { info: NixUpdateInfo }
-    SimPreviewDone { runtimes: bool, preview: str }
+    MaintenanceReviewed { ops: Vec<MacMaintenanceOp>, skipped: Vec<str> }
     SnapshotsDone { snapshots: Vec<str>, message: str }
-    MaintenanceDone { title: str, result: str }
+    MaintenanceDone { results: Vec<str>, skipped: Vec<str> }
     ManagedSizesDone { entries: Vec<MacManagedEntry> }
     QuitAppDone {
         app: RunningAppInfo
@@ -215,6 +215,7 @@ pub struct UiState {
     pub expanded_mac_groups: Vec<str> = []
 
     pub snapshots: Vec<str> = []
+    pub selected_maintenance: Vec<MacMaintenanceTask> = []
     pub maintenance_message: str = ""
     pub managed_storage: Vec<MacManagedEntry> = []
     pub exclusion_pattern_input: str = ""
@@ -269,9 +270,9 @@ pub enum UiMsg {
     RequestQuitApp { app: RunningAppInfo }
     ConfirmQuitApp
     ToggleMaintenanceExpanded
-    ReviewSimRuntimes
-    ReviewSimUnavailable
-    RequestMaintenance { op: MacMaintenanceOp }
+    ToggleMaintenanceSelection
+    ToggleMaintenanceTask { task: MacMaintenanceTask }
+    ReviewMaintenance
     ConfirmMaintenance
     ListSnapshots
     // Settings messages
@@ -538,6 +539,21 @@ pub fn check_state_from_counts(selected: u64, total: u64) -> ui.kit.CheckState {
     if total == 0u64 || selected == 0u64 { return .Unchecked }
     if selected >= total { return .Checked }
     .Indeterminate
+}
+
+pub fn ui_maintenance_tasks(snapshots: Vec<str>) -> Vec<MacMaintenanceTask> {
+    let tasks: Vec<MacMaintenanceTask> = [.Runtimes, .Unavailable, .UnifiedLogs, .EmptyTrash]
+    for date in snapshots {
+        tasks.push(.Snapshot { date: date.clone() })
+    }
+    tasks
+}
+
+pub fn ui_maintenance_task_selected(state: UiState, task: MacMaintenanceTask) -> bool {
+    for selected in state.selected_maintenance {
+        if selected == task { return true }
+    }
+    false
 }
 
 pub fn ui_repo_check_state(repo: RepoGroup) -> ui.kit.CheckState {
@@ -1221,26 +1237,49 @@ pub fn handle_ui_msg(
         .ToggleMaintenanceExpanded => {
             state.is_maintenance_expanded = !state.is_maintenance_expanded
         }
-        .ReviewSimRuntimes => {
-            if !state.is_mac_busy {
-                state.is_mac_busy = true
-                queue_bg_job(mut state, .SimPreview { runtimes: true })
+        .ToggleMaintenanceSelection => {
+            if state.is_mac_busy { return }
+            let tasks = ui_maintenance_tasks(state.snapshots)
+            if state.selected_maintenance.len() == tasks.len() {
+                state.selected_maintenance.clear()
+            } else {
+                state.selected_maintenance = tasks
             }
         }
-        .ReviewSimUnavailable => {
-            if !state.is_mac_busy {
-                state.is_mac_busy = true
-                queue_bg_job(mut state, .SimPreview { runtimes: false })
+        .ToggleMaintenanceTask { task } => {
+            if state.is_mac_busy { return }
+            let next: Vec<MacMaintenanceTask> = []
+            let was_selected = ui_maintenance_task_selected(state, task)
+            for item in state.selected_maintenance {
+                if item != task {
+                    next.push(item.clone())
+                }
             }
+            if !was_selected {
+                next.push(task)
+            }
+            state.selected_maintenance = next
         }
-        .RequestMaintenance { op } => {
-            state.active_modal = .MaintenanceConfirm { op }
+        .ReviewMaintenance => {
+            if state.is_mac_busy || state.selected_maintenance.is_empty() { return }
+            state.is_mac_busy = true
+            state.maintenance_message = ""
+            let tasks: Vec<MacMaintenanceTask> = []
+            for task in ui_maintenance_tasks(state.snapshots) {
+                if ui_maintenance_task_selected(state, task) {
+                    tasks.push(task.clone())
+                }
+            }
+            queue_bg_job(mut state, .ReviewMaintenance { tasks })
         }
         .ConfirmMaintenance => {
-            if state.active_modal.clone() is .MaintenanceConfirm { op } {
+            if state.is_mac_busy { return }
+            if state.active_modal.clone() is .MaintenanceConfirm { ops, skipped } {
+                if ops.is_empty() { return }
                 state.active_modal = .None
                 state.is_mac_busy = true
-                queue_bg_job(mut state, .RunMaintenance { op: op.clone() })
+                state.selected_maintenance.clear()
+                queue_bg_job(mut state, .RunMaintenance { ops, skipped })
             }
         }
         .ListSnapshots => {
@@ -1578,29 +1617,37 @@ pub fn apply_bg_result(mut state: UiState, move result: BgResult) needs { MacApp
         .NixUpdateLoaded { info } => {
             state.nix_update = .Some(info)
         }
-        .SimPreviewDone { runtimes, preview } => {
+        .MaintenanceReviewed { ops, skipped } => {
             state.is_mac_busy = false
-            state.maintenance_message = preview.clone()
-            if mac_maintenance_can_remove(preview) {
-                let op: MacMaintenanceOp = if runtimes {
-                    .Runtimes { preview }
-                } else {
-                    .Unavailable { preview }
-                }
-                state.active_modal = .MaintenanceConfirm { op }
+            state.maintenance_message = std.text.join(skipped, "\n")
+            if !ops.is_empty() {
+                state.active_modal = .MaintenanceConfirm { ops, skipped }
             }
         }
         .SnapshotsDone { snapshots, message } => {
             state.is_mac_busy = false
             state.snapshots = snapshots
+            let selected: Vec<MacMaintenanceTask> = []
+            for task in ui_maintenance_tasks(state.snapshots) {
+                if ui_maintenance_task_selected(state, task) {
+                    selected.push(task.clone())
+                }
+            }
+            state.selected_maintenance = selected
             state.maintenance_message = message
         }
-        .MaintenanceDone { title, result } => {
+        .MaintenanceDone { results, skipped } => {
             state.is_mac_busy = false
-            state.maintenance_message = result.clone()
             state.snapshots.clear()
-            let next_hist: Vec<str> = ["$title · $result"]
-            let max_keep = std.num.min(state.mac_prefs.history.len(), 499u64)
+            let report: Vec<str> = []
+            let next_hist: Vec<str> = []
+            for result in results {
+                report.push(result.clone())
+                if next_hist.len() < 500u64 { next_hist.push(result.clone()) }
+            }
+            for note in skipped { report.push(note.clone()) }
+            state.maintenance_message = std.text.join(report, "\n")
+            let max_keep = std.num.min(state.mac_prefs.history.len(), 500u64 - next_hist.len())
             for i in 0..max_keep {
                 next_hist.push(state.mac_prefs.history[i].clone())
             }
@@ -1838,17 +1885,42 @@ pub fn execute_worker_job(
         .LoadNixUpdate => {
             .NixUpdateLoaded { info: detect_nix_update() }
         }
-        .SimPreview { runtimes } => {
-            .SimPreviewDone { runtimes, preview: mac_maintenance_simulator_preview(runtimes) }
+        .ReviewMaintenance { tasks } => {
+            let ops: Vec<MacMaintenanceOp> = []
+            let skipped: Vec<str> = []
+            for task in tasks {
+                let op: MacMaintenanceOp = match task {
+                    .Runtimes => .Runtimes { preview: mac_maintenance_simulator_preview(true) }
+                    .Unavailable => .Unavailable { preview: mac_maintenance_simulator_preview(false) }
+                    .UnifiedLogs => .UnifiedLogs
+                    .EmptyTrash => .EmptyTrash
+                    .Snapshot { date } => .Snapshot { date: date.clone() }
+                }
+                match op {
+                    .Runtimes { preview } | .Unavailable { preview } => {
+                        if !mac_maintenance_can_remove(preview) {
+                            skipped.push("${mac_maintenance_op_title(op)} · $preview")
+                            continue
+                        }
+                    }
+                    _ => ()
+                }
+                ops.push(op)
+            }
+            .MaintenanceReviewed { ops, skipped }
         }
         .ListSnapshots => {
             let (snaps, msg) = mac_maintenance_list_snapshots()
             .SnapshotsDone { snapshots: snaps, message: msg }
         }
-        .RunMaintenance { op } => {
-            let title = mac_maintenance_op_title(op)
-            let result = mac_maintenance_perform(op)
-            .MaintenanceDone { title, result }
+        .RunMaintenance { ops, skipped } => {
+            let results: Vec<str> = []
+            for op in ops {
+                let title = mac_maintenance_op_title(op)
+                let result = mac_maintenance_perform(op)
+                results.push("$title · $result")
+            }
+            .MaintenanceDone { results, skipped }
         }
         .MeasureManaged { home } => {
             .ManagedSizesDone { entries: mac_maintenance_managed_sizes(home) }

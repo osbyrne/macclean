@@ -207,6 +207,45 @@ test "tri-state checkbox transitions across root, repos, system, mac cleanup sec
     assert ac == 0u64 && sc == 0u64 && mc == 0u64
 }
 
+test "maintenance selections queue review before permanent removal" {
+    provide { std.sys.Host, ui.desktop.Host.Memory, MacAppSys } {
+        let state = UiState {}
+        let cmds = ui.Cmds.new<UiMsg>()
+        let snapshot: MacMaintenanceTask = .Snapshot { date: "2026-12-30-120000" }
+        state.snapshots = ["2026-12-30-120000"]
+        handle_ui_msg(mut state, .ToggleMaintenanceTask { task: .EmptyTrash }, mut cmds)
+        assert ui_maintenance_task_selected(state, .EmptyTrash)
+        assert state.outbox.is_empty()
+
+        handle_ui_msg(mut state, .ToggleMaintenanceSelection, mut cmds)
+        assert state.selected_maintenance.len() == 5u64
+        assert ui_maintenance_task_selected(state, snapshot)
+        handle_ui_msg(mut state, .ToggleMaintenanceSelection, mut cmds)
+        assert state.selected_maintenance.is_empty()
+
+        handle_ui_msg(mut state, .ToggleMaintenanceTask { task: snapshot.clone() }, mut cmds)
+        handle_ui_msg(mut state, .ToggleMaintenanceTask { task: .EmptyTrash }, mut cmds)
+        apply_bg_result(mut state, .SnapshotsDone { snapshots: [], message: "" })
+        assert !ui_maintenance_task_selected(state, snapshot)
+        handle_ui_msg(mut state, .ReviewMaintenance, mut cmds)
+        assert state.outbox.len() == 1u64
+        assert state.outbox[0] is .ReviewMaintenance { .. }
+        handle_ui_msg(mut state, .ConfirmMaintenance, mut cmds)
+        assert state.outbox.len() == 1u64
+
+        apply_bg_result(mut state, .MaintenanceReviewed { ops: [.EmptyTrash], skipped: [] })
+        handle_ui_msg(mut state, .CloseModal, mut cmds)
+        assert ui_maintenance_task_selected(state, .EmptyTrash)
+        assert state.outbox.len() == 1u64
+
+        apply_bg_result(mut state, .MaintenanceReviewed { ops: [.EmptyTrash], skipped: [] })
+        handle_ui_msg(mut state, .ConfirmMaintenance, mut cmds)
+        assert state.outbox.len() == 2u64
+        assert state.outbox[1] is .RunMaintenance { .. }
+        assert state.selected_maintenance.is_empty()
+    }
+}
+
 test "headless draw renders main screen, settings modal, and dialogs without panics or layout errors" {
     provide { ui.desktop.Host.Memory } {
         let state = build_sample_ui_state()
@@ -214,6 +253,7 @@ test "headless draw renders main screen, settings modal, and dialogs without pan
         state.expanded_mac_groups.push("Browsers")
         state.is_maintenance_expanded = true
         state.snapshots.push("2026-12-30-120000")
+        state.selected_maintenance.push(.EmptyTrash)
 
         let w = ui.Scene.open<UiMsg>(2048u64, 920.0, 680.0)
         let sh = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -272,7 +312,7 @@ test "headless draw renders main screen, settings modal, and dialogs without pan
         assert w.slab.shown.presented.len() > 25u64
 
         // 7. Maintenance Confirm modal
-        state.active_modal = .MaintenanceConfirm { op: .EmptyTrash }
+        state.active_modal = .MaintenanceConfirm { ops: [.EmptyTrash, .UnifiedLogs], skipped: [] }
         w.invalidate()
         let _ = w.step_with(state, mut sh, text, draw_macclean)
         assert w.slab.shown.presented.len() > 20u64

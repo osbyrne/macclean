@@ -43,6 +43,15 @@ pub struct RunningAppInfo {
 }
 
 @derive(Eq)
+pub enum MacMaintenanceTask {
+    Runtimes
+    Unavailable
+    UnifiedLogs
+    EmptyTrash
+    Snapshot { date: str }
+}
+
+@derive(Eq)
 pub enum MacMaintenanceOp {
     EmptyTrash
     UnifiedLogs
@@ -137,7 +146,7 @@ pub fn mac_maintenance_op_title(op: MacMaintenanceOp) -> str {
 
 pub fn mac_maintenance_op_warning(op: MacMaintenanceOp) -> str {
     match op {
-        .UnifiedLogs => "This permanently erases stored system logs and diagnostic history for all users. You cannot undo this."
+        .UnifiedLogs => "This permanently erases stored system logs and diagnostic history for all users. Administrator authorization is required."
         .EmptyTrash => "All items in Finder's Trash, including connected volumes, will be lost."
         .Snapshot { .. } => "This permanently removes the local restore point. Backup disks are unaffected."
         .Runtimes { preview } => "Xcode will remove runtimes unused for 60 days. You may need to download them again.\n$preview"

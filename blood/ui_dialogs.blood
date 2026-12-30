@@ -383,12 +383,27 @@ fn draw_update_footer_actions(state: UiState, release_url: str, mut v: ui.View<U
 // Maintenance Confirm Modal
 // =========================================================================
 
-pub fn draw_maintenance_confirm_modal(op: MacMaintenanceOp, mut v: ui.View<UiMsg>) {
-    draw_modal_shell(mut v, "maint_confirm_modal", 480.0) { mut v =>
+pub fn draw_maintenance_confirm_modal(ops: Vec<MacMaintenanceOp>, skipped: Vec<str>, mut v: ui.View<UiMsg>) {
+    draw_modal_shell(mut v, "maint_confirm_modal", 540.0) { mut v =>
         let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
+        let op_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
         let w_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
-        v.text("title", "${mac_maintenance_op_title(op)}?", t_st)
-        v.text("warn", mac_maintenance_op_warning(op), w_st)
+        v.text("title", "Review system maintenance", t_st)
+        v.scroll("items_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 220.0 } }) { mut v =>
+            v.col("items", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                for i in 0..ops.len() {
+                    let op = ops[i]
+                    v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                        v.text_box("task", mac_maintenance_op_title(op), .Fill, .Hug, op_st)
+                        v.text_box("warning", mac_maintenance_op_warning(op), .Fill, .Hug, w_st)
+                    }
+                }
+                if !skipped.is_empty() {
+                    v.text("skipped_title", "Skipped", op_st)
+                    v.text_box("skipped", std.text.join(skipped, "\n"), .Fill, .Hug, w_st)
+                }
+            }
+        }
         v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
             draw_mc_small_btn(mut v, "cancel", "Cancel", false, false, .CloseModal)

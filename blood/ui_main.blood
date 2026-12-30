@@ -350,7 +350,7 @@ pub fn draw_macclean(state: UiState, mut v: ui.View<UiMsg>) {
             .ConfirmClean => draw_confirm_clean_modal(state, mut v)
             .ExcludeRepo { repo_idx } => draw_exclude_repo_modal(state, repo_idx, mut v)
             .Update => draw_update_modal(state, mut v)
-            .MaintenanceConfirm { op } => draw_maintenance_confirm_modal(op, mut v)
+            .MaintenanceConfirm { ops, skipped } => draw_maintenance_confirm_modal(ops, skipped, mut v)
             .QuitApp { app, force } => draw_quit_app_modal(app, force, mut v)
         }
     }
@@ -1036,6 +1036,8 @@ fn draw_mac_item_row(state: UiState, item_idx: u64, mut v: ui.View<UiMsg>) {
 }
 
 fn draw_maintenance_dropdown(state: UiState, mut v: ui.View<UiMsg>) {
+    let selected = state.selected_maintenance.len()
+    let check = check_state_from_counts(selected, ui_maintenance_tasks(state.snapshots).len())
     v.col("maint_section", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         let hdr_st = v.style(ui.Style {
             pad: ui.Insets { left: 32.0, top: 9.0, right: 14.0, bottom: 9.0 }
@@ -1043,6 +1045,7 @@ fn draw_maintenance_dropdown(state: UiState, mut v: ui.View<UiMsg>) {
         })
         v.row("maint_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
             draw_mc_chevron(mut v, "mchev", state.is_maintenance_expanded, .ToggleMaintenanceExpanded)
+            draw_mc_tri_checkbox(mut v, "mchk", check, state.is_mac_busy, .ToggleMaintenanceSelection)
             let t_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(mc_text()) })
             v.text("mtitle", "System Maintenance", t_st)
             v.spacer("msp", .Fill, .Fixed { pt: 1.0 })
@@ -1050,51 +1053,30 @@ fn draw_maintenance_dropdown(state: UiState, mut v: ui.View<UiMsg>) {
         v.on_click(.ToggleMaintenanceExpanded)
 
         if state.is_maintenance_expanded {
-            let body_st = v.style(ui.Style { pad: ui.Insets { left: 68.0, top: 6.0, right: 14.0, bottom: 14.0 } })
+            let body_st = v.style(ui.Style { pad: ui.Insets { left: 60.0, top: 6.0, right: 14.0, bottom: 14.0 } })
             let head_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(mc_muted()) })
             let desc_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_subtle()) })
-            v.col("maint_body", ui.Box { style: body_st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-                // Xcode simulators
-                v.col("sim_grp", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                    v.text("sh", "Xcode simulators", head_st)
-                    v.row("sbtns", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                        draw_mc_small_btn(mut v, "sim_rt", "Review runtimes unused for 60 days...", false, state.is_mac_busy, .ReviewSimRuntimes)
-                        draw_mc_small_btn(mut v, "sim_unav", "Review unavailable simulators...", false, state.is_mac_busy, .ReviewSimUnavailable)
+            v.col("maint_body", ui.Box { style: body_st, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                draw_maintenance_task(state, "sim_rt", "Remove simulator runtimes unused for 60 days", .Runtimes, mut v)
+                draw_maintenance_task(state, "sim_unav", "Delete unavailable simulators", .Unavailable, mut v)
+                draw_maintenance_task(state, "erase_logs", "Erase unified logs", .UnifiedLogs, mut v)
+                draw_maintenance_task(state, "empty_trash", "Empty Trash", .EmptyTrash, mut v)
+                draw_mc_divider(mut v, "snap_div", 0.0)
+                v.text("tmh", "Local Time Machine snapshots", head_st)
+                v.text("tmd", "Removing a snapshot permanently removes that local restore point. Backup disks are unaffected.", desc_st)
+                for si in 0..state.snapshots.len() {
+                    let date = state.snapshots[si]
+                    v.col_ix(si, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        draw_maintenance_task(state, "snapshot", date, .Snapshot { date: date.clone() }, mut v)
                     }
                 }
-                draw_mc_divider(mut v, "md1", 0.0)
-                // Unified logs
-                v.col("logs_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                    v.text("lh", "Unified logs", head_st)
-                    v.text("ld", "Erases stored diagnostic history for all users. Requires administrator authorization.", desc_st)
-                    draw_mc_ghost_btn(mut v, "erase_logs", "Erase unified logs...", mc_red_text(), state.is_mac_busy, .RequestMaintenance { op: .UnifiedLogs })
-                }
-                draw_mc_divider(mut v, "md2", 0.0)
-                // Trash
-                v.col("trash_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                    v.text("th", "Trash", head_st)
-                    v.text("td", "Emptying Finder's Trash permanently deletes all trashed files, including those on connected volumes.", desc_st)
-                    draw_mc_ghost_btn(mut v, "empty_trash", "Empty Trash...", mc_red_text(), state.is_mac_busy, .RequestMaintenance { op: .EmptyTrash })
-                }
-                draw_mc_divider(mut v, "md3", 0.0)
-                // Local Time Machine snapshots
-                v.col("tm_grp", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                    v.text("tmh", "Local Time Machine snapshots", head_st)
-                    v.text("tmd", "Removing a snapshot permanently removes that local restore point. Backup disks are unaffected.", desc_st)
-                    for si in 0..state.snapshots.len() {
-                        let snap = state.snapshots[si]
-                        v.row_ix(si, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                            let s_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(mc_text()) })
-                            v.text("sdate", snap, s_st)
-                            v.spacer("ssp", .Fill, .Fixed { pt: 1.0 })
-                            draw_mc_ghost_btn(mut v, "srm", "Remove...", mc_red_text(), state.is_mac_busy, .RequestMaintenance { op: .Snapshot { date: snap.clone() } })
-                        }
-                    }
+                v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     draw_mc_small_btn(mut v, "list_snaps", "List snapshots", false, state.is_mac_busy, .ListSnapshots)
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    draw_mc_small_btn(mut v, "review", "Review selected", true, state.is_mac_busy || selected == 0u64, .ReviewMaintenance)
                 }
 
                 if !state.maintenance_message.is_empty() {
-                    draw_mc_divider(mut v, "md4", 0.0)
                     let out_st = v.style(ui.Style {
                         font: ui.Font.sized(11.5, ui.FACE_MONO)
                         color: .Some(mc_muted())
@@ -1104,10 +1086,23 @@ fn draw_maintenance_dropdown(state: UiState, mut v: ui.View<UiMsg>) {
                         radius: 6.0
                         pad: ui.Insets.all(8.0)
                     })
-                    v.text("mmsg", state.maintenance_message, out_st)
+                    v.text_box("mmsg", state.maintenance_message, .Fill, .Hug, out_st)
                 }
             }
         }
+    }
+}
+
+fn draw_maintenance_task(state: UiState, key: str, label: str, task: MacMaintenanceTask, mut v: ui.View<UiMsg>) {
+    let check: ui.kit.CheckState = if ui_maintenance_task_selected(state, task) { .Checked } else { .Unchecked }
+    let row_st = v.style(ui.Style { hover_bg: .Some(mc_row_hover()) })
+    v.row(key, ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        draw_mc_tri_checkbox(mut v, "check", check, state.is_mac_busy, .ToggleMaintenanceTask { task: task.clone() })
+        let label_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text()) })
+        v.text_box("label", label, .Fill, .Hug, label_st)
+    }
+    if !state.is_mac_busy {
+        v.on_click(.ToggleMaintenanceTask { task: task.clone() })
     }
 }
 
