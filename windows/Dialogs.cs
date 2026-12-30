@@ -537,13 +537,13 @@ internal static class Dialogs
         SyncUpdateControls();
         win.UpdateUiChanged += SyncUpdateControls;
 
-        dialog.PrimaryButtonClick += (_, args) =>
+        dialog.PrimaryButtonClick += (sender, args) =>
         {
             if (!win.CanSelfInstallUpdate) return;
             args.Cancel = true;
             _ = win.StartUpdateInstallAsync();
         };
-        dialog.CloseButtonClick += (_, args) =>
+        dialog.CloseButtonClick += (sender, args) =>
         {
             if (win.UpdatePhase != "downloading") return;
             args.Cancel = true;
