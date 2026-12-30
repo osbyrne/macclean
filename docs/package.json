@@ -9,14 +9,14 @@
     "deploy": "bun run build && alchemy deploy --stage prod --yes"
   },
   "dependencies": {
-    "effect": "^4.2.1"
+    "effect": "^4.2.2"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
     "@alchemy.run/github": "2.0.0-beta.88",
-    "@babel/core": "7",
-    "@effect/platform-bun": "~4.2.0",
-    "@effect/platform-node": "~4.2.0",
+    "@babel/core": "8",
+    "@effect/platform-bun": "~4.2.2",
+    "@effect/platform-node": "~4.2.2",
     "@stylexjs/babel-plugin": "^0.19.2",
     "@stylexjs/stylex": "^0.19.2",
     "@types/babel__core": "^7.20.5",
