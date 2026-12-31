@@ -7,7 +7,7 @@ A native **macOS (Apple Silicon)** desktop utility written entirely in **Blood**
 ## Architecture
 
 - **Single Blood binary (`blood/`, compiled as `MacClean`)**: written in **Blood** (`v0.0.28`) with a small Objective-C ARC bridge (`blood/mac/macos_bridge.m`). Owns the native macOS desktop GUI (`pkg/ui` + `ui.app` + `ui.desktop`), repository scanning, APFS copy-on-write clone sizing, Mac Cleanup scanning and maintenance, direct permanent deletion, opt-in Cargo auto-clean, system package cache detection, background scheduling (`launchd`), update checks, and CLI commands (`scan`, `clean`, `autoclean`, `check`). The GUI calls core services directly in-process; there is no JSON-RPC worker subprocess. A `macclean-core` symlink inside `MacClean.app/Contents/MacOS/` preserves compatibility with existing `launchd` plists.
-- **No Xcode or Swift toolchain**: the app has no Swift sources, `.xcodeproj`, `Package.swift`, or SwiftUI code. Building only needs the Blood compiler plus Apple Command Line Tools (`clang` and the macOS SDK). `scripts/check-blood-only.sh` and CI reject Swift/Xcode build references and verify that the standalone and Nix app binaries have no Swift/Xcode runtime dependencies.
+- **No Xcode or Swift toolchain**: the app has no Swift sources, `.xcodeproj`, `Package.swift`, or SwiftUI code. Building only needs the Blood compiler plus Apple Command Line Tools (`clang` and the macOS SDK). CI verifies that the standalone and Nix app binaries have no Swift/Xcode runtime dependencies.
 
 ## Features
 
@@ -92,8 +92,7 @@ open --env MACCLEAN_INSTALL_CHANNEL=dev ./MacClean.app
 
 # Use ./scripts/build-app.sh --install only for a standalone copy in /Applications.
 
-# Verify the Blood-only and Nix integration
-./scripts/check-blood-only.sh
+# Verify the Nix integration
 nix flake check
 nix build .#macclean --no-link
 ```

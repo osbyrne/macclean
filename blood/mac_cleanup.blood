@@ -358,7 +358,7 @@ pub fn clean_mac_candidates(
         report_clean_progress(progress, already_done + new_entries.len(), progress_total, "Processed ${path_file_name(item.path)}")
     }
 
-    // Prepend newest entries in reverse order (matching Swift history.insert(..., at: 0))
+    // Newest entries first, then older history, capped at 500 entries
     let combined_history: Vec<str> = []
     let k = new_entries.len()
     while k > 0u64 {

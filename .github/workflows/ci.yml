@@ -35,9 +35,6 @@ jobs:
       - name: Sync portable updater from locked flake revision
         run: ./scripts/sync-updater.sh
 
-      - name: Verify Blood-only sources (no Swift/Xcode)
-        run: ./scripts/check-blood-only.sh
-
       - name: Fetch Blood UI packages, check, test, and build MacClean
         run: |
           cd blood

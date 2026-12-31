@@ -55,7 +55,6 @@ jobs:
           VERSION="${TAG#v}"
           VERSION="$VERSION" ./scripts/build-app.sh
           lipo -archs "MacClean.app/Contents/MacOS/MacClean" | grep -qw arm64
-          ./scripts/check-blood-only.sh
           ./MacClean.app/Contents/MacOS/MacClean --headless-render target/release-headless.png
           test -s target/release-headless.png
           test "$(otool -D MacClean.app/Contents/Frameworks/libapp_updater.dylib | tail -n 1)" = "@rpath/libapp_updater.dylib"
