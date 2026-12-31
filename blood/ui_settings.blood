@@ -199,26 +199,41 @@ fn draw_watched_folders_section(state: UiState, mut v: ui.View<UiMsg>) {
 
 fn draw_thresholds_section(state: UiState, mut v: ui.View<UiMsg>) {
     let fields: [ThresholdField; 6] = [.Js, .Rust, .Android, .Swift, .Python, .NixGc]
-    let presets: [u64; 4] = [7u64, 14u64, 30u64, 90u64]
     draw_settings_section_card(mut v, "sec_thresholds", "Age Thresholds", .None) { mut v =>
         for fi in 0..6u64 {
             let field = fields[fi]
-            let days = ui_threshold_value(state.config, field)
-            v.row_ix(fi, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let valid = ui_threshold_input_valid(state, field)
+            v.row_ix(fi, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 let lbl_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(mc_text()) })
                 v.text("lbl", threshold_field_label(field), lbl_st)
                 v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                for pi in 0..4u64 {
-                    let p = presets[pi]
-                    draw_mc_small_btn(mut v, "p_$p", "${p}d", days == p, false, .SetThreshold { field, days: p })
-                }
-                draw_mc_small_btn(mut v, "dec", "-", false, days <= 1u64, .StepThreshold { field, delta: -1i64 })
-                let val_st = v.style(ui.Style {
-                    font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_MEDIUM, explicit_face: true, align: .Center, tabular_digits: true }
-                    color: .Some(mc_text())
+                let in_st = v.style(ui.Style {
+                    font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_MEDIUM, explicit_face: true, tabular_digits: true }
+                    bg: .Some(mc_sunken_bg())
+                    color: .Some(if valid { mc_text() } else { mc_red_text() })
+                    border_w: 1.0
+                    border: .Some(if valid { mc_border() } else { mc_red_text() })
+                    radius: 6.0
+                    pad: ui.Insets.xy(8.0, 4.0)
                 })
-                v.text_box("val", "${days}d", .Fixed { pt: 40.0 }, .Hug, val_st)
-                draw_mc_small_btn(mut v, "inc", "+", false, days >= 365u64, .StepThreshold { field, delta: 1i64 })
+                v.field(
+                    "days_in",
+                    "1–365",
+                    ui_threshold_input_text(state, field),
+                    ui.FieldSpec { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 26.0 }, style: in_st },
+                    |move txt| .SetThresholdInput { field, text: txt },
+                )
+                v.describe_label("${threshold_field_label(field)} age threshold in days")
+                v.on_key(.Enter, ui.Mods {}, .CommitThresholdInput { field })
+                v.on_input_masked(ui.InputMask.focus_change(), |move e| {
+                    if e.kind is .Blur {
+                        .Send(.CommitThresholdInput { field })
+                    } else {
+                        .Pass
+                    }
+                })
+                let unit_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+                v.text("unit", "days", unit_st)
             }
         }
     }

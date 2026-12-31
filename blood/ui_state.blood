@@ -48,6 +48,18 @@ pub fn threshold_field_label(field: ThresholdField) -> str {
     }
 }
 
+pub const THRESHOLD_MIN_DAYS: u64 = 1u64
+pub const THRESHOLD_MAX_DAYS: u64 = 365u64
+
+/// Text being typed into one Age Thresholds day-count field. That field shows the draft in place
+/// of the saved value until Enter or losing focus commits it, so text such as `0`, `400` or
+/// `007` can be typed without changing the saved threshold.
+@derive(Eq)
+pub struct ThresholdInput {
+    pub field: ThresholdField
+    pub text: str
+}
+
 pub enum ActiveModal {
     None
     Settings
@@ -219,6 +231,7 @@ pub struct UiState {
     pub maintenance_message: str = ""
     pub managed_storage: Vec<MacManagedEntry> = []
     pub exclusion_pattern_input: str = ""
+    pub threshold_input: Option<ThresholdInput> = .None
 
     pub low_disk_banner_dismissed: bool = false
     pub active_modal: ActiveModal = .None
@@ -279,8 +292,8 @@ pub enum UiMsg {
     ChooseWatchedFolders
     AddWatchedFolderPath { path: str }
     RemoveWatchedFolder { path: str }
-    SetThreshold { field: ThresholdField, days: u64 }
-    StepThreshold { field: ThresholdField, delta: i64 }
+    SetThresholdInput { field: ThresholdField, text: str }
+    CommitThresholdInput { field: ThresholdField }
     ToggleAutoCargo
     SetAutoCargoInterval { days: u64 }
     ToggleIncludeCloud
@@ -824,6 +837,58 @@ pub fn ui_threshold_value(cfg: AppConfig, field: ThresholdField) -> u64 {
     }
 }
 
+/// Text shown in the day-count field for `field`: what the user is typing, or else the saved value.
+pub fn ui_threshold_input_text(state: UiState, field: ThresholdField) -> str {
+    if state.threshold_input is .Some(input) && input.field == field {
+        return input.text.clone()
+    }
+    "${ui_threshold_value(state.config, field)}"
+}
+
+/// Whether the day-count field for `field` holds a whole number of days from 1 to 365.
+pub fn ui_threshold_input_valid(state: UiState, field: ThresholdField) -> bool {
+    threshold_input_days(ui_threshold_input_text(state, field)) is .Some(_)
+}
+
+/// The day count `text` stands for, or `.None` when it is empty, not a number, or outside 1..=365.
+pub fn threshold_input_days(text: str) -> Option<u64> {
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(text)?) } catch { _ => .None }
+    if parsed is .Some(days) && days >= THRESHOLD_MIN_DAYS && days <= THRESHOLD_MAX_DAYS {
+        return .Some(days)
+    }
+    .None
+}
+
+/// The ASCII digits in `text`: a day-count field drops every other character.
+fn threshold_input_digits(text: str) -> str {
+    let out: str = ""
+    for i in 0..text.len() {
+        let ch = std.text.byte(text, i)
+        if mac_is_ascii_digit(ch) {
+            std.text.push_byte(mut out, ch)
+        }
+    }
+    out
+}
+
+/// Saves the day count the field for `field` shows when it is a valid one, leaving the saved
+/// threshold unchanged while the field is empty or out of range.
+fn apply_threshold_input(mut state: UiState, field: ThresholdField) needs { std.sys.Env } {
+    let text = ui_threshold_input_text(state, field)
+    if threshold_input_days(text) is .Some(days) && days != ui_threshold_value(state.config, field) {
+        match field {
+            .Js => state.config.thresholds.js_days = days
+            .Rust => state.config.thresholds.rust_days = days
+            .Android => state.config.thresholds.android_days = days
+            .Swift => state.config.thresholds.swift_days = days
+            .Python => state.config.thresholds.python_days = days
+            .NixGc => state.config.thresholds.nix_gc_days = days
+        }
+        recompute_staleness(mut state)
+        queue_save_config(mut state, false)
+    }
+}
+
 // =========================================================================
 // Selection Mutators (Pure, Tested Directly & Used by Update)
 // =========================================================================
@@ -1018,10 +1083,12 @@ pub fn handle_ui_msg(
         .OpenSettings => {
             if state.is_cleaning { return }
             state.notification_feedback = .None
+            state.threshold_input = .None
             state.active_modal = .Settings
         }
         .CloseModal => {
             state.notification_feedback = .None
+            state.threshold_input = .None
             state.active_modal = .None
         }
         .OpenConfirmClean => {
@@ -1324,33 +1391,14 @@ pub fn handle_ui_msg(
                 queue_scan(mut state)
             }
         }
-        .SetThreshold { field, days } => {
-            let clamped = std.num.clamp(days, 1u64, 365u64)
-            match field {
-                .Js => state.config.thresholds.js_days = clamped
-                .Rust => state.config.thresholds.rust_days = clamped
-                .Android => state.config.thresholds.android_days = clamped
-                .Swift => state.config.thresholds.swift_days = clamped
-                .Python => state.config.thresholds.python_days = clamped
-                .NixGc => state.config.thresholds.nix_gc_days = clamped
-            }
-            recompute_staleness(mut state)
-            queue_save_config(mut state, false)
+        .SetThresholdInput { field, text } => {
+            state.threshold_input = .Some(ThresholdInput { field, text: threshold_input_digits(text) })
+            apply_threshold_input(mut state, field)
         }
-        .StepThreshold { field, delta } => {
-            let cur = ui_threshold_value(state.config, field).to_i64()
-            let next_i = std.num.clamp(cur + delta, 1i64, 365i64)
-            let clamped = next_i.to_u64()
-            match field {
-                .Js => state.config.thresholds.js_days = clamped
-                .Rust => state.config.thresholds.rust_days = clamped
-                .Android => state.config.thresholds.android_days = clamped
-                .Swift => state.config.thresholds.swift_days = clamped
-                .Python => state.config.thresholds.python_days = clamped
-                .NixGc => state.config.thresholds.nix_gc_days = clamped
+        .CommitThresholdInput { field } => {
+            if state.threshold_input is .Some(input) && input.field == field {
+                state.threshold_input = .None
             }
-            recompute_staleness(mut state)
-            queue_save_config(mut state, false)
         }
         .ToggleAutoCargo => {
             state.config.auto_clean.cargo_enabled = !state.config.auto_clean.cargo_enabled

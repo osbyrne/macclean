@@ -246,6 +246,145 @@ test "maintenance selections queue review before permanent removal" {
     }
 }
 
+test "age threshold day counts parse as whole numbers from 1 to 365" {
+    assert threshold_input_days("") is .None
+    assert threshold_input_days("0") is .None
+    assert threshold_input_days("1") == .Some(1u64)
+    assert threshold_input_days("007") == .Some(7u64)
+    assert threshold_input_days("365") == .Some(365u64)
+    assert threshold_input_days("366") is .None
+    assert threshold_input_days("abc") is .None
+    assert threshold_input_days("-5") is .None
+}
+
+test "age threshold field applies valid day counts and keeps other text as an unapplied draft" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let state = build_sample_ui_state()
+        let cmds = ui.Cmds.new<UiMsg>()
+        assert state.config.thresholds.js_days == 7u64
+
+        // A valid count is saved for its own field only
+        handle_ui_msg(mut state, .SetThresholdInput { field: .Js, text: "30" }, mut cmds)
+        assert state.config.thresholds.js_days == 30u64
+        assert ui_threshold_input_valid(state, .Js)
+        handle_ui_msg(mut state, .SetThresholdInput { field: .Js, text: "45" }, mut cmds)
+        assert state.config.thresholds.android_days == 14u64
+        assert state.outbox[0] is .SaveConfig { .. }
+        handle_ui_msg(mut state, .CommitThresholdInput { field: .Js }, mut cmds)
+        assert state.threshold_input is .None
+        assert ui_threshold_input_text(state, .Js) == "45"
+
+        // Empty and out-of-range text is shown in the field but never applied
+        handle_ui_msg(mut state, .SetThresholdInput { field: .Js, text: "" }, mut cmds)
+        assert !ui_threshold_input_valid(state, .Js) && ui_threshold_input_text(state, .Js) == ""
+        handle_ui_msg(mut state, .SetThresholdInput { field: .Js, text: "0" }, mut cmds)
+        assert !ui_threshold_input_valid(state, .Js)
+        handle_ui_msg(mut state, .SetThresholdInput { field: .Js, text: "366" }, mut cmds)
+        assert !ui_threshold_input_valid(state, .Js) && ui_threshold_input_text(state, .Js) == "366"
+        assert state.config.thresholds.js_days == 45u64
+
+        // Both ends of the range are accepted
+        handle_ui_msg(mut state, .SetThresholdInput { field: .Js, text: "365" }, mut cmds)
+        assert state.config.thresholds.js_days == 365u64
+        handle_ui_msg(mut state, .SetThresholdInput { field: .Js, text: "1" }, mut cmds)
+        assert state.config.thresholds.js_days == 1u64
+
+        // Everything but digits is dropped before parsing
+        handle_ui_msg(mut state, .SetThresholdInput { field: .Rust, text: " 14 days" }, mut cmds)
+        assert state.config.thresholds.rust_days == 14u64
+        assert ui_threshold_input_text(state, .Rust) == "14"
+
+        // Only the field that owns the draft commits it
+        handle_ui_msg(mut state, .CommitThresholdInput { field: .Js }, mut cmds)
+        assert state.threshold_input is .Some(_)
+        handle_ui_msg(mut state, .CommitThresholdInput { field: .Rust }, mut cmds)
+        assert state.threshold_input is .None
+        assert ui_threshold_input_text(state, .Rust) == "14"
+
+        // Closing Settings discards an unapplied draft
+        handle_ui_msg(mut state, .SetThresholdInput { field: .NixGc, text: "999" }, mut cmds)
+        assert !ui_threshold_input_valid(state, .NixGc)
+        handle_ui_msg(mut state, .CloseModal, mut cmds)
+        assert state.threshold_input is .None
+        assert ui_threshold_input_text(state, .NixGc) == "14"
+        assert state.config.thresholds.nix_gc_days == 14u64
+    }
+}
+
+fn threshold_input_id(field_ix: u64) -> ui.Id {
+    ui.Id.root()
+        .child("app_root")
+        .child("settings_modal")
+        .child("center")
+        .child("panel")
+        .child("form_scroll")
+        .child("form")
+        .child("sec_thresholds")
+        .child("card")
+        .index(field_ix)
+        .child("days_in")
+}
+
+fn test_ui_on(mut s: UiState, move msg: UiMsg, move cmds: ui.Cmds<UiMsg>) -> ui.Cmds<UiMsg> needs { std.sys.Env, std.sys.Process, ui.desktop.Host } {
+    handle_ui_msg(mut s, move msg, mut cmds)
+    move cmds
+}
+
+fn type_key(key: ui.KeyIn, mods: ui.Mods) -> ui.Input {
+    ui.Input.Key { key, mods }
+}
+
+test "age threshold field commits its draft when it loses focus or Enter is pressed" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let state = build_sample_ui_state()
+        state.active_modal = .Settings
+        let w = ui.Scene.open<UiMsg>(2048u64, 920.0, 680.0)
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let text = ui.OutlineText {}
+        let _ = w.step_with(state, mut sh, text, draw_macclean)
+
+        let js = threshold_input_id(0u64)
+        let rust = threshold_input_id(1u64)
+        let cmd = ui.Mods { cmd: true }
+        let none = ui.Mods {}
+
+        // Clicking the field gives it keyboard focus, like any other text field
+        std.test.assert_msg(w.rect_of(js) is .Some(_), "age threshold field is presented")
+        if w.rect_of(js) is .Some(r) {
+            let x = r.x + r.w / 2.0
+            let y = r.y + r.h / 2.0
+            w.input_with(mut state, .Down { x, y }, draw_macclean, test_ui_on)
+            w.input_with(mut state, .Up { x, y }, draw_macclean, test_ui_on)
+        }
+        std.test.assert_msg(w.focused() == js, "clicking the age threshold field focuses it")
+
+        // Typing 400 over the saved 7 saves 4 and then 40; 400 is out of range and stays in the field
+        w.input_with(mut state, type_key(.Char { ch: 97u32 }, cmd), draw_macclean, test_ui_on)
+        w.input_with(mut state, type_key(.Char { ch: 52u32 }, none), draw_macclean, test_ui_on)
+        assert state.config.thresholds.js_days == 4u64
+        assert ui_threshold_input_text(state, .Js) == "4"
+        w.input_with(mut state, type_key(.Char { ch: 48u32 }, none), draw_macclean, test_ui_on)
+        assert state.config.thresholds.js_days == 40u64
+        w.input_with(mut state, type_key(.Char { ch: 48u32 }, none), draw_macclean, test_ui_on)
+        assert state.config.thresholds.js_days == 40u64
+        assert ui_threshold_input_text(state, .Js) == "400"
+        assert !ui_threshold_input_valid(state, .Js)
+
+        // Moving focus to another field drops the draft, so the field shows the saved 40
+        w.input_with(mut state, .Focus(rust), draw_macclean, test_ui_on)
+        assert state.threshold_input is .None
+        assert ui_threshold_input_text(state, .Js) == "40"
+
+        // Enter commits the field that holds focus
+        w.input_with(mut state, type_key(.Char { ch: 97u32 }, cmd), draw_macclean, test_ui_on)
+        w.input_with(mut state, type_key(.Char { ch: 53u32 }, none), draw_macclean, test_ui_on)
+        assert state.config.thresholds.rust_days == 5u64
+        w.input_with(mut state, type_key(.Enter, none), draw_macclean, test_ui_on)
+        assert state.threshold_input is .None
+        assert state.config.thresholds.rust_days == 5u64
+    }
+}
+
 test "headless draw renders main screen, settings modal, and dialogs without panics or layout errors" {
     provide { ui.desktop.Host.Memory } {
         let state = build_sample_ui_state()
