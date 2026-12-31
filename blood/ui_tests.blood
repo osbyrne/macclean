@@ -506,7 +506,10 @@ test "scanner git meta and repo reports agree on a real repository" {
         mac_maintenance_command("/usr/bin/git", ["-C", repo.clone(), "add", "-A"])
         mac_maintenance_command(
             "/usr/bin/git",
-            ["-C", repo.clone(), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"],
+            // Apple git's commit spawns a detached `git maintenance run --auto` whose gc
+            // task prunes fresh stale worktree records within milliseconds, racing the
+            // report assertion below; disable the automatic maintenance run.
+            ["-C", repo.clone(), "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"],
         )
         try { std.sys.Fs.make_dir_all("$repo/.git/worktrees/gone-wt")? }
         try { std.sys.Fs.write_atomic(
