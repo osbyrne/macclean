@@ -1,34 +1,106 @@
 namespace macclean
 
 // =========================================================================
-// Shared Dark macOS Theme Palette & Reusable Primitives
+// Shared Theme-Aware macOS Palette & Reusable Primitives
 // =========================================================================
 
-pub const MC_THEME: ui.tokens.Theme = ui.tokens.Theme.Dark
+/// The window follows the system appearance; `UiState.theme` carries the resolved value and
+/// every color helper takes it. Neutral roles come from the framework palettes; accent and
+/// semantic tints are app-specific hues layered on top.
+fn mc_kit(theme: ui.tokens.Theme) -> ui.Theme {
+    if theme is .Light {
+        ui.Theme.light()
+    } else {
+        ui.Theme.dark()
+    }
+}
 
-pub fn mc_bg() -> ui.Color { ui.Color.from_rgb(0x141417u32, 1.0) }
-pub fn mc_chrome_bg() -> ui.Color { ui.Color.from_rgb(0x19191du32, 1.0) }
-pub fn mc_card_bg() -> ui.Color { ui.Color.from_rgb(0x1c1c21u32, 1.0) }
-pub fn mc_sunken_bg() -> ui.Color { ui.Color.from_rgb(0x121215u32, 1.0) }
-pub fn mc_border() -> ui.Color { ui.Color.from_rgb(0x2c2c33u32, 1.0) }
-pub fn mc_divider() -> ui.Color { ui.Color.from_rgb(0x27272eu32, 1.0) }
-pub fn mc_text() -> ui.Color { ui.Color.from_rgb(0xf4f4f5u32, 1.0) }
-pub fn mc_muted() -> ui.Color { ui.Color.from_rgb(0xa1a1aau32, 1.0) }
-pub fn mc_subtle() -> ui.Color { ui.Color.from_rgb(0x71717au32, 1.0) }
-pub fn mc_accent() -> ui.Color { ui.Color.from_rgb(0x0a84ffu32, 1.0) }
-pub fn mc_orange() -> ui.Color { ui.Color.from_rgb(0xf59e0bu32, 1.0) }
-pub fn mc_green() -> ui.Color { ui.Color.from_rgb(0x22c55eu32, 1.0) }
-pub fn mc_red() -> ui.Color { ui.Color.from_rgb(0xdc2626u32, 1.0) }
-pub fn mc_red_text() -> ui.Color { ui.Color.from_rgb(0xf87171u32, 1.0) }
-pub fn mc_row_hover() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 0.04) }
+pub fn mc_bg(theme: ui.tokens.Theme) -> ui.Color {
+    mc_kit(theme).bg
+}
 
-pub fn draw_mc_divider(mut v: ui.View<UiMsg>, key: str, left_inset: f32) {
+/// Cards, toolbar/footer chrome, and modal surfaces share the framework surface slot.
+pub fn mc_surface(theme: ui.tokens.Theme) -> ui.Color {
+    mc_kit(theme).surface
+}
+
+pub fn mc_sunken_bg(theme: ui.tokens.Theme) -> ui.Color {
+    ui.Color.over_srgb(mc_kit(theme).bg, ui.Color.from_rgb(0x000000u32, 1.0), 0.08)
+}
+
+pub fn mc_border(theme: ui.tokens.Theme) -> ui.Color {
+    mc_kit(theme).border
+}
+
+pub fn mc_divider(theme: ui.tokens.Theme) -> ui.Color {
+    mc_kit(theme).subtle.with_alpha(0.35)
+}
+
+pub fn mc_text(theme: ui.tokens.Theme) -> ui.Color {
+    mc_kit(theme).text
+}
+
+pub fn mc_muted(theme: ui.tokens.Theme) -> ui.Color {
+    mc_kit(theme).muted
+}
+
+pub fn mc_subtle(theme: ui.tokens.Theme) -> ui.Color {
+    mc_kit(theme).subtle
+}
+
+pub fn mc_accent(theme: ui.tokens.Theme) -> ui.Color {
+    if theme is .Light {
+        return ui.Color.from_rgb(0x007affu32, 1.0)
+    }
+    ui.Color.from_rgb(0x0a84ffu32, 1.0)
+}
+
+pub fn mc_orange(theme: ui.tokens.Theme) -> ui.Color {
+    if theme is .Light {
+        return ui.Color.from_rgb(0xb45309u32, 1.0)
+    }
+    ui.Color.from_rgb(0xf59e0bu32, 1.0)
+}
+
+pub fn mc_green(theme: ui.tokens.Theme) -> ui.Color {
+    if theme is .Light {
+        return ui.Color.from_rgb(0x1a7f37u32, 1.0)
+    }
+    ui.Color.from_rgb(0x22c55eu32, 1.0)
+}
+
+pub fn mc_red(theme: ui.tokens.Theme) -> ui.Color {
+    if theme is .Light {
+        return ui.Color.from_rgb(0xd5323fu32, 1.0)
+    }
+    ui.Color.from_rgb(0xdc2626u32, 1.0)
+}
+
+pub fn mc_red_text(theme: ui.tokens.Theme) -> ui.Color {
+    if theme is .Light {
+        return ui.Color.from_rgb(0xb91c1cu32, 1.0)
+    }
+    ui.Color.from_rgb(0xf87171u32, 1.0)
+}
+
+pub fn mc_veil(theme: ui.tokens.Theme, alpha: f32) -> ui.Color {
+    if theme is .Light {
+        return ui.Color.from_rgb(0x000000u32, alpha)
+    }
+    ui.Color.from_rgb(0xffffffu32, alpha)
+}
+
+pub fn mc_row_hover(theme: ui.tokens.Theme) -> ui.Color {
+    mc_veil(theme, 0.05)
+}
+
+pub fn draw_mc_divider(mut v: ui.View<UiMsg>, key: str, left_inset: f32, theme: ui.tokens.Theme) {
     let wrap_st = v.style(ui.Style {
         pad: ui.Insets { left: left_inset, top: 0.0, right: 0.0, bottom: 0.0 }
     })
     v.col(key, ui.Box { style: wrap_st, w: .Fill, h: .Hug }) { mut v =>
         v.decorative()
-        let line_st = v.style(ui.Style { bg: .Some(mc_divider()), corners: .Sharp })
+        let line_st = v.style(ui.Style { bg: .Some(mc_divider(theme)), corners: .Sharp })
         v.rect("line", ui.Box { style: line_st, w: .Fill, h: .Fixed { pt: 1.0 } })
     }
 }
@@ -38,13 +110,14 @@ pub fn draw_mc_tri_checkbox(
     key: str,
     state: ui.kit.CheckState,
     disabled: bool,
+    theme: ui.tokens.Theme,
     move msg: UiMsg,
 ) {
     let active = !(state is .Unchecked)
     let checked = state is .Checked
     let mixed = state is .Indeterminate
-    let box_bg = if active { mc_accent() } else { ui.Color.clear() }
-    let box_border = if active { mc_accent() } else { mc_subtle() }
+    let box_bg = if active { mc_accent(theme) } else { ui.Color.clear() }
+    let box_border = if active { mc_accent(theme) } else { mc_subtle(theme) }
     let mark_color = ui.Color.from_rgb(0xffffffu32, 1.0)
     let op: f32 = if disabled { 0.35 } else { 1.0 }
 
@@ -52,7 +125,7 @@ pub fn draw_mc_tri_checkbox(
         if !disabled {
             let hit_st = v.style(ui.Style {
                 bg: .Some(ui.Color.clear())
-                hover_bg: .Some(ui.Color.from_rgb(0xffffffu32, 0.08))
+                hover_bg: .Some(mc_veil(theme, 0.08))
                 radius: 5.0
                 pad: ui.Insets.zero()
             })
@@ -87,33 +160,33 @@ pub fn draw_mc_tri_checkbox(
     }
 }
 
-pub fn draw_mc_chevron(mut v: ui.View<UiMsg>, key: str, expanded: bool, move msg: UiMsg) {
+pub fn draw_mc_chevron(mut v: ui.View<UiMsg>, key: str, expanded: bool, theme: ui.tokens.Theme, move msg: UiMsg) {
     let symbol = if expanded { "chevron.down" } else { "chevron.right" }
     v.stack(key, ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 } }) { mut v =>
         let btn_st = v.style(ui.Style {
             bg: .Some(ui.Color.clear())
-            hover_bg: .Some(ui.Color.from_rgb(0xffffffu32, 0.08))
+            hover_bg: .Some(mc_veil(theme, 0.08))
             radius: 4.0
             pad: ui.Insets.zero()
         })
         v.button_box("btn", "", .Fill, .Fill, btn_st, move msg)
         v.row("ic_row", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            v.system_symbol("ic", symbol, 12.0, 10.5, ui.FACE_SEMIBOLD, .Color { color: mc_muted() })
+            v.system_symbol("ic", symbol, 12.0, 10.5, ui.FACE_SEMIBOLD, .Color { color: mc_muted(theme) })
         }
     }
 }
 
-pub fn draw_mc_count_pill(mut v: ui.View<UiMsg>, key: str, count: u64) {
+pub fn draw_mc_count_pill(mut v: ui.View<UiMsg>, key: str, count: u64, theme: ui.tokens.Theme) {
     let st = v.style(ui.Style {
-        bg: .Some(mc_subtle().with_alpha(0.22))
+        bg: .Some(mc_subtle(theme).with_alpha(0.22))
         corners: .Capsule
         pad: ui.Insets.xy(7.0, 2.0)
     })
     v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
         let txt_st = v.style(ui.Style {
             font: ui.Font { size_pt: 11.0, scale: 11.0 / 13.0, face: ui.FACE_SEMIBOLD, explicit_face: true, tabular_digits: true }
-            color: .Some(mc_muted())
+            color: .Some(mc_muted(theme))
         })
         v.text("n", "$count", txt_st)
     }
@@ -134,16 +207,20 @@ pub fn draw_mc_badge(mut v: ui.View<UiMsg>, key: str, label: str, tint: ui.Color
     }
 }
 
-pub fn draw_mc_icon_btn(
+/// Draws one icon button. Returns the button's hover description when the pointer is over
+/// it, so the enclosing row can paint a tooltip chip in a wide, unclipped layer.
+fn draw_mc_icon_btn(
     mut v: ui.View<UiMsg>,
     key: str,
     label: str,
     symbol: str,
     tint: ui.Color,
     disabled: bool,
+    tip: str,
     move msg: UiMsg,
-) {
+) -> str {
     let op: f32 = if disabled { 0.38 } else { 1.0 }
+    let btn_id = v.scope_id().child(key).child("btn")
     v.stack(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
         if !disabled {
             let btn_st = v.style(ui.Style {
@@ -162,6 +239,41 @@ pub fn draw_mc_icon_btn(
             v.decorative()
             let ic_st = v.style(ui.Style { opacity: op })
             v.system_symbol_styled("ic", symbol, 14.0, 12.5, ui.FACE_MEDIUM, .Color { color: tint }, ic_st)
+        }
+    }
+    if !disabled && tip != "" && v.is_hovered(btn_id) {
+        tip.clone()
+    } else {
+        ""
+    }
+}
+
+/// paints the hover description chip for a row, right-aligned just below its content. The
+/// wrapping layer is zero-height, so showing it never shifts the surrounding rows.
+fn draw_mc_tip_layer(mut v: ui.View<UiMsg>, tip: str, theme: ui.tokens.Theme) {
+    if tip == "" { return }
+    v.stack("tip_layer", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 } }) { mut v =>
+        v.row("tip_row", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 }, justify: .End }) { mut v =>
+            let chip_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: false
+                bg: .Some(mc_text(theme))
+                border_w: 1.0
+                border: .Some(mc_border(theme).with_alpha(0.5))
+                radius: 5.0
+                pad: ui.Insets.xy(8.0, 4.0)
+                shadow_blur: 8.0
+                shadow_dy: 2.0
+                shadow_alpha: 0.22
+            })
+            v.row("chip", ui.Box { style: chip_st, w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+                v.decorative()
+                let t_st = v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                    color: .Some(mc_surface(theme))
+                })
+                v.text("t", tip, t_st)
+            }
         }
     }
 }
@@ -210,11 +322,12 @@ pub fn draw_mc_small_btn(
     label: str,
     active: bool,
     disabled: bool,
+    theme: ui.tokens.Theme,
     move msg: UiMsg,
 ) {
-    let bg = if active { mc_accent().with_alpha(0.22) } else { mc_card_bg() }
-    let fg = if active { mc_accent() } else { mc_text() }
-    let border = if active { mc_accent().with_alpha(0.55) } else { mc_border() }
+    let bg = if active { mc_accent(theme).with_alpha(0.22) } else { mc_surface(theme) }
+    let fg = if active { mc_accent(theme) } else { mc_text(theme) }
+    let border = if active { mc_accent(theme).with_alpha(0.55) } else { mc_border(theme) }
     if disabled {
         let _ = move msg
         let st = v.style(ui.Style {
@@ -285,7 +398,7 @@ pub fn draw_mc_ghost_btn(
 // =========================================================================
 
 pub fn draw_macclean(state: UiState, mut v: ui.View<UiMsg>) {
-    let root_st = v.style(ui.Style { bg: .Some(mc_bg()) })
+    let root_st = v.style(ui.Style { bg: .Some(mc_bg(state.theme)) })
     v.stack("app_root", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
         // Global keyboard shortcuts when no modal is open
         if state.active_modal is .None {
@@ -299,7 +412,7 @@ pub fn draw_macclean(state: UiState, mut v: ui.View<UiMsg>) {
 
         v.col("window_col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             draw_toolbar(state, mut v)
-            draw_mc_divider(mut v, "top_div", 0.0)
+            draw_mc_divider(mut v, "top_div", 0.0, state.theme)
 
             v.scroll("main_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 let content_st = v.style(ui.Style {
@@ -310,19 +423,20 @@ pub fn draw_macclean(state: UiState, mut v: ui.View<UiMsg>) {
                         draw_low_disk_banner(state, mut v)
                     }
                     if state.exclude_error is .Some(err) {
-                        draw_exclude_error_banner(err, mut v)
+                        draw_exclude_error_banner(
+    state.theme, err, mut v)
                     }
                     v.col("targets", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                         draw_repositories_section(state, mut v)
-                        draw_mc_divider(mut v, "div_sys", 0.0)
+                        draw_mc_divider(mut v, "div_sys", 0.0, state.theme)
                         draw_system_section(state, ui_system_total_bytes(state), mut v)
-                        draw_mc_divider(mut v, "div_mac", 0.0)
+                        draw_mc_divider(mut v, "div_mac", 0.0, state.theme)
                         draw_mac_cleanup_section(state, ui_mac_total_bytes(state), mut v)
                     }
                 }
             }
 
-            draw_mc_divider(mut v, "bot_div", 0.0)
+            draw_mc_divider(mut v, "bot_div", 0.0, state.theme)
             draw_footer_bar(state, mut v)
         }
 
@@ -333,8 +447,10 @@ pub fn draw_macclean(state: UiState, mut v: ui.View<UiMsg>) {
             .ConfirmClean => draw_confirm_clean_modal(state, mut v)
             .ExcludeRepo { repo_idx } => draw_exclude_repo_modal(state, repo_idx, mut v)
             .Update => draw_update_modal(state, mut v)
-            .MaintenanceConfirm { ops, skipped } => draw_maintenance_confirm_modal(ops, skipped, mut v)
-            .QuitApp { app, force } => draw_quit_app_modal(app, force, mut v)
+            .MaintenanceConfirm { ops, skipped } => draw_maintenance_confirm_modal(
+    state.theme, ops, skipped, mut v)
+            .QuitApp { app, force } => draw_quit_app_modal(
+    state.theme, app, force, mut v)
         }
     }
 }
@@ -344,14 +460,15 @@ pub fn draw_macclean(state: UiState, mut v: ui.View<UiMsg>) {
 // =========================================================================
 
 fn draw_toolbar(state: UiState, mut v: ui.View<UiMsg>) {
+    let tip = ""
     let bar_st = v.style(ui.Style {
-        bg: .Some(mc_chrome_bg())
+        bg: .Some(mc_surface(state.theme))
         pad: ui.Insets { left: 84.0, top: 10.0, right: 20.0, bottom: 10.0 }
     })
     v.row("toolbar", ui.Box { style: bar_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
         let status_st = v.style(ui.Style {
             font: ui.Font.sized(11.5, ui.FACE_REGULAR)
-            color: .Some(mc_muted())
+            color: .Some(mc_muted(state.theme))
         })
         v.text_box("status", state.status_message, .Fill, .Hug, status_st)
 
@@ -361,18 +478,18 @@ fn draw_toolbar(state: UiState, mut v: ui.View<UiMsg>) {
 
         if state.is_search_expanded {
             let pill_st = v.style(ui.Style {
-                bg: .Some(mc_sunken_bg())
+                bg: .Some(mc_sunken_bg(state.theme))
                 border_w: 1.0
-                border: .Some(mc_border())
+                border: .Some(mc_border(state.theme))
                 corners: .Capsule
                 pad: ui.Insets.xy(10.0, 2.0)
             })
             v.row("search_pill", ui.Box { style: pill_st, w: .Fixed { pt: 210.0 }, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
-                v.system_symbol("search_ic", "magnifyingglass", 12.0, 11.0, ui.FACE_MEDIUM, .Color { color: mc_muted() })
+                v.system_symbol("search_ic", "magnifyingglass", 12.0, 11.0, ui.FACE_MEDIUM, .Color { color: mc_muted(state.theme) })
                 let field_st = v.style(ui.Style {
                     font: ui.Font.sized(12.0, ui.FACE_REGULAR)
                     bg: .Some(ui.Color.clear())
-                    color: .Some(mc_text())
+                    color: .Some(mc_text(state.theme))
                     pad: ui.Insets.zero()
                 })
                 v.field(
@@ -382,22 +499,27 @@ fn draw_toolbar(state: UiState, mut v: ui.View<UiMsg>) {
                     ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: field_st },
                     |move txt| .SetSearchQuery { query: txt },
                 )
-                draw_mc_icon_btn(mut v, "search_clear", "Close search", "xmark.circle.fill", mc_muted(), false, .CloseSearch)
+                let t = draw_mc_icon_btn(mut v, "search_clear", "Close search", "xmark.circle.fill", mc_muted(state.theme), false, "Close the filter field", .CloseSearch)
+                if tip == "" { tip = t }
             }
         } else {
-            draw_mc_icon_btn(mut v, "search_btn", "Filter (Cmd+F)", "magnifyingglass", mc_muted(), false, .ToggleSearchExpanded)
+            let t = draw_mc_icon_btn(mut v, "search_btn", "Filter (Cmd+F)", "magnifyingglass", mc_muted(state.theme), false, "Filter repositories and cleanup items by name or path", .ToggleSearchExpanded)
+            if tip == "" { tip = t }
         }
 
         if state.is_scanning || state.is_cleaning {
             if state.operation_progress > 0.0 {
-                ui.kit.progress_bar(mut v, "operation_bar", state.operation_progress, 112.0, MC_THEME)
+                ui.kit.progress_bar(mut v, "operation_bar", state.operation_progress, 112.0, state.theme)
             }
         } else {
-            draw_mc_icon_btn(mut v, "rescan_btn", "Rescan (Cmd+R)", "arrow.clockwise", mc_muted(), false, .Rescan)
+            let t = draw_mc_icon_btn(mut v, "rescan_btn", "Rescan (Cmd+R)", "arrow.clockwise", mc_muted(state.theme), false, "Rescan repositories, caches, and cleanup items", .Rescan)
+            if tip == "" { tip = t }
         }
 
-        draw_mc_icon_btn(mut v, "settings_btn", "Settings (Cmd+,)", "gearshape", mc_muted(), state.is_cleaning, .OpenSettings)
+        let t = draw_mc_icon_btn(mut v, "settings_btn", "Settings (Cmd+,)", "gearshape", mc_muted(state.theme), state.is_cleaning, "Open settings", .OpenSettings)
+        if tip == "" { tip = t }
     }
+    draw_mc_tip_layer(mut v, tip, state.theme)
 }
 
 fn draw_toolbar_update_button(state: UiState, mut v: ui.View<UiMsg>) {
@@ -408,12 +530,12 @@ fn draw_toolbar_update_button(state: UiState, mut v: ui.View<UiMsg>) {
             } else {
                 "v${release.version} available"
             }
-            draw_mc_primary_btn(mut v, "tb_update", label, mc_accent(), false, .OpenUpdateModal)
+            draw_mc_primary_btn(mut v, "tb_update", label, mc_accent(state.theme), false, .OpenUpdateModal)
         }
-        .Downloading { .. } => draw_mc_small_btn(mut v, "tb_update", "Updating...", true, false, .OpenUpdateModal)
-        .Verifying { .. } => draw_mc_small_btn(mut v, "tb_update", "Verifying...", true, false, .OpenUpdateModal)
-        .Installing { .. } => draw_mc_small_btn(mut v, "tb_update", "Installing...", true, false, .OpenUpdateModal)
-        .OpenedInstaller { .. } => draw_mc_small_btn(mut v, "tb_update", "Installer ready", true, false, .OpenUpdateModal)
+        .Downloading { .. } => draw_mc_small_btn(mut v, "tb_update", "Updating...", true, false, state.theme, .OpenUpdateModal)
+        .Verifying { .. } => draw_mc_small_btn(mut v, "tb_update", "Verifying...", true, false, state.theme, .OpenUpdateModal)
+        .Installing { .. } => draw_mc_small_btn(mut v, "tb_update", "Installing...", true, false, state.theme, .OpenUpdateModal)
+        .OpenedInstaller { .. } => draw_mc_small_btn(mut v, "tb_update", "Installer ready", true, false, state.theme, .OpenUpdateModal)
         _ => ()
     }
 }
@@ -423,6 +545,7 @@ fn draw_toolbar_update_button(state: UiState, mut v: ui.View<UiMsg>) {
 // =========================================================================
 
 fn draw_low_disk_banner(state: UiState, mut v: ui.View<UiMsg>) {
+    let tip = ""
     let free = match state.disk_space {
         .Some(ds) => format_bytes(ds.available_bytes)
         .None => ""
@@ -436,33 +559,36 @@ fn draw_low_disk_banner(state: UiState, mut v: ui.View<UiMsg>) {
     }
 
     let banner_st = v.style(ui.Style {
-        bg: .Some(mc_orange().with_alpha(0.12))
+        bg: .Some(mc_orange(state.theme).with_alpha(0.12))
         border_w: 1.0
-        border: .Some(mc_orange().with_alpha(0.35))
+        border: .Some(mc_orange(state.theme).with_alpha(0.35))
         radius: 10.0
         pad: ui.Insets.xy(12.0, 9.0)
     })
     v.row("low_disk_banner", ui.Box { style: banner_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-        v.system_symbol("warn_ic", "exclamationmark.triangle.fill", 16.0, 14.0, ui.FACE_SEMIBOLD, .Color { color: mc_orange() })
-        let txt_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text()) })
+        v.system_symbol("warn_ic", "exclamationmark.triangle.fill", 16.0, 14.0, ui.FACE_SEMIBOLD, .Color { color: mc_orange(state.theme) })
+        let txt_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text(state.theme)) })
         v.text_box("msg", msg, .Fill, .Hug, txt_st)
-        draw_mc_small_btn(mut v, "cfg_btn", "Configure", false, false, .OpenSettings)
-        draw_mc_icon_btn(mut v, "dismiss_btn", "Dismiss warning", "xmark", mc_muted(), false, .DismissLowDiskBanner)
+        draw_mc_small_btn(mut v, "cfg_btn", "Configure", false, false, state.theme, .OpenSettings)
+        let t = draw_mc_icon_btn(mut v, "dismiss_btn", "Dismiss warning", "xmark", mc_muted(state.theme), false, "Hide this warning until the next scan", .DismissLowDiskBanner)
+        if tip == "" { tip = t }
     }
+    draw_mc_tip_layer(mut v, tip, state.theme)
 }
 
-fn draw_exclude_error_banner(err: str, mut v: ui.View<UiMsg>) {
+fn draw_exclude_error_banner(
+    theme: ui.tokens.Theme,err: str, mut v: ui.View<UiMsg>) {
     let st = v.style(ui.Style {
-        bg: .Some(mc_red().with_alpha(0.14))
+        bg: .Some(mc_red(theme).with_alpha(0.14))
         border_w: 1.0
-        border: .Some(mc_red_text().with_alpha(0.35))
+        border: .Some(mc_red_text(theme).with_alpha(0.35))
         radius: 10.0
         pad: ui.Insets.xy(12.0, 9.0)
     })
     v.row("exclude_err_banner", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-        let txt_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_red_text()) })
+        let txt_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_red_text(theme)) })
         v.text_box("msg", "Couldn't add .noclean: $err", .Fill, .Hug, txt_st)
-        draw_mc_small_btn(mut v, "ok_btn", "OK", false, false, .DismissExcludeError)
+        draw_mc_small_btn(mut v, "ok_btn", "OK", false, false, theme, .DismissExcludeError)
     }
 }
 
@@ -476,24 +602,24 @@ fn draw_repositories_section(state: UiState, mut v: ui.View<UiMsg>) {
     v.col("repos_section", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         let hdr_st = v.style(ui.Style {
             pad: ui.Insets { left: 14.0, top: 9.0, right: 14.0, bottom: 9.0 }
-            hover_bg: .Some(mc_row_hover())
+            hover_bg: .Some(mc_row_hover(state.theme))
         })
         v.row("repos_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            draw_mc_chevron(mut v, "repos_chev", state.is_repos_expanded, .ToggleReposExpanded)
-            draw_mc_tri_checkbox(mut v, "repos_chk", ui_repos_check_state(state), filtered.is_empty(), .ToggleReposSelection)
+            draw_mc_chevron(mut v, "repos_chev", state.is_repos_expanded, state.theme, .ToggleReposExpanded)
+            draw_mc_tri_checkbox(mut v, "repos_chk", ui_repos_check_state(state), filtered.is_empty(), state.theme, .ToggleReposSelection)
             let title_st = v.style(ui.Style {
                 font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-                color: .Some(mc_text())
+                color: .Some(mc_text(state.theme))
             })
             v.text("repos_title", "Repositories", title_st)
             if !state.is_repos_expanded {
-                draw_mc_count_pill(mut v, "repos_cnt", filtered.len())
+                draw_mc_count_pill(mut v, "repos_cnt", filtered.len(), state.theme)
             }
             v.spacer("repos_sp", .Fill, .Fixed { pt: 1.0 })
 
             let sz_st = v.style(ui.Style {
                 font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Right, tabular_digits: true }
-                color: .Some(mc_muted())
+                color: .Some(mc_muted(state.theme))
             })
             v.text_box("repos_sz", format_bytes(total_bytes), .Fixed { pt: 72.0 }, .Hug, sz_st)
         }
@@ -508,7 +634,7 @@ fn draw_repositories_section(state: UiState, mut v: ui.View<UiMsg>) {
                     v.col_ix(pos, ui.Box { w: .Fill, h: .Hug }) { mut v =>
                         draw_repo_row(state, repo_idx, mut v)
                         if pos + 1u64 < filtered.len() {
-                            draw_mc_divider(mut v, "rdiv", 46.0)
+                            draw_mc_divider(mut v, "rdiv", 46.0, state.theme)
                         }
                     }
                 }
@@ -518,6 +644,7 @@ fn draw_repositories_section(state: UiState, mut v: ui.View<UiMsg>) {
 }
 
 fn draw_repo_row(state: UiState, repo_idx: u64, mut v: ui.View<UiMsg>) {
+    let tip = ""
     let repo = state.repos[repo_idx]
     let is_expanded = vec_contains_str(state.expanded_repo_ids, repo.id)
     let total = repo_total_size_bytes(repo)
@@ -532,36 +659,36 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut v: ui.View<UiMsg>) {
 
     let row_st = v.style(ui.Style {
         pad: ui.Insets { left: 32.0, top: 9.0, right: 14.0, bottom: 9.0 }
-        hover_bg: .Some(mc_row_hover())
+        hover_bg: .Some(mc_row_hover(state.theme))
     })
     v.row("repo_row", ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-        draw_mc_chevron(mut v, "chev", is_expanded, .ToggleRepoExpanded { repo_idx })
-        draw_mc_tri_checkbox(mut v, "chk", ui_repo_check_state(repo), false, .ToggleRepoSelection { repo_idx })
+        draw_mc_chevron(mut v, "chev", is_expanded, state.theme, .ToggleRepoExpanded { repo_idx })
+        draw_mc_tri_checkbox(mut v, "chk", ui_repo_check_state(repo), false, state.theme, .ToggleRepoSelection { repo_idx })
 
         v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
             v.row("name_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 let name_st = v.style(ui.Style {
                     font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
-                    color: .Some(mc_text())
+                    color: .Some(mc_text(state.theme))
                 })
                 v.text("name", repo.display_name, name_st)
                 if repo.is_pinned {
-                    draw_mc_badge(mut v, "pin_b", "Pinned", mc_orange())
+                    draw_mc_badge(mut v, "pin_b", "Pinned", mc_orange(state.theme))
                 }
                 if shared > 0u64 && !is_expanded {
-                    draw_mc_badge(mut v, "clone_b", "+${format_bytes(shared)} cloned", mc_muted())
+                    draw_mc_badge(mut v, "clone_b", "+${format_bytes(shared)} cloned", mc_muted(state.theme))
                 }
                 if !is_expanded && repo.artifacts.len() > 1u64 {
                     let cnt_st = v.style(ui.Style {
                         font: ui.Font.sized(11.5, ui.FACE_REGULAR)
-                        color: .Some(mc_muted())
+                        color: .Some(mc_muted(state.theme))
                     })
                     v.text("fcount", "${repo.artifacts.len()} folders", cnt_st)
                 }
             }
             let parent_st = v.style(ui.Style {
                 font: ui.Font.sized(11.5, ui.FACE_REGULAR)
-                color: .Some(mc_muted())
+                color: .Some(mc_muted(state.theme))
             })
             v.text("parent", ui_abbreviate_home(repo.parent_path, state.home_dir), parent_st)
         }
@@ -570,35 +697,44 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut v: ui.View<UiMsg>) {
             mut v,
             "age_b",
             "${repo.days_since_activity}d ago",
-            if has_stale { mc_orange() } else { mc_muted() },
+            if has_stale { mc_orange(state.theme) } else { mc_muted(state.theme) },
         )
 
         let sz_st = v.style(ui.Style {
             font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_MEDIUM, explicit_face: true, align: .Right, tabular_digits: true }
-            color: .Some(mc_text())
+            color: .Some(mc_text(state.theme))
         })
         v.text_box("sz", size_text, .Fixed { pt: 80.0 }, .Hug, sz_st)
 
-        draw_mc_icon_btn(
+        let t = draw_mc_icon_btn(
             mut v,
             "excl_btn",
             "Never clean (add .noclean)",
             "eye.slash",
-            mc_muted(),
+            mc_muted(state.theme),
             state.is_scanning || state.is_cleaning,
+            "Hide this repo and add an empty .noclean file to it; MacClean skips it until that file is removed",
             .RequestExcludeRepo { repo_idx },
         )
-        draw_mc_icon_btn(
+        if tip == "" { tip = t }
+        let t = draw_mc_icon_btn(
             mut v,
             "pin_btn",
             if repo.is_pinned { "Unpin repo" } else { "Pin repo" },
             if repo.is_pinned { "pin.fill" } else { "pin" },
-            if repo.is_pinned { mc_orange() } else { mc_muted() },
+            if repo.is_pinned { mc_orange(state.theme) } else { mc_muted(state.theme) },
             false,
+            if repo.is_pinned {
+                "Unpin: auto-clean stops skipping this repo and its folders are selected again on scan"
+            } else {
+                "Pin: keep this repo out of auto-clean; its folders start unchecked on scan"
+            },
             .ToggleRepoPin { repo_idx },
         )
+        if tip == "" { tip = t }
     }
     v.on_click(.ToggleRepoExpanded { repo_idx })
+    draw_mc_tip_layer(mut v, tip, state.theme)
 
     if is_expanded {
         let list_st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } })
@@ -608,7 +744,7 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut v: ui.View<UiMsg>) {
                 v.row_ix(j, ui.Box {
                     style: v.style(ui.Style {
                         pad: ui.Insets { left: 88.0, top: 5.0, right: 14.0, bottom: 5.0 }
-                        hover_bg: .Some(mc_row_hover())
+                        hover_bg: .Some(mc_row_hover(state.theme))
                     })
                     w: .Fill
                     h: .Hug
@@ -616,25 +752,26 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut v: ui.View<UiMsg>) {
                     align: .Center
                 }) { mut v =>
                     let art_chk: ui.kit.CheckState = if art.is_selected { .Checked } else { .Unchecked }
-                    draw_mc_tri_checkbox(mut v, "achk", art_chk, false, .ToggleArtifactSelection { repo_idx, art_idx: j })
+                    draw_mc_tri_checkbox(mut v, "achk", art_chk, false, state.theme, .ToggleArtifactSelection { repo_idx, art_idx: j })
                     let path_st = v.style(ui.Style {
                         font: ui.Font.sized(12.5, ui.FACE_MONO)
-                        color: .Some(mc_text())
+                        color: .Some(mc_text(state.theme))
                     })
                     v.text("rel", art.relative_path, path_st)
                     if !art.is_stale {
-                        draw_mc_badge(mut v, "rec_b", "Recent", mc_green())
+                        draw_mc_badge(mut v, "rec_b", "Recent", mc_green(state.theme))
                     }
                     if art.shared_clone_bytes > 0u64 {
-                        draw_mc_badge(mut v, "aclone_b", "+${format_bytes(art.shared_clone_bytes)} APFS cloned", mc_muted())
+                        draw_mc_badge(mut v, "aclone_b", "+${format_bytes(art.shared_clone_bytes)} APFS cloned", mc_muted(state.theme))
                     }
                     v.spacer("asp", .Fill, .Fixed { pt: 1.0 })
                     let asz_st = v.style(ui.Style {
                         font: ui.Font { size_pt: 12.0, scale: 12.0 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Right, tabular_digits: true }
-                        color: .Some(mc_muted())
+                        color: .Some(mc_muted(state.theme))
                     })
                     v.text("asz", format_bytes(art.size_bytes), asz_st)
-                    draw_mc_icon_btn(mut v, "rev_btn", "Reveal in Finder", "arrow.up.right.square", mc_muted(), false, .RevealFile { path: art.path.clone() })
+                    let t = draw_mc_icon_btn(mut v, "rev_btn", "Reveal in Finder", "arrow.up.right.square", mc_muted(state.theme), false, "Show this folder in Finder", .RevealFile { path: art.path.clone() })
+                    if tip == "" { tip = t }
                 }
                 v.on_click(.ToggleArtifactSelection { repo_idx, art_idx: j })
             }
@@ -646,19 +783,19 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut v: ui.View<UiMsg>) {
                     v.row("git_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                         let info_st = v.style(ui.Style {
                             font: ui.Font.sized(11.5, ui.FACE_REGULAR)
-                            color: .Some(if meta.stale_worktrees > 0u64 { mc_orange() } else { mc_muted() })
+                            color: .Some(if meta.stale_worktrees > 0u64 { mc_orange(state.theme) } else { mc_muted(state.theme) })
                         })
                         v.text_box("gmeta", git_meta_summary(meta), .Fill, .Hug, info_st)
-                        draw_mc_small_btn(mut v, "git_maint", "Git maintenance", false, busy, .RunGitMaintenance { repo: repo.id.clone() })
-                        draw_mc_small_btn(mut v, "git_blobs", "Largest blobs", false, busy, .AnalyzeGitBlobs { repo: repo.id.clone() })
+                        draw_mc_small_btn(mut v, "git_maint", "Git maintenance", false, busy, state.theme, .RunGitMaintenance { repo: repo.id.clone() })
+                        draw_mc_small_btn(mut v, "git_blobs", "Largest blobs", false, busy, state.theme, .AnalyzeGitBlobs { repo: repo.id.clone() })
                     }
                     if git_note_for(state, repo.id) is .Some(note) {
                         let note_st = v.style(ui.Style {
                             font: ui.Font.sized(11.0, ui.FACE_MONO)
-                            color: .Some(mc_muted())
-                            bg: .Some(mc_sunken_bg())
+                            color: .Some(mc_muted(state.theme))
+                            bg: .Some(mc_sunken_bg(state.theme))
                             border_w: 1.0
-                            border: .Some(mc_border())
+                            border: .Some(mc_border(state.theme))
                             radius: 6.0
                             pad: ui.Insets.all(8.0)
                         })
@@ -697,33 +834,26 @@ fn draw_empty_repos_view(state: UiState, mut v: ui.View<UiMsg>) {
 
     let box_st = v.style(ui.Style { pad: ui.Insets.xy(20.0, 26.0) })
     v.col("empty_repos", ui.Box { style: box_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        v.system_symbol("empty_ic", if state.is_scanning { "magnifyingglass" } else { "checkmark.circle" }, 22.0, 20.0, ui.FACE_REGULAR, .Color { color: mc_muted() })
-        let h_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
-        let p_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+        v.system_symbol("empty_ic", if state.is_scanning { "magnifyingglass" } else { "checkmark.circle" }, 22.0, 20.0, ui.FACE_REGULAR, .Color { color: mc_muted(state.theme) })
+        let h_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(mc_text(state.theme)) })
+        let p_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
         v.text("h", headline, h_st)
         v.text("p", hint, p_st)
 
         if !state.is_scanning {
             if state.config.watched_folders.is_empty() {
                 v.row("empty_acts", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    draw_mc_primary_btn(mut v, "add_f", "+ Add Folder...", mc_accent(), false, .ChooseWatchedFolders)
+                    draw_mc_primary_btn(mut v, "add_f", "+ Add Folder...", mc_accent(state.theme), false, .ChooseWatchedFolders)
                     let max_sug = std.num.min(state.suggested_folders.len(), 3u64)
                     for i in 0..max_sug {
                         let folder = state.suggested_folders[i]
-                        draw_mc_small_btn(
-                            mut v,
-                            "sug_$i",
-                            "+ ${ui_abbreviate_home(folder, state.home_dir)}",
-                            false,
-                            false,
-                            .AddWatchedFolderPath { path: folder.clone() },
-                        )
+                        draw_mc_small_btn(mut v, "sug_$i", "+ ${ui_abbreviate_home(folder, state.home_dir)}", false, false, state.theme, .AddWatchedFolderPath { path: folder.clone() })
                     }
                 }
             } else if !q.is_empty() {
-                draw_mc_small_btn(mut v, "clr_flt", "Clear filter", false, false, .CloseSearch)
+                draw_mc_small_btn(mut v, "clr_flt", "Clear filter", false, false, state.theme, .CloseSearch)
             } else if state.config.show_stale_only && !state.repos.is_empty() {
-                draw_mc_small_btn(mut v, "open_settings", "Open Settings", false, false, .OpenSettings)
+                draw_mc_small_btn(mut v, "open_settings", "Open Settings", false, false, state.theme, .OpenSettings)
             }
         }
     }
@@ -744,21 +874,21 @@ fn draw_system_section(state: UiState, total_bytes: u64, mut v: ui.View<UiMsg>) 
     v.col("sys_section", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         let hdr_st = v.style(ui.Style {
             pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 10.0 }
-            hover_bg: .Some(mc_row_hover())
+            hover_bg: .Some(mc_row_hover(state.theme))
         })
         v.row("sys_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            draw_mc_chevron(mut v, "sys_chev", state.is_system_expanded, .ToggleSystemExpanded)
-            draw_mc_tri_checkbox(mut v, "sys_chk", ui_system_check_state(state), avail_indices.is_empty(), .ToggleSystemSelection)
-            let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
+            draw_mc_chevron(mut v, "sys_chev", state.is_system_expanded, state.theme, .ToggleSystemExpanded)
+            draw_mc_tri_checkbox(mut v, "sys_chk", ui_system_check_state(state), avail_indices.is_empty(), state.theme, .ToggleSystemSelection)
+            let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(mc_text(state.theme)) })
             v.text("sys_title", "System & Package Managers", title_st)
             if !state.is_system_expanded {
-                draw_mc_count_pill(mut v, "sys_cnt", avail_indices.len())
+                draw_mc_count_pill(mut v, "sys_cnt", avail_indices.len(), state.theme)
             }
             v.spacer("sys_sp", .Fill, .Fixed { pt: 1.0 })
             if total_bytes > 0u64 {
                 let sz_st = v.style(ui.Style {
                     font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Right, tabular_digits: true }
-                    color: .Some(mc_muted())
+                    color: .Some(mc_muted(state.theme))
                 })
                 v.text("sys_sz", format_bytes(total_bytes), sz_st)
             }
@@ -769,7 +899,7 @@ fn draw_system_section(state: UiState, total_bytes: u64, mut v: ui.View<UiMsg>) 
             if avail_indices.is_empty() {
                 let empty_st = v.style(ui.Style {
                     font: ui.Font.sized(12.5, ui.FACE_REGULAR)
-                    color: .Some(mc_muted())
+                    color: .Some(mc_muted(state.theme))
                     pad: ui.Insets { left: 70.0, top: 12.0, right: 14.0, bottom: 12.0 }
                 })
                 v.text(
@@ -783,7 +913,7 @@ fn draw_system_section(state: UiState, total_bytes: u64, mut v: ui.View<UiMsg>) 
                     v.col_ix(pos, ui.Box { w: .Fill, h: .Hug }) { mut v =>
                         draw_system_item_row(state, sys_idx, mut v)
                         if pos + 1u64 < avail_indices.len() {
-                            draw_mc_divider(mut v, "sdiv", 70.0)
+                            draw_mc_divider(mut v, "sdiv", 70.0, state.theme)
                         }
                     }
                 }
@@ -797,28 +927,28 @@ fn draw_system_item_row(state: UiState, sys_idx: u64, mut v: ui.View<UiMsg>) {
     let show_sub = !item.subtitle.is_empty() && !item.command_description.contains(item.subtitle)
     let row_st = v.style(ui.Style {
         pad: ui.Insets { left: 70.0, top: 9.0, right: 14.0, bottom: 9.0 }
-        hover_bg: .Some(mc_row_hover())
+        hover_bg: .Some(mc_row_hover(state.theme))
     })
     v.row("sys_row", ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
         let chk_st: ui.kit.CheckState = if item.is_selected { .Checked } else { .Unchecked }
-        draw_mc_tri_checkbox(mut v, "schk", chk_st, !item.is_available, .ToggleSystemItem { sys_idx })
+        draw_mc_tri_checkbox(mut v, "schk", chk_st, !item.is_available, state.theme, .ToggleSystemItem { sys_idx })
 
         v.col("smeta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
             v.row("stitle_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                let t_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(mc_text()) })
+                let t_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(mc_text(state.theme)) })
                 v.text("stitle", item.title, t_st)
                 if item.is_cli_task {
-                    draw_mc_badge(mut v, "cli_b", "CLI", mc_orange())
+                    draw_mc_badge(mut v, "cli_b", "CLI", mc_orange(state.theme))
                 }
                 if item.shared_clone_bytes > 0u64 {
-                    draw_mc_badge(mut v, "sclone_b", "+${format_bytes(item.shared_clone_bytes)} APFS cloned", mc_muted())
+                    draw_mc_badge(mut v, "sclone_b", "+${format_bytes(item.shared_clone_bytes)} APFS cloned", mc_muted(state.theme))
                 }
             }
             if show_sub {
-                let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
                 v.text("ssub", item.subtitle, sub_st)
             }
-            let cmd_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(mc_subtle()) })
+            let cmd_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(mc_subtle(state.theme)) })
             v.text("scmd", item.command_description, cmd_st)
         }
 
@@ -826,7 +956,7 @@ fn draw_system_item_row(state: UiState, sys_idx: u64, mut v: ui.View<UiMsg>) {
             .Some(sz) => {
                 let sz_st = v.style(ui.Style {
                     font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_MEDIUM, explicit_face: true, align: .Right, tabular_digits: true }
-                    color: .Some(mc_text())
+                    color: .Some(mc_text(state.theme))
                 })
                 v.text_box("ssz", format_bytes(sz), .Fixed { pt: 76.0 }, .Hug, sz_st)
             }
@@ -836,7 +966,7 @@ fn draw_system_item_row(state: UiState, sys_idx: u64, mut v: ui.View<UiMsg>) {
                 } else {
                     "CLI task"
                 }
-                let tag_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+                let tag_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
                 v.text("stag", lbl, tag_st)
             }
         }
@@ -863,20 +993,20 @@ fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut v: ui.View<UiM
     v.col("mac_section", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         let hdr_st = v.style(ui.Style {
             pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 10.0 }
-            hover_bg: .Some(mc_row_hover())
+            hover_bg: .Some(mc_row_hover(state.theme))
         })
         v.row("mac_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            draw_mc_chevron(mut v, "mac_chev", state.is_mac_cleanup_expanded, .ToggleMacCleanupExpanded)
-            draw_mc_tri_checkbox(mut v, "mac_chk", ui_mac_cleanup_check_state(state), !has_selectable, .ToggleMacCleanupSelection)
-            let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
+            draw_mc_chevron(mut v, "mac_chev", state.is_mac_cleanup_expanded, state.theme, .ToggleMacCleanupExpanded)
+            draw_mc_tri_checkbox(mut v, "mac_chk", ui_mac_cleanup_check_state(state), !has_selectable, state.theme, .ToggleMacCleanupSelection)
+            let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(mc_text(state.theme)) })
             v.text("mac_title", "Mac Cleanup", title_st)
             if !state.is_mac_cleanup_expanded {
-                draw_mc_count_pill(mut v, "mac_cnt", vis.len())
+                draw_mc_count_pill(mut v, "mac_cnt", vis.len(), state.theme)
             }
             v.spacer("mac_sp", .Fill, .Fixed { pt: 1.0 })
             let sz_st = v.style(ui.Style {
                 font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Right, tabular_digits: true }
-                color: .Some(mc_muted())
+                color: .Some(mc_muted(state.theme))
             })
             v.text("mac_sz", format_bytes(total_bytes), sz_st)
         }
@@ -887,7 +1017,7 @@ fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut v: ui.View<UiM
             if groups.is_empty() && !state.is_mac_busy {
                 let empty_st = v.style(ui.Style {
                     font: ui.Font.sized(12.5, ui.FACE_REGULAR)
-                    color: .Some(mc_muted())
+                    color: .Some(mc_muted(state.theme))
                     pad: ui.Insets { left: 70.0, top: 12.0, right: 14.0, bottom: 12.0 }
                 })
                 v.text(
@@ -901,13 +1031,13 @@ fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut v: ui.View<UiM
                     v.col_ix(gi, ui.Box { w: .Fill, h: .Hug }) { mut v =>
                         draw_mac_group_row(state, group, !trimmed_q.is_empty(), mut v)
                         if gi + 1u64 < groups.len() {
-                            draw_mc_divider(mut v, "gdiv", 46.0)
+                            draw_mc_divider(mut v, "gdiv", 46.0, state.theme)
                         }
                     }
                 }
             }
 
-            draw_mc_divider(mut v, "maint_div", 46.0)
+            draw_mc_divider(mut v, "maint_div", 46.0, state.theme)
             draw_maintenance_dropdown(state, mut v)
         }
     }
@@ -929,29 +1059,23 @@ fn draw_mac_group_row(state: UiState, group: str, force_expand: bool, mut v: ui.
 
     let hdr_st = v.style(ui.Style {
         pad: ui.Insets { left: 32.0, top: 9.0, right: 14.0, bottom: 9.0 }
-        hover_bg: .Some(mc_row_hover())
+        hover_bg: .Some(mc_row_hover(state.theme))
     })
     v.row("grp_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-        draw_mc_chevron(mut v, "gchev", is_expanded, .ToggleMacGroupExpanded { group: group.clone() })
-        draw_mc_tri_checkbox(
-            mut v,
-            "gchk",
-            ui_mac_group_check_state(state, group),
-            !has_selectable,
-            .ToggleMacGroupSelection { group: group.clone() },
-        )
-        let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(mc_text()) })
+        draw_mc_chevron(mut v, "gchev", is_expanded, state.theme, .ToggleMacGroupExpanded { group: group.clone() })
+        draw_mc_tri_checkbox(mut v, "gchk", ui_mac_group_check_state(state, group), !has_selectable, state.theme, .ToggleMacGroupSelection { group: group.clone() })
+        let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(mc_text(state.theme)) })
         v.text("gname", group, title_st)
         if !is_expanded {
-            draw_mc_count_pill(mut v, "gcnt", indices.len())
+            draw_mc_count_pill(mut v, "gcnt", indices.len(), state.theme)
         }
         if mac_review_note(group) is .Some(_) {
-            v.system_symbol("gnote_ic", "info.circle", 12.0, 11.0, ui.FACE_REGULAR, .Color { color: mc_muted() })
+            v.system_symbol("gnote_ic", "info.circle", 12.0, 11.0, ui.FACE_REGULAR, .Color { color: mc_muted(state.theme) })
         }
         v.spacer("gsp", .Fill, .Fixed { pt: 1.0 })
         let sz_st = v.style(ui.Style {
             font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_MEDIUM, explicit_face: true, align: .Right, tabular_digits: true }
-            color: .Some(mc_text())
+            color: .Some(mc_text(state.theme))
         })
         v.text_box("gsz", format_bytes(group_bytes), .Fixed { pt: 76.0 }, .Hug, sz_st)
     }
@@ -963,7 +1087,7 @@ fn draw_mac_group_row(state: UiState, group: str, force_expand: bool, mut v: ui.
             if mac_review_note(group) is .Some(note) {
                 let note_st = v.style(ui.Style {
                     font: ui.Font.sized(11.5, ui.FACE_REGULAR)
-                    color: .Some(mc_muted())
+                    color: .Some(mc_muted(state.theme))
                     pad: ui.Insets { left: 88.0, top: 2.0, right: 14.0, bottom: 6.0 }
                 })
                 v.text("gnote", note, note_st)
@@ -979,6 +1103,7 @@ fn draw_mac_group_row(state: UiState, group: str, force_expand: bool, mut v: ui.
 }
 
 fn draw_mac_item_row(state: UiState, item_idx: u64, mut v: ui.View<UiMsg>) {
+    let tip = ""
     let item = state.mac_inventory.items[item_idx]
     let is_busy = ui_mac_candidate_is_running(state, item)
     let is_checked = !is_busy && item.is_selected
@@ -990,30 +1115,30 @@ fn draw_mac_item_row(state: UiState, item_idx: u64, mut v: ui.View<UiMsg>) {
 
     let row_st = v.style(ui.Style {
         pad: ui.Insets { left: 88.0, top: 6.0, right: 14.0, bottom: 6.0 }
-        hover_bg: .Some(mc_row_hover())
+        hover_bg: .Some(mc_row_hover(state.theme))
     })
     v.row("mitem", ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
         let chk_st: ui.kit.CheckState = if is_checked { .Checked } else { .Unchecked }
-        draw_mc_tri_checkbox(mut v, "mchk", chk_st, is_busy, .ToggleMacItemSelection { item_idx })
+        draw_mc_tri_checkbox(mut v, "mchk", chk_st, is_busy, state.theme, .ToggleMacItemSelection { item_idx })
 
         v.col("mmeta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            let t_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text()) })
+            let t_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text(state.theme)) })
             v.text("mtitle", title, t_st)
             if item.removal == .Truncate || item.removal == .Evict {
-                let act_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(mc_orange()) })
+                let act_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(mc_orange(state.theme)) })
                 v.text("mact", mac_candidate_action_title(item.removal), act_st)
             }
-            let p_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+            let p_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
             v.text("mpath", ui_abbreviate_home(item.path, state.home_dir), p_st)
         }
 
         if is_busy {
             match ui_find_quittable_app(state, item) {
                 .Some(app) => {
-                    draw_mc_ghost_btn(mut v, "quit_app", "Quit ${app.name}...", mc_orange(), state.is_mac_busy, .RequestQuitApp { app })
+                    draw_mc_ghost_btn(mut v, "quit_app", "Quit ${app.name}...", mc_orange(state.theme), state.is_mac_busy, .RequestQuitApp { app })
                 }
                 .None => {
-                    let run_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+                    let run_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
                     v.text("running", "Running", run_st)
                 }
             }
@@ -1021,15 +1146,18 @@ fn draw_mac_item_row(state: UiState, item_idx: u64, mut v: ui.View<UiMsg>) {
 
         let sz_st = v.style(ui.Style {
             font: ui.Font { size_pt: 12.0, scale: 12.0 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Right, tabular_digits: true }
-            color: .Some(mc_muted())
+            color: .Some(mc_muted(state.theme))
         })
         v.text("msz", format_bytes(item.bytes), sz_st)
-        draw_mc_icon_btn(mut v, "mrev", "Reveal in Finder", "arrow.up.right.square", mc_muted(), false, .RevealFile { path: item.path.clone() })
-        draw_mc_icon_btn(mut v, "mexcl", "Exclude from Mac Cleanup", "eye.slash", mc_muted(), false, .ExcludeMacPath { path: item.path.clone() })
+        let t = draw_mc_icon_btn(mut v, "mrev", "Reveal in Finder", "arrow.up.right.square", mc_muted(state.theme), false, "Show this item in Finder", .RevealFile { path: item.path.clone() })
+        if tip == "" { tip = t }
+        let t = draw_mc_icon_btn(mut v, "mexcl", "Exclude from Mac Cleanup", "eye.slash", mc_muted(state.theme), false, "Hide this item from Mac Cleanup; manage hidden items in Settings", .ExcludeMacPath { path: item.path.clone() })
+        if tip == "" { tip = t }
     }
     if !is_busy {
         v.on_click(.ToggleMacItemSelection { item_idx })
     }
+    draw_mc_tip_layer(mut v, tip, state.theme)
 }
 
 fn draw_maintenance_dropdown(state: UiState, mut v: ui.View<UiMsg>) {
@@ -1038,12 +1166,12 @@ fn draw_maintenance_dropdown(state: UiState, mut v: ui.View<UiMsg>) {
     v.col("maint_section", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         let hdr_st = v.style(ui.Style {
             pad: ui.Insets { left: 32.0, top: 9.0, right: 14.0, bottom: 9.0 }
-            hover_bg: .Some(mc_row_hover())
+            hover_bg: .Some(mc_row_hover(state.theme))
         })
         v.row("maint_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            draw_mc_chevron(mut v, "mchev", state.is_maintenance_expanded, .ToggleMaintenanceExpanded)
-            draw_mc_tri_checkbox(mut v, "mchk", check, state.is_mac_busy, .ToggleMaintenanceSelection)
-            let t_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(mc_text()) })
+            draw_mc_chevron(mut v, "mchev", state.is_maintenance_expanded, state.theme, .ToggleMaintenanceExpanded)
+            draw_mc_tri_checkbox(mut v, "mchk", check, state.is_mac_busy, state.theme, .ToggleMaintenanceSelection)
+            let t_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(mc_text(state.theme)) })
             v.text("mtitle", "System Maintenance", t_st)
             v.spacer("msp", .Fill, .Fixed { pt: 1.0 })
         }
@@ -1053,44 +1181,44 @@ fn draw_maintenance_dropdown(state: UiState, mut v: ui.View<UiMsg>) {
             let body_st = v.style(ui.Style { pad: ui.Insets { left: 60.0, top: 4.0, right: 14.0, bottom: 14.0 } })
             v.col("maint_body", ui.Box { style: body_st, w: .Fill, h: .Hug }) { mut v =>
                 draw_maintenance_task(state, "sim_rt", "Remove simulator runtimes unused for 60 days", .Runtimes, mut v)
-                draw_mc_divider(mut v, "mdiv0", 0.0)
+                draw_mc_divider(mut v, "mdiv0", 0.0, state.theme)
                 draw_maintenance_task(state, "sim_unav", "Delete unavailable simulators", .Unavailable, mut v)
-                draw_mc_divider(mut v, "mdiv1", 0.0)
+                draw_mc_divider(mut v, "mdiv1", 0.0, state.theme)
                 draw_maintenance_task(state, "wt_prune", "Prune stale git worktrees", .WorktreePrune, mut v)
-                draw_mc_divider(mut v, "mdiv2", 0.0)
+                draw_mc_divider(mut v, "mdiv2", 0.0, state.theme)
                 draw_maintenance_task(state, "erase_logs", "Erase unified logs", .UnifiedLogs, mut v)
-                draw_mc_divider(mut v, "mdiv3", 0.0)
+                draw_mc_divider(mut v, "mdiv3", 0.0, state.theme)
                 draw_maintenance_task(state, "empty_trash", "Empty Trash", .EmptyTrash, mut v)
-                draw_mc_divider(mut v, "snap_div", 0.0)
+                draw_mc_divider(mut v, "snap_div", 0.0, state.theme)
 
                 draw_snapshots_header(state, mut v)
                 if !state.snapshots.is_empty() {
-                    draw_mc_divider(mut v, "snap_head_div", 0.0)
+                    draw_mc_divider(mut v, "snap_head_div", 0.0, state.theme)
                     for si in 0..state.snapshots.len() {
                         let date = state.snapshots[si]
                         v.col_ix(si, ui.Box { w: .Fill, h: .Hug }) { mut v =>
                             draw_maintenance_task(state, "snapshot", date, .Snapshot { date: date.clone() }, mut v)
                             if si + 1u64 < state.snapshots.len() {
-                                draw_mc_divider(mut v, "snap_row_div", 0.0)
+                                draw_mc_divider(mut v, "snap_row_div", 0.0, state.theme)
                             }
                         }
                     }
-                    draw_mc_divider(mut v, "snap_tail_div", 0.0)
+                    draw_mc_divider(mut v, "snap_tail_div", 0.0, state.theme)
                 }
 
                 v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    draw_mc_small_btn(mut v, "list_snaps", "List snapshots", false, state.is_mac_busy, .ListSnapshots)
+                    draw_mc_small_btn(mut v, "list_snaps", "List snapshots", false, state.is_mac_busy, state.theme, .ListSnapshots)
                     v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                    draw_mc_small_btn(mut v, "review", "Review selected", true, state.is_mac_busy || selected == 0u64, .ReviewMaintenance)
+                    draw_mc_small_btn(mut v, "review", "Review selected", true, state.is_mac_busy || selected == 0u64, state.theme, .ReviewMaintenance)
                 }
 
                 if !state.maintenance_message.is_empty() {
                     let out_st = v.style(ui.Style {
                         font: ui.Font.sized(11.5, ui.FACE_MONO)
-                        color: .Some(mc_muted())
-                        bg: .Some(mc_sunken_bg())
+                        color: .Some(mc_muted(state.theme))
+                        bg: .Some(mc_sunken_bg(state.theme))
                         border_w: 1.0
-                        border: .Some(mc_border())
+                        border: .Some(mc_border(state.theme))
                         radius: 6.0
                         pad: ui.Insets.all(8.0)
                     })
@@ -1118,16 +1246,16 @@ fn draw_maintenance_task(state: UiState, key: str, label: str, task: MacMaintena
     let size_text = maintenance_size_text(state, key)
     let row_st = v.style(ui.Style {
         pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 9.0 }
-        hover_bg: .Some(mc_row_hover())
+        hover_bg: .Some(mc_row_hover(state.theme))
     })
     v.row(key, ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        draw_mc_tri_checkbox(mut v, "check", check, state.is_mac_busy, .ToggleMaintenanceTask { task: task.clone() })
-        let label_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text()) })
+        draw_mc_tri_checkbox(mut v, "check", check, state.is_mac_busy, state.theme, .ToggleMaintenanceTask { task: task.clone() })
+        let label_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text(state.theme)) })
         v.text_box("label", label, .Fill, .Hug, label_st)
         if !size_text.is_empty() {
             let sz_st = v.style(ui.Style {
                 font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_MEDIUM, explicit_face: true, align: .Right, tabular_digits: true }
-                color: .Some(mc_text())
+                color: .Some(mc_text(state.theme))
             })
             v.text_box("msz", size_text, .Fixed { pt: 76.0 }, .Hug, sz_st)
         }
@@ -1149,11 +1277,11 @@ fn draw_snapshots_header(state: UiState, mut v: ui.View<UiMsg>) {
     let check = check_state_from_counts(selected, state.snapshots.len())
     let row_st = v.style(ui.Style {
         pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 4.0 }
-        hover_bg: .Some(mc_row_hover())
+        hover_bg: .Some(mc_row_hover(state.theme))
     })
     v.row("tm_hdr", ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        draw_mc_tri_checkbox(mut v, "tmchk", check, state.is_mac_busy, .ToggleSnapshotsSelection)
-        let head_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(mc_muted()) })
+        draw_mc_tri_checkbox(mut v, "tmchk", check, state.is_mac_busy, state.theme, .ToggleSnapshotsSelection)
+        let head_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(mc_muted(state.theme)) })
         v.text("tmh", "Local Time Machine snapshots", head_st)
     }
     if !state.is_mac_busy {
@@ -1161,7 +1289,7 @@ fn draw_snapshots_header(state: UiState, mut v: ui.View<UiMsg>) {
     }
     let desc_st = v.style(ui.Style {
         font: ui.Font.sized(11.5, ui.FACE_REGULAR)
-        color: .Some(mc_subtle())
+        color: .Some(mc_subtle(state.theme))
         pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 2.0 }
     })
     v.text("tmd", "Removing a snapshot permanently removes that local restore point. Backup disks are unaffected.", desc_st)
@@ -1183,13 +1311,13 @@ fn draw_footer_bar(state: UiState, mut v: ui.View<UiMsg>) {
     }
 
     let bar_st = v.style(ui.Style {
-        bg: .Some(mc_chrome_bg())
+        bg: .Some(mc_surface(state.theme))
         pad: ui.Insets.xy(20.0, 12.0)
     })
     v.row("footer", ui.Box { style: bar_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
         let sum_st = v.style(ui.Style {
             font: ui.Font { size_pt: 13.5, scale: 13.5 / 13.0, face: ui.FACE_SEMIBOLD, explicit_face: true, tabular_digits: true }
-            color: .Some(mc_text())
+            color: .Some(mc_text(state.theme))
         })
         v.text("sel_sum", summary, sum_st)
 
@@ -1201,7 +1329,7 @@ fn draw_footer_bar(state: UiState, mut v: ui.View<UiMsg>) {
             }
             let disk_st = v.style(ui.Style {
                 font: ui.Font { size_pt: 11.5, scale: 11.5 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, tabular_digits: true }
-                color: .Some(if ui_is_disk_space_low(state) { mc_orange() } else { mc_muted() })
+                color: .Some(if ui_is_disk_space_low(state) { mc_orange(state.theme) } else { mc_muted(state.theme) })
             })
             v.text("disk_proj", disk_text, disk_st)
         }
@@ -1213,7 +1341,7 @@ fn draw_footer_bar(state: UiState, mut v: ui.View<UiMsg>) {
                 .Weekly => "· Weekly check active"
                 .Custom => "· Custom cron active"
             }
-            let hint_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+            let hint_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
             v.text("notif_hint", hint, hint_st)
         }
 
@@ -1222,14 +1350,14 @@ fn draw_footer_bar(state: UiState, mut v: ui.View<UiMsg>) {
         let (selected, available) = ui_root_selection_counts(state)
         if available > 0u64 {
             let label = if selected == available { "Deselect all" } else { "Select all" }
-            draw_mc_ghost_btn(mut v, "toggle_all", label, mc_muted(), state.is_cleaning, .ToggleRootSelection)
+            draw_mc_ghost_btn(mut v, "toggle_all", label, mc_muted(state.theme), state.is_cleaning, .ToggleRootSelection)
         }
 
         draw_mc_primary_btn(
             mut v,
             "clean_btn",
             if state.is_cleaning { "Cleaning..." } else { "Clean Selected" },
-            mc_red(),
+            mc_red(state.theme),
             total_sel == 0u64 || state.is_cleaning || state.is_scanning,
             .OpenConfirmClean,
         )

@@ -747,6 +747,16 @@ int32_t mc_mac_plist_json(
     }
 }
 
+/// Returns 1 when the system appearance is dark, 0 when light. Uses the app's effective
+/// appearance (resolves to the current system setting when the app does not override it).
+int32_t mc_mac_system_dark(void) {
+    @autoreleasepool {
+        NSAppearance *eff = [[NSApplication sharedApplication] effectiveAppearance];
+        NSString *best = [eff bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
+        return [best isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
+    }
+}
+
 int32_t mc_mac_can_read_tcc(void) {
     int fd = open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd >= 0) {

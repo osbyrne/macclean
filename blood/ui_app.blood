@@ -95,19 +95,18 @@ fn run_window(
     let r = ui.app.Runner.open<ui.app.Main, UiMsg>()
     defer r.close()
 
-    let win_spec = ui.app.WindowSpec {
-        kind: .Standard {
-            initial_size: ui.Size.new(920.0, 680.0)
-            min: .Some(ui.Size.new(760.0, 520.0))
-            close: .Close
-        }
-        theme: ui.tokens.Theme.Dark
-        capacity: 2048u64
-    }
-
     while r.next(
         mut state,
         |s, mut sh| {
+            let win_spec = ui.app.WindowSpec {
+                kind: .Standard {
+                    initial_size: ui.Size.new(920.0, 680.0)
+                    min: .Some(ui.Size.new(760.0, 520.0))
+                    close: .Close
+                }
+                theme: s.theme
+                capacity: 2048u64
+            }
             sh.window_with(ui.app.MAIN, "MacClean", win_spec)
             if ui_state_is_busy(s) || !s.outbox.is_empty() {
                 sh.every("bg_poll", std.time.millis(125i64), .PollBg)
@@ -141,6 +140,7 @@ pub fn run_gui(headless_render_path: Option<str>) -> u8 needs { std.sys.Clock, s
 
     provide { ui.desktop.Host.Live } {
         let state = load_initial_ui_state()
+        state.theme = mac_system_theme()
         let now_secs = now_unix_secs()
         queue_scan(mut state)
         if should_auto_check_updates(state.config.updates.auto_check, state.config.updates.last_checked_secs, now_secs) {

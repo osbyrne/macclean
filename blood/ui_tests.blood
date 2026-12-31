@@ -136,6 +136,8 @@ test "default select-all selects unpinned repos, available system items, and non
     assert state.mac_inventory.items[0].is_selected
     assert !state.mac_inventory.items[1].is_selected
     assert !state.mac_inventory.items[2].is_selected
+    // Maintenance: every task selected by default (no snapshots listed yet)
+    assert state.selected_maintenance.len() == 5u64
 
     // Root is indeterminate because pinned repo is visible (show_stale_only: false) and unselected
     assert ui_repos_check_state(state) == .Indeterminate
@@ -297,6 +299,29 @@ test "expanding maintenance measures task sizes once" {
         state.is_measuring_maintenance = true
         handle_ui_msg(mut state, .ToggleMaintenanceExpanded, mut cmds)
         assert state.outbox.len() == 1u64
+    }
+}
+
+test "listing snapshots preselects only newly discovered snapshots" {
+    provide { std.sys.Host, ui.desktop.Host.Memory, MacAppSys } {
+        let state = UiState {}
+        let cmds = ui.Cmds.new<UiMsg>()
+        apply_default_selection(mut state)
+        assert state.selected_maintenance.len() == 5u64
+
+        apply_bg_result(mut state, .SnapshotsDone { snapshots: ["2026-12-30-120000", "2026-12-31-090000"], message: "" })
+        // Fixed tasks keep their default selection; both new snapshots arrive selected.
+        assert state.selected_maintenance.len() == 7u64
+        assert ui_maintenance_task_selected(state, .Snapshot { date: "2026-12-30-120000" })
+        assert ui_maintenance_task_selected(state, .Snapshot { date: "2026-12-31-090000" })
+
+        // A snapshot the user deselected stays deselected on re-list; new ones arrive selected.
+        handle_ui_msg(mut state, .ToggleMaintenanceTask { task: .Snapshot { date: "2026-12-30-120000" } }, mut cmds)
+        apply_bg_result(mut state, .SnapshotsDone { snapshots: ["2026-12-30-120000", "2026-12-31-090000", "2027-01-01-100000"], message: "" })
+        assert !ui_maintenance_task_selected(state, .Snapshot { date: "2026-12-30-120000" })
+        assert ui_maintenance_task_selected(state, .Snapshot { date: "2026-12-31-090000" })
+        assert ui_maintenance_task_selected(state, .Snapshot { date: "2027-01-01-100000" })
+        assert state.selected_maintenance.len() == 7u64
     }
 }
 

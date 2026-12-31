@@ -43,6 +43,9 @@ pub shareable extern service MacBridgeSys {
     fn can_read_tcc() -> i32 = "mc_mac_can_read_tcc"
 
     @target(os = "macos")
+    fn system_dark() -> i32 = "mc_mac_system_dark"
+
+    @target(os = "macos")
     fn fnmatch(pat: [u8], text: [u8]) -> i32 = "mc_mac_fnmatch"
 
     @target(os = "macos")
@@ -85,6 +88,17 @@ pub fn home_dir() -> str needs { std.sys.Env } {
         if !v.is_empty() { return v }
     }
     "/tmp"
+}
+
+/// The system appearance, for the window theme. Falls back to dark off macOS.
+pub fn mac_system_theme() -> ui.tokens.Theme needs { MacBridgeSys } {
+    if std.os.target() is .MacOs {
+        if MacBridgeSys.system_dark() == 1 {
+            return .Dark
+        }
+        return .Light
+    }
+    .Dark
 }
 
 pub fn config_dir_path() -> str needs { std.sys.Env } {

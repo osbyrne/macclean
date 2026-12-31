@@ -210,6 +210,7 @@ pub struct UiState {
 
     pub snapshots: Vec<str> = []
     pub selected_maintenance: Vec<MacMaintenanceTask> = []
+    pub theme: ui.tokens.Theme = .Dark
     pub maintenance_message: str = ""
     pub managed_storage: Vec<MacManagedEntry> = []
     pub maintenance_sizes: Vec<(str, u64)> = []
@@ -398,6 +399,8 @@ pub fn apply_default_selection(mut state: UiState) {
         let excluded = vec_contains_str(state.mac_prefs.excluded, item.path)
         state.mac_inventory.items[i].is_selected = !busy && !excluded
     }
+    // Select every maintenance task (the fixed tasks plus any listed snapshots).
+    state.selected_maintenance = ui_maintenance_tasks(state.snapshots)
 }
 
 pub fn apply_scan_results(
@@ -1694,11 +1697,22 @@ pub fn apply_bg_result(mut state: UiState, move result: BgResult) needs { MacApp
         }
         .SnapshotsDone { snapshots, message } => {
             state.is_mac_busy = false
+            let previous = state.snapshots.clone()
             state.snapshots = snapshots
             let selected: Vec<MacMaintenanceTask> = []
             for task in ui_maintenance_tasks(state.snapshots) {
                 if ui_maintenance_task_selected(state, task) {
                     selected.push(task.clone())
+                }
+            }
+            // Newly listed snapshots default to selected, like every other checkbox;
+            // snapshots the user already deselected stay deselected.
+            for date in state.snapshots {
+                if !vec_contains_str(previous, date) {
+                    let task: MacMaintenanceTask = .Snapshot { date: date.clone() }
+                    if !ui_maintenance_task_selected(state, task.clone()) {
+                        selected.push(task)
+                    }
                 }
             }
             state.selected_maintenance = selected

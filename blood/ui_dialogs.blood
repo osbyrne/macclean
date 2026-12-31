@@ -5,6 +5,7 @@ namespace macclean
 // =========================================================================
 
 fn draw_modal_shell(
+    theme: ui.tokens.Theme,
     mut v: ui.View<UiMsg>,
     key: str,
     width: f32,
@@ -25,9 +26,9 @@ fn draw_modal_shell(
             let panel_st = v.style(ui.Style {
                 overlay: true
                 blocks_input: true
-                bg: .Some(mc_chrome_bg())
+                bg: .Some(mc_surface(theme))
                 border_w: 1.0
-                border: .Some(mc_border())
+                border: .Some(mc_border(theme))
                 radius: 12.0
                 pad: ui.Insets.all(20.0)
             })
@@ -68,37 +69,38 @@ pub fn draw_confirm_clean_modal(state: UiState, mut v: ui.View<UiMsg>) {
     let shared_clones = ui_selected_shared_clone_bytes(state)
     let unit = if total_count == 1u64 { "item" } else { "items" }
 
-    draw_modal_shell(mut v, "confirm_clean_modal", 540.0) { mut v =>
+    draw_modal_shell(
+    state.theme, mut v, "confirm_clean_modal", 540.0) { mut v =>
         v.col("hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-            let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
-            let s_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+            let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(mc_text(state.theme)) })
+            let s_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
             v.text("t", "Clean $total_count selected $unit?", t_st)
             v.text("s", "Estimated size: ${format_bytes(total_bytes)}.", s_st)
         }
 
         let box_st = v.style(ui.Style {
-            bg: .Some(mc_card_bg())
+            bg: .Some(mc_surface(state.theme))
             border_w: 1.0
-            border: .Some(mc_border())
+            border: .Some(mc_border(state.theme))
             radius: 8.0
             clip_children: true
         })
         v.scroll("items_scroll", ui.Box { style: box_st, w: .Fill, h: .Fixed { pt: 220.0 } }) { mut v =>
             let inner_st = v.style(ui.Style { pad: ui.Insets.all(10.0) })
-            let path_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(mc_text()) })
-            let title_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text()) })
+            let path_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(mc_text(state.theme)) })
+            let title_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text(state.theme)) })
             let sz_st = v.style(ui.Style {
                 font: ui.Font { size_pt: 11.5, scale: 11.5 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Right, tabular_digits: true }
-                color: .Some(mc_muted())
+                color: .Some(mc_muted(state.theme))
             })
-            let more_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+            let more_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
 
             v.col("list", ui.Box { style: inner_st, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
                 let art_shown = std.num.min(sel_artifacts.len(), 16u64)
                 for i in 0..art_shown {
                     let art = sel_artifacts[i]
                     v.row_at("art", i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        draw_mc_badge(mut v, "b", "Delete", mc_orange())
+                        draw_mc_badge(mut v, "b", "Delete", mc_orange(state.theme))
                         v.text_box("p", ui_abbreviate_home(art.path, state.home_dir), .Fill, .Hug, path_st)
                         v.text("sz", format_bytes(art.size_bytes), sz_st)
                     }
@@ -110,7 +112,7 @@ pub fn draw_confirm_clean_modal(state: UiState, mut v: ui.View<UiMsg>) {
                 for i in 0..sel_sys.len() {
                     let item = sel_sys[i]
                     v.row_at("sys", i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        draw_mc_badge(mut v, "b", if item.is_cli_task { "CLI" } else { "Delete" }, mc_orange())
+                        draw_mc_badge(mut v, "b", if item.is_cli_task { "CLI" } else { "Delete" }, mc_orange(state.theme))
                         if item.is_cli_task {
                             v.text_box("p", item.command_description, .Fill, .Hug, path_st)
                         } else {
@@ -128,7 +130,7 @@ pub fn draw_confirm_clean_modal(state: UiState, mut v: ui.View<UiMsg>) {
                 for i in 0..mac_shown {
                     let item = sel_mac[i]
                     v.row_at("mac", i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        draw_mc_badge(mut v, "b", "Delete", mc_orange())
+                        draw_mc_badge(mut v, "b", "Delete", mc_orange(state.theme))
                         v.text_box("p", ui_abbreviate_home(item.path, state.home_dir), .Fill, .Hug, path_st)
                         v.text("sz", format_bytes(item.bytes), sz_st)
                     }
@@ -139,11 +141,11 @@ pub fn draw_confirm_clean_modal(state: UiState, mut v: ui.View<UiMsg>) {
             }
         }
 
-        let warn_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+        let warn_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
         v.text("perm_warn", "Permanent deletion cannot be undone.", warn_st)
 
         if shared_clones > 0u64 {
-            let note_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+            let note_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
             v.text(
                 "clone_note",
                 "Note: ${format_bytes(shared_clones)} of selected data is shared via APFS copy-on-write clones and will only be freed once all clones (such as ~/.bun/install/cache or other repos) are also removed.",
@@ -153,8 +155,8 @@ pub fn draw_confirm_clean_modal(state: UiState, mut v: ui.View<UiMsg>) {
 
         v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            draw_mc_small_btn(mut v, "cancel", "Cancel", false, false, .CloseModal)
-            draw_mc_primary_btn(mut v, "delete", "Delete", mc_red(), false, .ConfirmClean)
+            draw_mc_small_btn(mut v, "cancel", "Cancel", false, false, state.theme, .CloseModal)
+            draw_mc_primary_btn(mut v, "delete", "Delete", mc_red(state.theme), false, .ConfirmClean)
         }
     }
 }
@@ -165,9 +167,10 @@ pub fn draw_confirm_clean_modal(state: UiState, mut v: ui.View<UiMsg>) {
 
 pub fn draw_exclude_repo_modal(state: UiState, repo_idx: u64, mut v: ui.View<UiMsg>) {
     let root_path = if repo_idx < state.repos.len() { state.repos[repo_idx].root_path } else { "" }
-    draw_modal_shell(mut v, "exclude_repo_modal", 460.0) { mut v =>
-        let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
-        let b_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+    draw_modal_shell(
+    state.theme, mut v, "exclude_repo_modal", 460.0) { mut v =>
+        let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(mc_text(state.theme)) })
+        let b_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
         v.text("title", "Never clean this repo?", t_st)
         v.text(
             "body",
@@ -176,8 +179,8 @@ pub fn draw_exclude_repo_modal(state: UiState, repo_idx: u64, mut v: ui.View<UiM
         )
         v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            draw_mc_small_btn(mut v, "cancel", "Cancel", false, false, .CloseModal)
-            draw_mc_primary_btn(mut v, "confirm", "Add .noclean", mc_accent(), false, .ConfirmExcludeRepo)
+            draw_mc_small_btn(mut v, "cancel", "Cancel", false, false, state.theme, .CloseModal)
+            draw_mc_primary_btn(mut v, "confirm", "Add .noclean", mc_accent(state.theme), false, .ConfirmExcludeRepo)
         }
     }
 }
@@ -197,41 +200,42 @@ pub fn draw_update_modal(state: UiState, mut v: ui.View<UiMsg>) {
         .None => "Software Update"
     }
 
-    draw_modal_shell(mut v, "update_modal", 540.0) { mut v =>
-        let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
+    draw_modal_shell(
+    state.theme, mut v, "update_modal", 540.0) { mut v =>
+        let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(mc_text(state.theme)) })
         v.text("title", heading, t_st)
 
         if rel_opt is .Some(rel) {
             v.row("badges", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                draw_mc_badge(mut v, "ver_b", "v${state.app_version} -> v${rel.version}", mc_accent())
-                draw_mc_badge(mut v, "ch_b", state.install_channel_name, mc_muted())
+                draw_mc_badge(mut v, "ver_b", "v${state.app_version} -> v${rel.version}", mc_accent(state.theme))
+                draw_mc_badge(mut v, "ch_b", state.install_channel_name, mc_muted(state.theme))
             }
 
             let notes_wrap_st = v.style(ui.Style {
-                bg: .Some(mc_card_bg())
+                bg: .Some(mc_surface(state.theme))
                 border_w: 1.0
-                border: .Some(mc_border())
+                border: .Some(mc_border(state.theme))
                 radius: 8.0
                 pad: ui.Insets.all(10.0)
             })
             v.col("notes_box", ui.Box { style: notes_wrap_st, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                let nh_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(mc_muted()) })
+                let nh_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(mc_muted(state.theme)) })
                 v.text("nh", "Release notes", nh_st)
                 v.scroll("notes_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 140.0 } }) { mut v =>
-                    let nb_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text()) })
+                    let nb_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text(state.theme)) })
                     v.text("nb", if rel.body.is_empty() { "No release notes provided." } else { rel.body }, nb_st)
                 }
             }
         }
 
         draw_update_status_details(state, mut v)
-        draw_mc_divider(mut v, "udiv", 0.0)
+        draw_mc_divider(mut v, "udiv", 0.0, state.theme)
         draw_update_footer_actions(state, release_url, mut v)
     }
 }
 
 fn draw_update_status_details(state: UiState, mut v: ui.View<UiMsg>) {
-    let body_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
     match state.update_status {
         .Downloading { release } => {
             let name = release.asset_name ?? "installer"
@@ -245,25 +249,25 @@ fn draw_update_status_details(state: UiState, mut v: ui.View<UiMsg>) {
         }
         .OpenedInstaller { path, .. } => {
             let ok_st = v.style(ui.Style {
-                bg: .Some(mc_green().with_alpha(0.12))
+                bg: .Some(mc_green(state.theme).with_alpha(0.12))
                 radius: 8.0
                 pad: ui.Insets.all(10.0)
             })
             v.row("ok_box", ui.Box { style: ok_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                v.system_symbol("ok_ic", "checkmark.circle.fill", 15.0, 13.5, ui.FACE_MEDIUM, .Color { color: mc_green() })
-                let txt_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text()) })
+                v.system_symbol("ok_ic", "checkmark.circle.fill", 15.0, 13.5, ui.FACE_MEDIUM, .Color { color: mc_green(state.theme) })
+                let txt_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text(state.theme)) })
                 v.text_box("ok_t", "Verified installer opened (${ui_abbreviate_home(path, state.home_dir)}). Finish installing from Finder.", .Fill, .Hug, txt_st)
             }
         }
         .Error { message, .. } => {
             let err_st = v.style(ui.Style {
-                bg: .Some(mc_red().with_alpha(0.14))
+                bg: .Some(mc_red(state.theme).with_alpha(0.14))
                 radius: 8.0
                 pad: ui.Insets.all(10.0)
             })
             v.row("err_box", ui.Box { style: err_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                v.system_symbol("err_ic", "exclamationmark.triangle.fill", 15.0, 13.5, ui.FACE_MEDIUM, .Color { color: mc_red_text() })
-                let txt_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_red_text()) })
+                v.system_symbol("err_ic", "exclamationmark.triangle.fill", 15.0, 13.5, ui.FACE_MEDIUM, .Color { color: mc_red_text(state.theme) })
+                let txt_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_red_text(state.theme)) })
                 v.text_box("err_t", message, .Fill, .Hug, txt_st)
             }
         }
@@ -295,41 +299,34 @@ fn draw_nix_instructions(state: UiState, mut v: ui.View<UiMsg>) {
         command: .None
     }
     let card_st = v.style(ui.Style {
-        bg: .Some(mc_card_bg())
+        bg: .Some(mc_surface(state.theme))
         border_w: 1.0
-        border: .Some(mc_border())
+        border: .Some(mc_border(state.theme))
         radius: 8.0
         pad: ui.Insets.all(10.0)
     })
     v.col("nix_box", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-        let h_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
-        let p_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+        let h_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(mc_text(state.theme)) })
+        let p_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
         v.text("nh", info.heading, h_st)
         v.text("np", info.instructions, p_st)
         if info.kind == "store" {
             v.row("store_row", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                draw_mc_small_btn(mut v, "open_store", "Open Nix App Store", false, false, .OpenNixAppStore)
+                draw_mc_small_btn(mut v, "open_store", "Open Nix App Store", false, false, state.theme, .OpenNixAppStore)
             }
         }
         if info.command is .Some(cmd) {
             let cmd_box_st = v.style(ui.Style {
-                bg: .Some(mc_sunken_bg())
+                bg: .Some(mc_sunken_bg(state.theme))
                 border_w: 1.0
-                border: .Some(mc_border())
+                border: .Some(mc_border(state.theme))
                 radius: 6.0
                 pad: ui.Insets.all(8.0)
             })
             v.row("cmd_row", ui.Box { style: cmd_box_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                let c_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(mc_text()) })
+                let c_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(mc_text(state.theme)) })
                 v.text_box("cmd", cmd, .Fill, .Hug, c_st)
-                draw_mc_small_btn(
-                    mut v,
-                    "copy_cmd",
-                    if state.update_copied_command { "Copied" } else { "Copy" },
-                    state.update_copied_command,
-                    false,
-                    .CopyNixCommand { command: cmd.clone() },
-                )
+                draw_mc_small_btn(mut v, "copy_cmd", if state.update_copied_command { "Copied" } else { "Copy" }, state.update_copied_command, false, state.theme, .CopyNixCommand { command: cmd.clone() })
             }
         }
     }
@@ -340,39 +337,39 @@ fn draw_update_footer_actions(state: UiState, release_url: str, mut v: ui.View<U
         .Downloading { .. } | .Verifying { .. } | .Installing { .. } => {
             v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                draw_mc_small_btn(mut v, "hide", "Hide", false, false, .CloseModal)
-                draw_mc_primary_btn(mut v, "busy", "Installing...", mc_accent(), true, .NoOp)
+                draw_mc_small_btn(mut v, "hide", "Hide", false, false, state.theme, .CloseModal)
+                draw_mc_primary_btn(mut v, "busy", "Installing...", mc_accent(state.theme), true, .NoOp)
             }
         }
         .OpenedInstaller { .. } => {
             v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                draw_mc_primary_btn(mut v, "done", "Done", mc_accent(), false, .CloseModal)
+                draw_mc_primary_btn(mut v, "done", "Done", mc_accent(state.theme), false, .CloseModal)
             }
         }
         _ => {
             if ui_can_self_install_update(state) {
                 let is_retry = state.update_status is .Error { .. }
                 v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    draw_mc_ghost_btn(mut v, "notes", "Release notes", mc_accent(), false, .OpenExternalUrl { url: release_url.clone() })
-                    draw_mc_ghost_btn(mut v, "skip", "Skip", mc_muted(), false, .SkipAvailableUpdate)
+                    draw_mc_ghost_btn(mut v, "notes", "Release notes", mc_accent(state.theme), false, .OpenExternalUrl { url: release_url.clone() })
+                    draw_mc_ghost_btn(mut v, "skip", "Skip", mc_muted(state.theme), false, .SkipAvailableUpdate)
                     v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                    draw_mc_small_btn(mut v, "later", "Later", false, false, .CloseModal)
+                    draw_mc_small_btn(mut v, "later", "Later", false, false, state.theme, .CloseModal)
                     draw_mc_primary_btn(
                         mut v,
                         "install",
                         if is_retry { "Retry Install" } else { "Download & Install" },
-                        mc_accent(),
+                        mc_accent(state.theme),
                         false,
                         .StartUpdateInstall,
                     )
                 }
             } else {
                 v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    draw_mc_ghost_btn(mut v, "skip", "Skip this version", mc_muted(), false, .SkipAvailableUpdate)
+                    draw_mc_ghost_btn(mut v, "skip", "Skip this version", mc_muted(state.theme), false, .SkipAvailableUpdate)
                     v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                    draw_mc_small_btn(mut v, "close", "Close", false, false, .CloseModal)
-                    draw_mc_primary_btn(mut v, "open_gh", "Open Release Page", mc_accent(), false, .OpenExternalUrl { url: release_url.clone() })
+                    draw_mc_small_btn(mut v, "close", "Close", false, false, state.theme, .CloseModal)
+                    draw_mc_primary_btn(mut v, "open_gh", "Open Release Page", mc_accent(state.theme), false, .OpenExternalUrl { url: release_url.clone() })
                 }
             }
         }
@@ -383,11 +380,13 @@ fn draw_update_footer_actions(state: UiState, release_url: str, mut v: ui.View<U
 // Maintenance Confirm Modal
 // =========================================================================
 
-pub fn draw_maintenance_confirm_modal(ops: Vec<MacMaintenanceOp>, skipped: Vec<str>, mut v: ui.View<UiMsg>) {
-    draw_modal_shell(mut v, "maint_confirm_modal", 540.0) { mut v =>
-        let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
-        let op_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
-        let w_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+pub fn draw_maintenance_confirm_modal(
+    theme: ui.tokens.Theme,ops: Vec<MacMaintenanceOp>, skipped: Vec<str>, mut v: ui.View<UiMsg>) {
+    draw_modal_shell(
+    theme, mut v, "maint_confirm_modal", 540.0) { mut v =>
+        let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(mc_text(theme)) })
+        let op_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(mc_text(theme)) })
+        let w_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted(theme)) })
         v.text("title", "Review system maintenance", t_st)
         v.scroll("items_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 220.0 } }) { mut v =>
             v.col("items", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
@@ -406,8 +405,8 @@ pub fn draw_maintenance_confirm_modal(ops: Vec<MacMaintenanceOp>, skipped: Vec<s
         }
         v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            draw_mc_small_btn(mut v, "cancel", "Cancel", false, false, .CloseModal)
-            draw_mc_primary_btn(mut v, "confirm", "Remove permanently", mc_red(), false, .ConfirmMaintenance)
+            draw_mc_small_btn(mut v, "cancel", "Cancel", false, false, theme, .CloseModal)
+            draw_mc_primary_btn(mut v, "confirm", "Remove permanently", mc_red(theme), false, .ConfirmMaintenance)
         }
     }
 }
@@ -416,7 +415,8 @@ pub fn draw_maintenance_confirm_modal(ops: Vec<MacMaintenanceOp>, skipped: Vec<s
 // Quit Running App Modal
 // =========================================================================
 
-pub fn draw_quit_app_modal(app: RunningAppInfo, force: bool, mut v: ui.View<UiMsg>) {
+pub fn draw_quit_app_modal(
+    theme: ui.tokens.Theme,app: RunningAppInfo, force: bool, mut v: ui.View<UiMsg>) {
     let name = if app.name.is_empty() { "This app" } else { app.name }
     let title = if force { "Force quit this app?" } else { "Quit this app and rescan?" }
     let body = if force {
@@ -425,19 +425,20 @@ pub fn draw_quit_app_modal(app: RunningAppInfo, force: bool, mut v: ui.View<UiMs
         "$name will reopen after cleanup. Save your work first."
     }
 
-    draw_modal_shell(mut v, "quit_app_modal", 440.0) { mut v =>
-        let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(mc_text()) })
-        let b_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted()) })
+    draw_modal_shell(
+    theme, mut v, "quit_app_modal", 440.0) { mut v =>
+        let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(mc_text(theme)) })
+        let b_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_muted(theme)) })
         v.text("title", title, t_st)
         v.text("body", body, b_st)
         v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            draw_mc_small_btn(mut v, "cancel", "Cancel", false, false, .CloseModal)
+            draw_mc_small_btn(mut v, "cancel", "Cancel", false, false, theme, .CloseModal)
             draw_mc_primary_btn(
                 mut v,
                 "confirm",
                 if force { "Force quit" } else { "Quit and rescan" },
-                mc_red(),
+                mc_red(theme),
                 false,
                 .ConfirmQuitApp,
             )
