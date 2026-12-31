@@ -874,9 +874,6 @@ fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut v: ui.View<UiM
                 draw_mc_count_pill(mut v, "mac_cnt", vis.len())
             }
             v.spacer("mac_sp", .Fill, .Fixed { pt: 1.0 })
-            if state.is_mac_busy {
-                draw_mc_badge(mut v, "mac_busy", "Working...", mc_muted())
-            }
             let sz_st = v.style(ui.Style {
                 font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Right, tabular_digits: true }
                 color: .Some(mc_muted())
