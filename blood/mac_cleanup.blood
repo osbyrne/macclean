@@ -138,7 +138,7 @@ pub fn remove_mac_candidate(
     item: MacCandidate,
     home: str,
     excluded: Vec<str>,
-) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, MacBridgeSys } {
     let raw_home = mac_normalize_path(home)
     let norm_home = match mac_stat_meta(raw_home) {
         .Some(m) => if !m.realpath.is_empty() { m.realpath } else { raw_home.clone() }
