@@ -81,6 +81,90 @@ pub fn mac_maintenance_can_remove(preview: str) -> bool {
         && preview != "Completed"
 }
 
+/// Dry-runs `git worktree prune --dry-run --verbose` in each repo, returning the repos with
+/// stale worktree records and the "Removing ..." lines a real prune would print.
+pub fn mac_maintenance_worktree_preview(repos: Vec<str>) -> (Vec<str>, str) needs { std.sys.Env, std.sys.Process } {
+    let stale: Vec<str> = []
+    let lines: Vec<str> = []
+    for repo in repos {
+        let output = mac_maintenance_command(
+            "/usr/bin/git",
+            ["-C", repo.clone(), "worktree", "prune", "--dry-run", "--verbose"],
+        )
+        for line in std.text.lines(output) {
+            if line.starts_with("Removing ") {
+                lines.push("${path_file_name(repo)} · $line")
+                if !vec_contains_str(stale, repo.clone()) {
+                    stale.push(repo.clone())
+                }
+            }
+        }
+    }
+    let preview = if lines.is_empty() { "No stale worktrees" } else { std.text.join(lines, "\n") }
+    (stale, preview)
+}
+
+/// Runs the per-repository git maintenance bundle: prune stale worktree records, prune
+/// remote-tracking refs for every remote, then repack (`git gc` with default grace so
+/// unreachable objects stay recoverable for two weeks). Returns the interesting output
+/// lines, or a tidy summary when everything was already clean.
+pub fn git_repo_maintenance_report(repo: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let lines: Vec<str> = []
+    let pruned = mac_maintenance_command("/usr/bin/git", ["-C", repo.clone(), "worktree", "prune", "--verbose"])
+    if pruned != "Completed" && !pruned.is_empty() {
+        lines.push(pruned)
+    }
+    let remotes = mac_maintenance_command("/usr/bin/git", ["-C", repo.clone(), "remote"])
+    if !remotes.starts_with("Failed") && remotes != "Completed" {
+        for remote in std.text.lines(remotes) {
+            let name = remote.trim()
+            if name.is_empty() { continue }
+            let out = mac_maintenance_command("/usr/bin/git", ["-C", repo.clone(), "remote", "prune", name])
+            if out != "Completed" && !out.is_empty() {
+                lines.push(out)
+            }
+        }
+    }
+    let gc = mac_maintenance_command("/usr/bin/git", ["-C", repo.clone(), "gc", "--quiet"])
+    if gc != "Completed" && !gc.is_empty() {
+        lines.push(gc)
+    }
+    if lines.is_empty() {
+        "Completed · worktrees, remote refs and packs are tidy"
+    } else {
+        std.text.join(lines, "\n")
+    }
+}
+
+/// Lists the largest blobs in a repository's reachable history, largest first. The pipeline
+/// runs in one `/bin/sh` so git does the joining; the repo path travels as a positional
+/// parameter, never through shell quoting.
+pub fn git_repo_blobs_report(move repo: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let script = "git -C \"$1\" rev-list --objects --all | git -C \"$1\" cat-file --batch-check=\"%(objectname) %(objecttype) %(objectsize) %(rest)\" | awk '$2 == \"blob\" && !seen[$1]++ { path = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, \"\", path); print $3 \" \" path }' | sort -k1 -nr | head -20"
+    let output = mac_maintenance_command("/bin/sh", ["-c", script, "macclean", repo])
+    if output == "Completed" || output.is_empty() {
+        return "No blobs in history"
+    }
+    if output.starts_with("Failed") {
+        return "Unavailable · $output"
+    }
+    let lines: Vec<str> = []
+    for line in std.text.lines(output) {
+        let text = line.trim()
+        if text.len() < 3u64 { continue }
+        let parsed: Option<(u64, str)> = try {
+            let sp: u64 = std.text.find(text, " ")?
+            .Some((std.num.parse_u64(text[0u64..sp].clone())?, text[(sp + 1u64)..text.len()].clone()))
+        } catch { _ => .None }
+        if parsed is .Some((size, label)) {
+            let label = label.trim()
+            if label.is_empty() { continue }
+            lines.push("${format_bytes(size)} · $label")
+        }
+    }
+    if lines.is_empty() { "No blobs in history" } else { std.text.join(lines, "\n") }
+}
+
 pub fn mac_maintenance_list_snapshots() -> (Vec<str>, str) needs { std.sys.Env, std.sys.Process } {
     let output = mac_maintenance_command("/usr/bin/tmutil", ["listlocalsnapshots", "/"])
     let dates: Vec<str> = []
@@ -167,6 +251,29 @@ pub fn mac_maintenance_perform(op: MacMaintenanceOp) -> str needs { std.sys.Env,
             }
             mac_maintenance_command("/usr/bin/xcrun", args)
         }
+        .WorktreePrune { repos, preview } => {
+            // Prune only removes administrative files for worktree directories that no longer
+            // exist, so a stale set that changed since review is still safe to prune. The dry
+            // run is repeated to report exactly what this pass removes.
+            let (stale, _) = mac_maintenance_worktree_preview(repos)
+            if stale.is_empty() {
+                return "Skipped · no stale worktrees"
+            }
+            if !mac_maintenance_can_remove(preview) {
+                return "Skipped · stale worktrees changed since review"
+            }
+            let outputs: Vec<str> = []
+            for repo in stale {
+                let output = mac_maintenance_command(
+                    "/usr/bin/git",
+                    ["-C", repo.clone(), "worktree", "prune", "--verbose"],
+                )
+                if output != "Completed" && !output.is_empty() {
+                    outputs.push(output)
+                }
+            }
+            if outputs.is_empty() { "Completed" } else { std.text.join(outputs, "\n") }
+        }
     }
 }
 
@@ -208,5 +315,90 @@ pub fn mac_maintenance_managed_sizes(home: str) -> Vec<MacManagedEntry> needs { 
             }
         }
     }
+    out
+}
+
+/// Sums the KiB counts `du -sk` printed for each existing path. `du` exits non-zero when any
+/// entry is unreadable, and `mac_maintenance_command` then prefixes its output, so the
+/// "Failed · " wrapper is stripped before parsing and readable entries still count.
+fn mac_du_paths_bytes(paths: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let args: Vec<str> = ["-sk"]
+    for p in paths {
+        if file_exists(p) {
+            args.push(p.clone())
+        }
+    }
+    if args.len() == 1u64 { return 0u64 }
+    let output = mac_maintenance_command("/usr/bin/du", args)
+    let text = if output.starts_with("Failed · ") {
+        output["Failed · ".len()..output.len()].clone()
+    } else {
+        output.clone()
+    }
+    let total: u64 = 0u64
+    for line in std.text.lines(text) {
+        let parts = std.text.split(line, "\t")
+        if parts.len() < 2u64 { continue }
+        let parsed: Option<u64> = try { .Some(std.num.parse_u64(parts[0].trim())?) } catch { _ => .None }
+        if parsed is .Some(kb) {
+            total += kb * 1024u64
+        }
+    }
+    total
+}
+
+/// Sums the on-disk size of every simulator device `simctl` reports as unavailable, measured
+/// with one `du` over the device data directories that still exist. Returns 0 when there is
+/// nothing to measure (which is why the UI shows no estimate).
+fn mac_unavailable_simulator_bytes(home: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let output = mac_maintenance_command("/usr/bin/xcrun", ["simctl", "list", "-j", "devices", "unavailable"])
+    let parsed = try { std.json.Value.parse(output)? } catch { _ => return 0u64 }
+    let devices_obj = jget(parsed, "devices")
+    if !(devices_obj is .Object { .. }) {
+        return 0u64
+    }
+    let paths: Vec<str> = []
+    if devices_obj is .Object { keys: _, values } {
+        for i in 0..values.len() {
+            if values[i] is .List { items } {
+                for j in 0..items.len() {
+                    let dev = items[j].clone()
+                    let udid = jstr(dev, "udid")
+                    if !mac_is_valid_uuid(udid) { continue }
+                    let dir = std.path.join(mac_normalize_path(home), "Library/Developer/CoreSimulator/Devices/$udid")
+                    if file_exists(dir) {
+                        paths.push(dir)
+                    }
+                }
+            }
+        }
+    }
+    if paths.is_empty() { return 0u64 }
+    mac_du_paths_bytes(paths)
+}
+
+/// Size estimates for the maintenance tasks whose deletion target the system lets us measure:
+/// the Trash (`empty_trash`), the unified log stores (`erase_logs`), and unavailable
+/// simulator devices (`sim_unav`). Simulator runtimes, worktree records and Time Machine
+/// snapshots have no per-target size, so they are left out and the UI shows no estimate.
+pub fn mac_maintenance_sizes(home: str) -> Vec<(str, u64)> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out: Vec<(str, u64)> = []
+
+    let trash = std.path.join(mac_normalize_path(home), ".Trash")
+    let trash_bytes = mac_du_paths_bytes([trash])
+    if trash_bytes > 0u64 {
+        out.push(("empty_trash", trash_bytes))
+    }
+
+    let logs_bytes = mac_du_paths_bytes(["/var/db/diagnostics", "/var/db/uuidtext"])
+    if logs_bytes > 0u64 {
+        out.push(("erase_logs", logs_bytes))
+    }
+
+    let device_bytes = mac_unavailable_simulator_bytes(home)
+    if device_bytes > 0u64 {
+        out.push(("sim_unav", device_bytes))
+    }
+
     out
 }

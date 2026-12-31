@@ -46,6 +46,7 @@ pub struct RunningAppInfo {
 pub enum MacMaintenanceTask {
     Runtimes
     Unavailable
+    WorktreePrune
     UnifiedLogs
     EmptyTrash
     Snapshot { date: str }
@@ -58,6 +59,7 @@ pub enum MacMaintenanceOp {
     Snapshot { date: str }
     Runtimes { preview: str }
     Unavailable { preview: str }
+    WorktreePrune { repos: Vec<str>, preview: str }
 }
 
 pub struct MacCleanupPrefs {
@@ -141,6 +143,7 @@ pub fn mac_maintenance_op_title(op: MacMaintenanceOp) -> str {
         .Snapshot { date } => "Remove snapshot $date"
         .Runtimes { .. } => "Remove unused simulator runtimes"
         .Unavailable { .. } => "Delete unavailable simulators"
+        .WorktreePrune { .. } => "Prune stale git worktrees"
     }
 }
 
@@ -151,5 +154,6 @@ pub fn mac_maintenance_op_warning(op: MacMaintenanceOp) -> str {
         .Snapshot { .. } => "This permanently removes the local restore point. Backup disks are unaffected."
         .Runtimes { preview } => "Xcode will remove runtimes unused for 60 days. You may need to download them again.\n$preview"
         .Unavailable { preview } => "Xcode will permanently remove these devices and all their app data.\n$preview"
+        .WorktreePrune { repos, preview } => "Runs git worktree prune in ${repos.len()} watched repositories. It removes administrative files for worktree directories that no longer exist on disk; existing worktrees are unaffected.\n$preview"
     }
 }

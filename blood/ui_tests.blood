@@ -218,7 +218,8 @@ test "maintenance selections queue review before permanent removal" {
         assert state.outbox.is_empty()
 
         handle_ui_msg(mut state, .ToggleMaintenanceSelection, mut cmds)
-        assert state.selected_maintenance.len() == 5u64
+        assert state.selected_maintenance.len() == 6u64
+        assert ui_maintenance_task_selected(state, .WorktreePrune)
         assert ui_maintenance_task_selected(state, snapshot)
         handle_ui_msg(mut state, .ToggleMaintenanceSelection, mut cmds)
         assert state.selected_maintenance.is_empty()
@@ -243,6 +244,59 @@ test "maintenance selections queue review before permanent removal" {
         assert state.outbox.len() == 2u64
         assert state.outbox[1] is .RunMaintenance { .. }
         assert state.selected_maintenance.is_empty()
+    }
+}
+
+test "snapshot checkbox selects and clears every snapshot" {
+    provide { std.sys.Host, ui.desktop.Host.Memory, MacAppSys } {
+        let state = UiState {}
+        let cmds = ui.Cmds.new<UiMsg>()
+        state.snapshots = ["2026-12-30-120000", "2026-12-31-130000"]
+
+        handle_ui_msg(mut state, .ToggleSnapshotsSelection, mut cmds)
+        assert state.selected_maintenance.len() == 2u64
+        assert ui_maintenance_task_selected(state, .Snapshot { date: "2026-12-30-120000" })
+        assert ui_maintenance_task_selected(state, .Snapshot { date: "2026-12-31-130000" })
+
+        // Clearing snapshots keeps unrelated maintenance selections intact.
+        handle_ui_msg(mut state, .ToggleMaintenanceTask { task: .EmptyTrash }, mut cmds)
+        handle_ui_msg(mut state, .ToggleSnapshotsSelection, mut cmds)
+        assert ui_maintenance_task_selected(state, .EmptyTrash)
+        assert !ui_maintenance_task_selected(state, .Snapshot { date: "2026-12-30-120000" })
+        assert !ui_maintenance_task_selected(state, .Snapshot { date: "2026-12-31-130000" })
+        assert state.selected_maintenance.len() == 1u64
+
+        handle_ui_msg(mut state, .ToggleSnapshotsSelection, mut cmds)
+        assert state.selected_maintenance.len() == 3u64
+
+        // Nothing to toggle when no snapshots are listed.
+        state.selected_maintenance.clear()
+        state.snapshots = []
+        handle_ui_msg(mut state, .ToggleSnapshotsSelection, mut cmds)
+        assert state.selected_maintenance.is_empty()
+    }
+}
+
+test "expanding maintenance measures task sizes once" {
+    provide { std.sys.Host, ui.desktop.Host.Memory, MacAppSys } {
+        let state = UiState {}
+        let cmds = ui.Cmds.new<UiMsg>()
+
+        handle_ui_msg(mut state, .ToggleMaintenanceExpanded, mut cmds)
+        assert state.is_maintenance_expanded
+        assert state.is_measuring_maintenance
+        assert state.outbox.len() == 1u64
+        assert state.outbox[0] is .MeasureMaintenance { .. }
+
+        apply_bg_result(mut state, .MaintenanceSizesDone { sizes: [("empty_trash", 4096u64)] })
+        assert !state.is_measuring_maintenance
+        assert state.maintenance_sizes.len() == 1u64
+
+        // An in-flight measurement is never queued twice.
+        state.is_maintenance_expanded = false
+        state.is_measuring_maintenance = true
+        handle_ui_msg(mut state, .ToggleMaintenanceExpanded, mut cmds)
+        assert state.outbox.len() == 1u64
     }
 }
 
@@ -382,6 +436,148 @@ test "age threshold field commits its draft when it loses focus or Enter is pres
         w.input_with(mut state, type_key(.Enter, none), draw_macclean, test_ui_on)
         assert state.threshold_input is .None
         assert state.config.thresholds.rust_days == 5u64
+    }
+}
+
+test "git meta summary formats the measured .git breakdown" {
+    let plain = git_meta_summary(GitMeta { pack_bytes: 1200000000u64 })
+    assert plain == "Git · history packs 1.20 GB"
+    let full = git_meta_summary(GitMeta {
+        pack_bytes: 1200000000u64
+        cruft_bytes: 96000000u64
+        loose_objects: 3211u64
+        loose_bytes: 45000000u64
+        stale_worktrees: 2u64
+    })
+    assert full == "Git · history packs 1.20 GB · loose 3211 objs (45.0 MB) · cruft 96.0 MB · 2 stale worktree records"
+}
+
+test "git notes keep one latest report per repository" {
+    let state = UiState {}
+    git_note_upsert(mut state, "/a", "first")
+    git_note_upsert(mut state, "/b", "b-note")
+    assert state.git_notes.len() == 2u64
+    git_note_upsert(mut state, "/a", "second")
+    assert state.git_notes.len() == 2u64
+    assert git_note_for(state, "/a") == .Some("second")
+    assert git_note_for(state, "/b") == .Some("b-note")
+    assert git_note_for(state, "/missing") is .None
+}
+
+test "repo git maintenance and blob analysis queue jobs and record their reports" {
+    provide { std.sys.Host, ui.desktop.Host.Memory, MacAppSys } {
+        let state = build_sample_ui_state()
+        let cmds = ui.Cmds.new<UiMsg>()
+
+        handle_ui_msg(mut state, .RunGitMaintenance { repo: "/Users/demo/code/web-app" }, mut cmds)
+        assert state.outbox.len() == 1u64
+        assert state.outbox[0] is .GitMaintenance { .. }
+        assert state.is_mac_busy
+        handle_ui_msg(mut state, .AnalyzeGitBlobs { repo: "/Users/demo/code/web-app" }, mut cmds)
+        assert state.outbox.len() == 1u64 && state.outbox[0] is .GitMaintenance { .. }
+
+        apply_bg_result(mut state, .GitMaintenanceDone {
+            repo: "/Users/demo/code/web-app"
+            report: "Completed · worktrees, remote refs and packs are tidy"
+        })
+        assert !state.is_mac_busy
+        assert git_note_for(state, "/Users/demo/code/web-app") == .Some("Completed · worktrees, remote refs and packs are tidy")
+
+        handle_ui_msg(mut state, .AnalyzeGitBlobs { repo: "/Users/demo/code/web-app" }, mut cmds)
+        assert state.outbox.len() == 2u64 && state.outbox[1] is .GitBlobs { .. }
+        apply_bg_result(mut state, .GitBlobsDone { repo: "/Users/demo/code/web-app", report: "No blobs in history" })
+        assert git_note_for(state, "/Users/demo/code/web-app") == .Some("No blobs in history")
+        assert state.git_notes.len() == 1u64
+    }
+}
+
+test "scanner git meta and repo reports agree on a real repository" {
+    provide { std.sys.Host, MacBridgeSys } {
+        let root = "/tmp/macclean-gitmeta-test"
+        let repo = "$root/repo"
+        let _ = try { std.sys.Fs.remove_tree(root.clone())? } catch { _ => () }
+        try { std.sys.Fs.make_dir_all(repo.clone())? }
+        let init_out = mac_maintenance_command("/usr/bin/git", ["init", "-q", repo.clone()])
+        std.test.assert_msg(init_out == "Completed", "git init failed: $init_out")
+
+        // Two committed blobs: one tiny, one 400 KB of zeros, plus a stale worktree record
+        try { std.sys.Fs.write_atomic("$repo/hello.txt", std.bytes.of_str("hello\n").view_of())? }
+        try { std.sys.Fs.write_atomic("$repo/big.bin", std.bytes.Bytes.zeroed(409600u64).view_of())? }
+        mac_maintenance_command("/usr/bin/git", ["-C", repo.clone(), "add", "-A"])
+        mac_maintenance_command(
+            "/usr/bin/git",
+            ["-C", repo.clone(), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"],
+        )
+        try { std.sys.Fs.make_dir_all("$repo/.git/worktrees/gone-wt")? }
+        try { std.sys.Fs.write_atomic(
+            "$repo/.git/worktrees/gone-wt/gitdir",
+            std.bytes.of_str("/nonexistent/wt/.git\n").view_of(),
+        )? }
+
+        let meta = measure_git_meta(repo)
+        assert meta is .Some(_)
+        if meta is .Some(m) {
+            std.test.assert_msg(m.loose_objects >= 3u64, "loose=${m.loose_objects}")
+            assert m.pack_bytes == 0u64
+            // Loose objects are zlib-compressed on disk, so the byte total is far smaller
+            // than the logical blob sizes; it just needs to be nonzero.
+            assert m.loose_bytes > 0u64
+            assert m.cruft_bytes == 0u64
+            assert m.stale_worktrees == 1u64
+            assert git_meta_summary(m).contains("stale worktree records")
+        }
+
+        let blobs = git_repo_blobs_report(repo.clone())
+        std.test.assert_msg(blobs.contains("big.bin"), "blobs=[$blobs]")
+        assert blobs.contains("409.6 KB")
+
+        let report = git_repo_maintenance_report(repo)
+        assert report.contains("Removing worktrees/gone-wt")
+
+        let after = measure_git_meta(repo)
+        if after is .Some(m2) {
+            assert m2.stale_worktrees == 0u64
+        }
+
+        let _ = try { std.sys.Fs.remove_tree(root)? } catch { _ => () }
+    }
+}
+
+test "git worktree maintenance preview and prune clear stale worktree records" {    provide { std.sys.Host, MacBridgeSys } {
+        let root = "/tmp/macclean-wt-prune-test"
+        let repo = "$root/repo"
+        let _ = try { std.sys.Fs.remove_tree(root.clone())? } catch { _ => () }
+        try { std.sys.Fs.make_dir_all(repo.clone())? }
+        let init_out = mac_maintenance_command("/usr/bin/git", ["init", "-q", repo.clone()])
+        std.test.assert_msg(init_out == "Completed", "git init failed: $init_out")
+        try { std.sys.Fs.make_dir_all("$repo/.git/worktrees/gone-wt")? }
+        try { std.sys.Fs.write_atomic(
+            "$repo/.git/worktrees/gone-wt/gitdir",
+            std.bytes.of_str("/nonexistent/wt/.git\n").view_of(),
+        )? }
+
+        let repos: Vec<str> = [repo.clone()]
+        let (stale, preview) = mac_maintenance_worktree_preview(repos)
+        std.test.assert_msg(stale.len() == 1u64, "stale=[$preview]")
+        assert stale[0] == repo
+        assert preview.contains("Removing worktrees/gone-wt")
+
+        let result = mac_maintenance_perform(.WorktreePrune { repos: stale, preview })
+        assert result.contains("Removing worktrees/gone-wt")
+
+        let (stale2, preview2) = mac_maintenance_worktree_preview([repo.clone()])
+        assert stale2.is_empty()
+        assert preview2 == "No stale worktrees"
+
+        // A reviewed preview that no longer matches is skipped, never acted on
+        let outcome = mac_maintenance_perform(.WorktreePrune {
+            repos: [repo.clone()]
+            preview: "Removing worktrees/other: gone",
+        })
+        assert outcome.starts_with("Skipped")
+
+        assert mac_maintenance_op_title(.WorktreePrune { repos: [repo.clone()], preview: "" }) == "Prune stale git worktrees"
+        let _ = try { std.sys.Fs.remove_tree(root)? } catch { _ => () }
     }
 }
 

@@ -5,29 +5,6 @@ namespace macclean
 // =========================================================================
 
 @derive(Copy, Eq)
-pub enum RepoSort {
-    SizeDesc
-    Oldest
-    Name
-}
-
-pub fn repo_sort_label(sort: RepoSort) -> str {
-    match sort {
-        .SizeDesc => "Largest"
-        .Oldest => "Oldest"
-        .Name => "Name"
-    }
-}
-
-pub fn repo_sort_next(sort: RepoSort) -> RepoSort {
-    match sort {
-        .SizeDesc => .Oldest
-        .Oldest => .Name
-        .Name => .SizeDesc
-    }
-}
-
-@derive(Copy, Eq)
 pub enum ThresholdField {
     Js
     Rust
@@ -137,10 +114,13 @@ pub enum BgJob {
     CheckUpdates { manual: bool, config: AppConfig, config_path: str, channel: app_updater.InstallChannel }
     InstallUpdate { release: UpdateReleaseInfo }
     LoadNixUpdate
-    ReviewMaintenance { tasks: Vec<MacMaintenanceTask> }
+    ReviewMaintenance { tasks: Vec<MacMaintenanceTask>, repos: Vec<str> }
     ListSnapshots
     RunMaintenance { ops: Vec<MacMaintenanceOp>, skipped: Vec<str> }
     MeasureManaged { home: str }
+    MeasureMaintenance { home: str }
+    GitMaintenance { repo: str }
+    GitBlobs { repo: str }
     QuitApp { app: RunningAppInfo, force: bool, home: str, mac_excluded: Vec<str>, mac_include_cloud: bool }
     Shutdown
 }
@@ -177,6 +157,9 @@ pub enum BgResult {
     SnapshotsDone { snapshots: Vec<str>, message: str }
     MaintenanceDone { results: Vec<str>, skipped: Vec<str> }
     ManagedSizesDone { entries: Vec<MacManagedEntry> }
+    MaintenanceSizesDone { sizes: Vec<(str, u64)> }
+    GitMaintenanceDone { repo: str, report: str }
+    GitBlobsDone { repo: str, report: str }
     QuitAppDone {
         app: RunningAppInfo
         force: bool
@@ -218,7 +201,6 @@ pub struct UiState {
 
     pub is_search_expanded: bool = false
     pub search_query: str = ""
-    pub repo_sort: RepoSort = .SizeDesc
     pub is_repos_expanded: bool = true
     pub is_system_expanded: bool = true
     pub is_mac_cleanup_expanded: bool = true
@@ -230,6 +212,8 @@ pub struct UiState {
     pub selected_maintenance: Vec<MacMaintenanceTask> = []
     pub maintenance_message: str = ""
     pub managed_storage: Vec<MacManagedEntry> = []
+    pub maintenance_sizes: Vec<(str, u64)> = []
+    pub is_measuring_maintenance: bool = false
     pub exclusion_pattern_input: str = ""
     pub threshold_input: Option<ThresholdInput> = .None
 
@@ -238,6 +222,7 @@ pub struct UiState {
     pub update_status: UpdateStatus = .Idle
     pub nix_update: Option<NixUpdateInfo> = .None
     pub update_copied_command: bool = false
+    pub git_notes: Vec<(str, str)> = []
 
     pub outbox: Vec<BgJob> = []
     pub in_flight_jobs: u64 = 0u64
@@ -261,8 +246,6 @@ pub enum UiMsg {
     ToggleReposExpanded
     ToggleReposSelection
     SetShowStaleOnly { stale_only: bool }
-    CycleRepoSort
-    ToggleExpandAllRepos
     ToggleRepoExpanded { repo_idx: u64 }
     ToggleRepoSelection { repo_idx: u64 }
     ToggleArtifactSelection { repo_idx: u64, art_idx: u64 }
@@ -284,6 +267,7 @@ pub enum UiMsg {
     ConfirmQuitApp
     ToggleMaintenanceExpanded
     ToggleMaintenanceSelection
+    ToggleSnapshotsSelection
     ToggleMaintenanceTask { task: MacMaintenanceTask }
     ReviewMaintenance
     ConfirmMaintenance
@@ -318,6 +302,8 @@ pub enum UiMsg {
     OpenExternalUrl { url: str }
     OpenNixAppStore
     CopyNixCommand { command: str }
+    RunGitMaintenance { repo: str }
+    AnalyzeGitBlobs { repo: str }
     Quit
 }
 
@@ -331,6 +317,7 @@ pub fn ui_state_is_busy(state: UiState) -> bool {
         || state.is_measuring_nix
         || state.is_mac_busy
         || state.is_measuring_managed
+        || state.is_measuring_maintenance
         || state.in_flight_jobs > 0u64
         || update_status_is_busy(state.update_status)
 }
@@ -449,25 +436,16 @@ fn str_ascii_less_ci(a: str, b: str) -> bool {
     va.len() < vb.len()
 }
 
-fn repo_comes_before(a: RepoGroup, b: RepoGroup, sort: RepoSort) -> bool {
-    match sort {
-        .SizeDesc => {
-            let sa = repo_total_size_bytes(a)
-            let sb = repo_total_size_bytes(b)
-            if sa != sb { return sa > sb }
-            let ca = repo_total_shared_clone_bytes(a)
-            let cb = repo_total_shared_clone_bytes(b)
-            if ca != cb { return ca > cb }
-            str_ascii_less_ci(a.display_name, b.display_name)
-        }
-        .Oldest => {
-            if a.days_since_activity != b.days_since_activity {
-                return a.days_since_activity > b.days_since_activity
-            }
-            repo_total_size_bytes(a) > repo_total_size_bytes(b)
-        }
-        .Name => str_ascii_less_ci(a.display_name, b.display_name)
-    }
+/// Repositories are always ordered largest first (shared-clone bytes and name break ties);
+/// the old sort-cycle control was removed from the UI.
+fn repo_comes_before(a: RepoGroup, b: RepoGroup) -> bool {
+    let sa = repo_total_size_bytes(a)
+    let sb = repo_total_size_bytes(b)
+    if sa != sb { return sa > sb }
+    let ca = repo_total_shared_clone_bytes(a)
+    let cb = repo_total_shared_clone_bytes(b)
+    if ca != cb { return ca > cb }
+    str_ascii_less_ci(a.display_name, b.display_name)
 }
 
 pub fn ui_filtered_repo_indices(state: UiState) -> Vec<u64> {
@@ -491,7 +469,7 @@ pub fn ui_filtered_repo_indices(state: UiState) -> Vec<u64> {
     for i in 1..indices.len() {
         let cur = indices[i]
         let j = i
-        while j > 0u64 && repo_comes_before(state.repos[cur], state.repos[indices[j - 1u64]], state.repo_sort) {
+        while j > 0u64 && repo_comes_before(state.repos[cur], state.repos[indices[j - 1u64]]) {
             indices[j] = indices[j - 1u64]
             j -= 1u64
         }
@@ -555,7 +533,7 @@ pub fn check_state_from_counts(selected: u64, total: u64) -> ui.kit.CheckState {
 }
 
 pub fn ui_maintenance_tasks(snapshots: Vec<str>) -> Vec<MacMaintenanceTask> {
-    let tasks: Vec<MacMaintenanceTask> = [.Runtimes, .Unavailable, .UnifiedLogs, .EmptyTrash]
+    let tasks: Vec<MacMaintenanceTask> = [.Runtimes, .Unavailable, .WorktreePrune, .UnifiedLogs, .EmptyTrash]
     for date in snapshots {
         tasks.push(.Snapshot { date: date.clone() })
     }
@@ -776,17 +754,6 @@ pub fn ui_is_disk_space_low(state: UiState) -> bool {
     }
 }
 
-pub fn ui_are_all_filtered_repos_expanded(state: UiState) -> bool {
-    let indices = ui_filtered_repo_indices(state)
-    if indices.is_empty() { return false }
-    for idx in indices {
-        if !vec_contains_str(state.expanded_repo_ids, state.repos[idx].id) {
-            return false
-        }
-    }
-    true
-}
-
 pub fn ui_should_show_toolbar_update(state: UiState) -> bool {
     match state.update_status {
         .Available { release } => match state.config.updates.skipped_version {
@@ -887,6 +854,30 @@ fn apply_threshold_input(mut state: UiState, field: ThresholdField) needs { std.
         recompute_staleness(mut state)
         queue_save_config(mut state, false)
     }
+}
+
+/// Keeps one report per repo: replaces an earlier note for the same repository, so the
+/// expanded repo row always shows the latest git maintenance or blob report.
+fn git_note_upsert(mut state: UiState, move repo: str, move report: str) {
+    let kept: Vec<(str, str)> = []
+    for pair in state.git_notes {
+        let (id, note) = pair
+        if id != repo {
+            kept.push((id.clone(), note.clone()))
+        }
+    }
+    kept.push((repo, report))
+    state.git_notes = kept
+}
+
+pub fn git_note_for(state: UiState, repo: str) -> Option<str> {
+    for pair in state.git_notes {
+        let (id, note) = pair
+        if id == repo {
+            return .Some(note.clone())
+        }
+    }
+    .None
 }
 
 // =========================================================================
@@ -1169,24 +1160,6 @@ pub fn handle_ui_msg(
                 queue_save_config(mut state, false)
             }
         }
-        .CycleRepoSort => {
-            state.repo_sort = repo_sort_next(state.repo_sort)
-        }
-        .ToggleExpandAllRepos => {
-            let indices = ui_filtered_repo_indices(state)
-            if ui_are_all_filtered_repos_expanded(state) {
-                for idx in indices {
-                    let _ = vec_remove_str(mut state.expanded_repo_ids, state.repos[idx].id)
-                }
-            } else {
-                for idx in indices {
-                    let rid = state.repos[idx].id
-                    if !vec_contains_str(state.expanded_repo_ids, rid) {
-                        state.expanded_repo_ids.push(rid.clone())
-                    }
-                }
-            }
-        }
         .ToggleRepoExpanded { repo_idx } => {
             if repo_idx < state.repos.len() {
                 let rid = state.repos[repo_idx].id
@@ -1303,6 +1276,14 @@ pub fn handle_ui_msg(
         }
         .ToggleMaintenanceExpanded => {
             state.is_maintenance_expanded = !state.is_maintenance_expanded
+            if state.is_maintenance_expanded
+                && !state.is_measuring_maintenance
+                && !state.is_mac_busy
+                && !state.is_scanning
+                && !state.is_cleaning {
+                state.is_measuring_maintenance = true
+                queue_bg_job(mut state, .MeasureMaintenance { home: state.home_dir.clone() })
+            }
         }
         .ToggleMaintenanceSelection => {
             if state.is_mac_busy { return }
@@ -1311,6 +1292,31 @@ pub fn handle_ui_msg(
                 state.selected_maintenance.clear()
             } else {
                 state.selected_maintenance = tasks
+            }
+        }
+        .ToggleSnapshotsSelection => {
+            if state.is_mac_busy || state.snapshots.is_empty() { return }
+            let all_selected = true
+            for date in state.snapshots {
+                if !ui_maintenance_task_selected(state, .Snapshot { date: date.clone() }) {
+                    all_selected = false
+                }
+            }
+            if all_selected {
+                let kept: Vec<MacMaintenanceTask> = []
+                for task in state.selected_maintenance {
+                    if !(task is .Snapshot { .. }) {
+                        kept.push(task.clone())
+                    }
+                }
+                state.selected_maintenance = kept
+            } else {
+                for date in state.snapshots {
+                    let task: MacMaintenanceTask = .Snapshot { date: date.clone() }
+                    if !ui_maintenance_task_selected(state, task.clone()) {
+                        state.selected_maintenance.push(task)
+                    }
+                }
             }
         }
         .ToggleMaintenanceTask { task } => {
@@ -1337,7 +1343,11 @@ pub fn handle_ui_msg(
                     tasks.push(task.clone())
                 }
             }
-            queue_bg_job(mut state, .ReviewMaintenance { tasks })
+            let repos: Vec<str> = []
+            for repo in state.repos {
+                repos.push(repo.root_path.clone())
+            }
+            queue_bg_job(mut state, .ReviewMaintenance { tasks, repos })
         }
         .ConfirmMaintenance => {
             if state.is_mac_busy { return }
@@ -1425,6 +1435,16 @@ pub fn handle_ui_msg(
                 state.is_measuring_managed = true
                 queue_bg_job(mut state, .MeasureManaged { home: state.home_dir.clone() })
             }
+        }
+        .RunGitMaintenance { repo } => {
+            if state.is_scanning || state.is_cleaning || state.is_mac_busy { return }
+            state.is_mac_busy = true
+            queue_bg_job(mut state, .GitMaintenance { repo })
+        }
+        .AnalyzeGitBlobs { repo } => {
+            if state.is_scanning || state.is_cleaning || state.is_mac_busy { return }
+            state.is_mac_busy = true
+            queue_bg_job(mut state, .GitBlobs { repo })
         }
         .ChooseMacExclusionFiles => {
             let opts = ui.desktop.OpenFileOptions {
@@ -1701,10 +1721,29 @@ pub fn apply_bg_result(mut state: UiState, move result: BgResult) needs { MacApp
             }
             state.mac_prefs.history = next_hist
             queue_save_mac_prefs(mut state)
+            // Maintenance freed the measured targets, so drop the stale estimates and
+            // remeasure while the maintenance dropdown is open.
+            state.maintenance_sizes = []
+            if state.is_maintenance_expanded && !state.is_measuring_maintenance && !state.is_scanning && !state.is_cleaning {
+                state.is_measuring_maintenance = true
+                queue_bg_job(mut state, .MeasureMaintenance { home: state.home_dir.clone() })
+            }
         }
         .ManagedSizesDone { entries } => {
             state.is_measuring_managed = false
             state.managed_storage = entries
+        }
+        .MaintenanceSizesDone { sizes } => {
+            state.is_measuring_maintenance = false
+            state.maintenance_sizes = sizes
+        }
+        .GitMaintenanceDone { repo, report } => {
+            state.is_mac_busy = false
+            git_note_upsert(mut state, repo, report)
+        }
+        .GitBlobsDone { repo, report } => {
+            state.is_mac_busy = false
+            git_note_upsert(mut state, repo, report)
         }
         .QuitAppDone { app, force, terminated, mac_inventory, running_apps } => {
             state.is_mac_busy = false
@@ -1933,13 +1972,17 @@ pub fn execute_worker_job(
         .LoadNixUpdate => {
             .NixUpdateLoaded { info: detect_nix_update() }
         }
-        .ReviewMaintenance { tasks } => {
+        .ReviewMaintenance { tasks, repos } => {
             let ops: Vec<MacMaintenanceOp> = []
             let skipped: Vec<str> = []
             for task in tasks {
                 let op: MacMaintenanceOp = match task {
                     .Runtimes => .Runtimes { preview: mac_maintenance_simulator_preview(true) }
                     .Unavailable => .Unavailable { preview: mac_maintenance_simulator_preview(false) }
+                    .WorktreePrune => {
+                        let (stale, preview) = mac_maintenance_worktree_preview(repos.clone())
+                        .WorktreePrune { repos: stale, preview }
+                    }
                     .UnifiedLogs => .UnifiedLogs
                     .EmptyTrash => .EmptyTrash
                     .Snapshot { date } => .Snapshot { date: date.clone() }
@@ -1947,6 +1990,12 @@ pub fn execute_worker_job(
                 match op {
                     .Runtimes { preview } | .Unavailable { preview } => {
                         if !mac_maintenance_can_remove(preview) {
+                            skipped.push("${mac_maintenance_op_title(op)} · $preview")
+                            continue
+                        }
+                    }
+                    .WorktreePrune { repos, preview } => {
+                        if repos.is_empty() || !mac_maintenance_can_remove(preview) {
                             skipped.push("${mac_maintenance_op_title(op)} · $preview")
                             continue
                         }
@@ -1972,6 +2021,15 @@ pub fn execute_worker_job(
         }
         .MeasureManaged { home } => {
             .ManagedSizesDone { entries: mac_maintenance_managed_sizes(home) }
+        }
+        .MeasureMaintenance { home } => {
+            .MaintenanceSizesDone { sizes: mac_maintenance_sizes(home) }
+        }
+        .GitMaintenance { repo } => {
+            .GitMaintenanceDone { report: git_repo_maintenance_report(repo.clone()), repo }
+        }
+        .GitBlobs { repo } => {
+            .GitBlobsDone { report: git_repo_blobs_report(repo.clone()), repo }
         }
         .QuitApp { app, force, home, mac_excluded, mac_include_cloud } => {
             let terminated = mac_quit_app(app.pid, force)
@@ -2044,6 +2102,13 @@ pub fn build_sample_ui_state() -> UiState {
                 last_activity_secs: 1000u64
                 days_since_activity: 42u64
                 is_pinned: false
+                git_meta: .Some(GitMeta {
+                    pack_bytes: 1200000000u64
+                    cruft_bytes: 96000000u64
+                    loose_objects: 3211u64
+                    loose_bytes: 45000000u64
+                    stale_worktrees: 2u64
+                })
                 artifacts: [
                     ArtifactItem {
                         id: "/Users/demo/code/web-app/node_modules"

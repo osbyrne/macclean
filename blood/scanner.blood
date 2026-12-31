@@ -14,6 +14,71 @@ fn stat_mtime_secs(st: std.sys.Stat) -> Option<u64> {
     if st.modified.ns <= 0i64 { .None } else { .Some((st.modified.ns / 1000000000i64).to_u64()) }
 }
 
+fn fs_file_size(path: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.len } catch { _ => 0u64 }
+}
+
+fn fs_path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { _ => false }
+}
+
+/// Measures one repository's `.git` directory with plain filesystem walks — no git process —
+/// so the scan stays as fast as before. Returns `.None` when the repo has no `.git` directory
+/// (including linked worktrees, whose object store lives in their main repository).
+pub fn measure_git_meta(repo_root: str) -> Option<GitMeta> needs { std.sys.Fs } {
+    let git_dir = std.path.join(repo_root, ".git")
+    if !is_directory(git_dir) { return .None }
+    let meta = GitMeta {}
+
+    let pack_dir = std.path.join(git_dir, "objects/pack")
+    if is_directory(pack_dir) {
+        let packs: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(pack_dir)? } catch { _ => [] }
+        for entry in packs {
+            if !(entry.kind is .File) { continue }
+            if !entry.name.ends_with(".pack") { continue }
+            let size = fs_file_size(std.path.join(pack_dir, entry.name))
+            meta.pack_bytes += size
+            let stem_len = entry.name.len() - 5u64
+            let mtimes = std.path.join(pack_dir, "${entry.name[0u64..stem_len]}.mtimes")
+            if fs_path_exists(mtimes) {
+                meta.cruft_bytes += size
+            }
+        }
+    }
+
+    let objects_dir = std.path.join(git_dir, "objects")
+    if is_directory(objects_dir) {
+        let fans: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(objects_dir)? } catch { _ => [] }
+        for entry in fans {
+            if !(entry.kind is .Dir) { continue }
+            if entry.name.len() != 2u64 { continue }
+            let fan = std.path.join(objects_dir, entry.name)
+            let objs: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(fan)? } catch { _ => [] }
+            for obj in objs {
+                if !(obj.kind is .File) { continue }
+                meta.loose_objects += 1u64
+                meta.loose_bytes += fs_file_size(std.path.join(fan, obj.name))
+            }
+        }
+    }
+
+    let wt_dir = std.path.join(git_dir, "worktrees")
+    if is_directory(wt_dir) {
+        let wts: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(wt_dir)? } catch { _ => [] }
+        for entry in wts {
+            if !(entry.kind is .Dir) { continue }
+            let gitdir_file = std.path.join(std.path.join(wt_dir, entry.name), "gitdir")
+            let target: str = try { std.sys.Fs.read_text(gitdir_file)?.trim() } catch { _ => "" }
+            if target.is_empty() { continue }
+            if !fs_path_exists(target) {
+                meta.stale_worktrees += 1u64
+            }
+        }
+    }
+
+    .Some(meta)
+}
+
 fn walk_size_portable(
     dir: str,
     mut seen_inodes: Set<str>,
@@ -436,6 +501,7 @@ pub fn scan_repos_reporting(
         )
         if artifacts.is_empty() { continue }
 
+        let git_meta = measure_git_meta(repo_root)
         let display_name = path_file_name(repo_root)
         if idx >= watched_count {
             let tool = if repo_root.contains(".t3/") || repo_root.contains(".t3\\") { "T3" } else { "Codex" }
@@ -452,6 +518,7 @@ pub fn scan_repos_reporting(
             days_since_activity: age_days
             artifacts
             is_pinned
+            git_meta
         })
     }
     groups

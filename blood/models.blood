@@ -206,6 +206,34 @@ pub struct RepoGroup {
     pub days_since_activity: u64
     pub artifacts: Vec<ArtifactItem> = []
     pub is_pinned: bool = false
+    pub git_meta: Option<GitMeta> = .None
+}
+
+/// Space used by one repository's `.git` directory, measured by the scanner with plain
+/// filesystem walks (no git invocation): packed history, loose objects, cruft packs
+/// (unreachable objects awaiting expiry), and stale worktree records.
+@derive(Eq)
+pub struct GitMeta {
+    pub pack_bytes: u64 = 0
+    pub cruft_bytes: u64 = 0
+    pub loose_objects: u64 = 0
+    pub loose_bytes: u64 = 0
+    pub stale_worktrees: u64 = 0
+}
+
+pub fn git_meta_summary(meta: GitMeta) -> str {
+    let parts: Vec<str> = []
+    parts.push("history packs ${format_bytes(meta.pack_bytes)}")
+    if meta.loose_objects > 0u64 {
+        parts.push("loose ${meta.loose_objects} objs (${format_bytes(meta.loose_bytes)})")
+    }
+    if meta.cruft_bytes > 0u64 {
+        parts.push("cruft ${format_bytes(meta.cruft_bytes)}")
+    }
+    if meta.stale_worktrees > 0u64 {
+        parts.push("${meta.stale_worktrees} stale worktree records")
+    }
+    "Git · ${std.text.join(parts, " · ")}"
 }
 
 pub fn repo_total_size_bytes(repo: RepoGroup) -> u64 {
