@@ -9,6 +9,75 @@ A native **macOS (Apple Silicon)** desktop utility written entirely in **Blood**
 - **Single Blood binary (`blood/`, compiled as `MacClean`)**: written in **Blood** (`v0.0.28`) with a small Objective-C ARC bridge (`blood/mac/macos_bridge.m`). Owns the native macOS desktop GUI (`pkg/ui` + `ui.app` + `ui.desktop`), repository scanning, APFS copy-on-write clone sizing, Mac Cleanup scanning and maintenance, direct permanent deletion, opt-in Cargo auto-clean, system package cache detection, background scheduling (`launchd`), update checks, and CLI commands (`scan`, `clean`, `autoclean`, `check`). The GUI calls core services directly in-process; there is no JSON-RPC worker subprocess. A `macclean-core` symlink inside `MacClean.app/Contents/MacOS/` preserves compatibility with existing `launchd` plists.
 - **No Xcode or Swift toolchain**: the app has no Swift sources, `.xcodeproj`, `Package.swift`, or SwiftUI code. Building only needs the Blood compiler plus Apple Command Line Tools (`clang` and the macOS SDK). CI verifies that the standalone and Nix app binaries have no Swift/Xcode runtime dependencies.
 
+![MacClean Architecture](Assets/architecture.svg)
+
+<details>
+<summary>Diagram source (Mermaid / Pele)</summary>
+
+```mermaid
+flowchart TB
+    subgraph Entry["Entrypoints"]
+        main["main.blood<br/>(MacClean binary)"]
+        launchd["launchd<br/>(macclean-core symlink)"]
+    end
+
+    subgraph Interface["Interface Layer"]
+        gui["GUI Runner · ui_app.blood<br/>event loop + worker channels"]
+        views["Views · pkg/ui<br/>ui_main · ui_dialogs<br/>ui_settings"]
+        state["State & Jobs · ui_state.blood<br/>UiState · UiMsg<br/>BgJob / BgResult"]
+        cli["CLI · cli.blood<br/>scan · clean<br/>autoclean · check"]
+    end
+
+    subgraph Core["Core Engine"]
+        mac["Mac Cleanup<br/>mac_cleanup · rules<br/>safety · maintenance"]
+        upd["Updates<br/>updater · nix_update"]
+        repos["Repo & Cache Engine<br/>scanner · cleaner<br/>autoclean"]
+        cfg["Config & Models<br/>config · models<br/>encoding"]
+        sched["Scheduler · scheduler.blood<br/>cron + launchctl sync"]
+    end
+
+    subgraph Platform["macOS Integration"]
+        plat["platform.blood<br/>MacBridgeSys · MacAppSys"]
+        bridge["mac/macos_bridge.m<br/>Obj-C ARC FFI (mc_mac_*)"]
+        fw["macOS Frameworks<br/>Foundation · AppKit<br/>UserNotifications"]
+        dylib["libapp_updater.dylib<br/>dlopen · signed DMG swap"]
+        ext["External CLIs<br/>nix-store · brew · docker<br/>git · xcrun · tmutil"]
+    end
+
+    main --> gui
+    main --> cli
+    launchd -.-> cli
+
+    gui <--> views
+    gui <--> state
+
+    state --> mac
+    state --> upd
+    state --> repos
+    state --> cfg
+    state --> sched
+
+    cli --> repos
+    cli --> cfg
+    cli --> sched
+    cli --> plat
+
+    mac --> plat
+    upd --> plat
+    repos --> plat
+
+    mac --> ext
+    upd --> ext
+    repos --> ext
+    sched --> ext
+
+    plat --> bridge
+    bridge --> fw
+    bridge --> dylib
+```
+
+</details>
+
 ## Features
 
 - **Recursive dropdown tree**: Inspect and select at any level (all targets, category, repository, or individual artifact directory) with tri-state checkboxes.
