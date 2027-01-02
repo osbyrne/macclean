@@ -221,6 +221,16 @@ pub struct GitMeta {
     pub stale_worktrees: u64 = 0
 }
 
+@derive(Eq)
+pub struct GitBlob {
+    pub size_bytes: u64 = 0
+    pub path: str = ""
+}
+
+pub fn git_meta_total_bytes(meta: GitMeta) -> u64 {
+    meta.pack_bytes + meta.loose_bytes + meta.cruft_bytes
+}
+
 pub fn git_meta_summary(meta: GitMeta) -> str {
     let parts: Vec<str> = []
     parts.push("history packs ${format_bytes(meta.pack_bytes)}")

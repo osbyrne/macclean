@@ -64,7 +64,8 @@ pub fn draw_confirm_clean_modal(state: UiState, mut v: ui.View<UiMsg>) {
             sel_mac.push(item.clone())
         }
     }
-    let total_count = sel_artifacts.len() + sel_sys.len() + sel_mac.len()
+    let sel_git = ui_selected_git_maint_repos(state)
+    let total_count = sel_artifacts.len() + sel_sys.len() + sel_mac.len() + sel_git.len()
     let total_bytes = ui_selected_bytes(state)
     let shared_clones = ui_selected_shared_clone_bytes(state)
     let unit = if total_count == 1u64 { "item" } else { "items" }
@@ -137,6 +138,15 @@ pub fn draw_confirm_clean_modal(state: UiState, mut v: ui.View<UiMsg>) {
                 }
                 if sel_mac.len() > 16u64 {
                     v.text("more_mac", "... and ${sel_mac.len() - 16u64} more Mac cleanup item(s)", more_st)
+                }
+
+                for i in 0..sel_git.len() {
+                    let repo_path = sel_git[i]
+                    v.row_at("git", i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        draw_mc_badge(mut v, "b", "Git", mc_muted(state.theme))
+                        v.text_box("p", ui_abbreviate_home(repo_path, state.home_dir), .Fill, .Hug, path_st)
+                        v.text("sz", "Maintain", sz_st)
+                    }
                 }
             }
         }

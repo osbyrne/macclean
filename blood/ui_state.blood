@@ -106,6 +106,7 @@ pub enum BgJob {
         home: str
         mac_excluded: Vec<str>
         mac_include_cloud: bool
+        git_maint_repos: Vec<str> = []
     }
     ExcludeRepo { repo_id: str, root_path: str, display_name: str }
     SaveConfig { config: AppConfig, config_path: str, sync_scheduler: bool }
@@ -121,6 +122,7 @@ pub enum BgJob {
     MeasureMaintenance { home: str }
     GitMaintenance { repo: str }
     GitBlobs { repo: str }
+    GitBlobsList { repo: str }
     QuitApp { app: RunningAppInfo, force: bool, home: str, mac_excluded: Vec<str>, mac_include_cloud: bool }
     Shutdown
 }
@@ -160,6 +162,7 @@ pub enum BgResult {
     MaintenanceSizesDone { sizes: Vec<(str, u64)> }
     GitMaintenanceDone { repo: str, report: str }
     GitBlobsDone { repo: str, report: str }
+    GitBlobsListDone { repo: str, blobs: Vec<GitBlob>, error: Option<str> }
     QuitAppDone {
         app: RunningAppInfo
         force: bool
@@ -224,6 +227,11 @@ pub struct UiState {
     pub nix_update: Option<NixUpdateInfo> = .None
     pub update_copied_command: bool = false
     pub git_notes: Vec<(str, str)> = []
+    pub expanded_git_repo_ids: Vec<str> = []
+    pub selected_git_maint_repos: Vec<str> = []
+    pub git_blobs: Vec<(str, Vec<GitBlob>)> = []
+    pub git_blob_errors: Vec<(str, str)> = []
+    pub git_loading_repo_ids: Vec<str> = []
 
     pub outbox: Vec<BgJob> = []
     pub in_flight_jobs: u64 = 0u64
@@ -305,6 +313,8 @@ pub enum UiMsg {
     CopyNixCommand { command: str }
     RunGitMaintenance { repo: str }
     AnalyzeGitBlobs { repo: str }
+    ToggleGitMaintExpanded { repo: str }
+    ToggleGitMaintSelection { repo: str }
     Quit
 }
 
@@ -883,6 +893,72 @@ pub fn git_note_for(state: UiState, repo: str) -> Option<str> {
     .None
 }
 
+fn git_blobs_upsert(mut state: UiState, move repo: str, move blobs: Vec<GitBlob>) {
+    let kept: Vec<(str, Vec<GitBlob>)> = []
+    for pair in state.git_blobs {
+        let (k, v) = pair
+        if k != repo {
+            kept.push((k.clone(), v.clone()))
+        }
+    }
+    kept.push((repo, blobs))
+    state.git_blobs = kept
+}
+
+pub fn git_blobs_for(state: UiState, repo: str) -> Option<Vec<GitBlob>> {
+    for pair in state.git_blobs {
+        let (k, v) = pair
+        if k == repo { return .Some(v.clone()) }
+    }
+    .None
+}
+
+fn git_blob_error_upsert(mut state: UiState, move repo: str, move err: str) {
+    let kept: Vec<(str, str)> = []
+    for pair in state.git_blob_errors {
+        let (k, v) = pair
+        if k != repo {
+            kept.push((k.clone(), v.clone()))
+        }
+    }
+    kept.push((repo, err))
+    state.git_blob_errors = kept
+}
+
+fn git_blob_error_clear(mut state: UiState, repo: str) {
+    let kept: Vec<(str, str)> = []
+    for pair in state.git_blob_errors {
+        let (k, v) = pair
+        if k != repo {
+            kept.push((k.clone(), v.clone()))
+        }
+    }
+    state.git_blob_errors = kept
+}
+
+pub fn git_blob_error_for(state: UiState, repo: str) -> Option<str> {
+    for pair in state.git_blob_errors {
+        let (k, v) = pair
+        if k == repo { return .Some(v.clone()) }
+    }
+    .None
+}
+
+pub fn ui_selected_git_maint_repos(state: UiState) -> Vec<str> {
+    let out: Vec<str> = []
+    for idx in ui_filtered_repo_indices(state) {
+        let repo = state.repos[idx]
+        if repo.git_meta is .Some(_) && vec_contains_str(state.selected_git_maint_repos, repo.id) {
+            out.push(repo.id.clone())
+        }
+    }
+    out
+}
+
+pub fn ui_git_maint_selected_count(state: UiState) -> u64 {
+    ui_selected_git_maint_repos(state).len()
+}
+
 // =========================================================================
 // Selection Mutators (Pure, Tested Directly & Used by Update)
 // =========================================================================
@@ -1087,13 +1163,16 @@ pub fn handle_ui_msg(
         }
         .OpenConfirmClean => {
             let (a, s, m) = ui_selected_counts(state)
-            if a + s + m > 0u64 && !state.is_scanning && !state.is_cleaning {
+            let g = ui_git_maint_selected_count(state)
+            if a + s + m + g > 0u64 && !state.is_scanning && !state.is_cleaning {
                 state.active_modal = .ConfirmClean
             }
         }
         .ConfirmClean => {
             let (a, s, m) = ui_selected_counts(state)
-            if state.is_scanning || state.is_cleaning || a + s + m == 0u64 { return }
+            let git_maint_repos = ui_selected_git_maint_repos(state)
+            let g = git_maint_repos.len()
+            if state.is_scanning || state.is_cleaning || a + s + m + g == 0u64 { return }
             state.active_modal = .None
             state.operation_progress = 0.0
             state.is_cleaning = true
@@ -1139,7 +1218,9 @@ pub fn handle_ui_msg(
                 home: state.home_dir.clone()
                 mac_excluded: state.mac_prefs.excluded.clone()
                 mac_include_cloud: state.mac_prefs.include_cloud
+                git_maint_repos
             })
+            state.selected_git_maint_repos.clear()
         }
         .OpenUpdateModal => {
             state.update_copied_command = false
@@ -1448,6 +1529,27 @@ pub fn handle_ui_msg(
             if state.is_scanning || state.is_cleaning || state.is_mac_busy { return }
             state.is_mac_busy = true
             queue_bg_job(mut state, .GitBlobs { repo })
+        }
+        .ToggleGitMaintExpanded { repo } => {
+            if vec_contains_str(state.expanded_git_repo_ids, repo) {
+                let _ = vec_remove_str(mut state.expanded_git_repo_ids, repo)
+            } else {
+                state.expanded_git_repo_ids.push(repo.clone())
+                if git_blobs_for(state, repo) is .None
+                    && git_blob_error_for(state, repo) is .None
+                    && !vec_contains_str(state.git_loading_repo_ids, repo) {
+                    state.git_loading_repo_ids.push(repo.clone())
+                    queue_bg_job(mut state, .GitBlobsList { repo })
+                }
+            }
+        }
+        .ToggleGitMaintSelection { repo } => {
+            if state.is_scanning || state.is_cleaning || state.is_mac_busy { return }
+            if vec_contains_str(state.selected_git_maint_repos, repo) {
+                let _ = vec_remove_str(mut state.selected_git_maint_repos, repo)
+            } else {
+                state.selected_git_maint_repos.push(repo)
+            }
         }
         .ChooseMacExclusionFiles => {
             let opts = ui.desktop.OpenFileOptions {
@@ -1759,6 +1861,16 @@ pub fn apply_bg_result(mut state: UiState, move result: BgResult) needs { MacApp
             state.is_mac_busy = false
             git_note_upsert(mut state, repo, report)
         }
+        .GitBlobsListDone { repo, blobs, error } => {
+            let _ = vec_remove_str(mut state.git_loading_repo_ids, repo)
+            match error {
+                .Some(err) => git_blob_error_upsert(mut state, repo, err)
+                .None => {
+                    git_blob_error_clear(mut state, repo)
+                    git_blobs_upsert(mut state, repo, blobs)
+                }
+            }
+        }
         .QuitAppDone { app, force, terminated, mac_inventory, running_apps } => {
             state.is_mac_busy = false
             state.running_apps = running_apps
@@ -1806,21 +1918,19 @@ pub fn execute_worker_job(
             let running = mac_running_apps()
             let probe = if config.watched_folders.is_empty() { home } else { config.watched_folders[0].clone() }
             let ds = disk_space_for_path(probe)
-            let total_arts: u64 = 0u64
-            for r in repos { total_arts += r.artifacts.len() }
             .ScanDone {
                 repos
                 system_items: sys_items
                 disk_space: ds
                 mac_inventory: mac_inv
                 running_apps: running
-                message: "Found $total_arts artifact folders across ${repos.len()} repos"
+                message: ""
             }
         }
         .MeasureNix => {
             .NixSizeDone { bytes: estimate_nix_garbage() }
         }
-        .Clean { artifacts, system_items, nix_gc_days, mac_items, home, mac_excluded, mac_include_cloud } => {
+        .Clean { artifacts, system_items, nix_gc_days, mac_items, home, mac_excluded, mac_include_cloud, git_maint_repos } => {
             let delete_targets: Vec<DeleteTarget> = []
             for a in artifacts { delete_targets.push(a.clone()) }
             let cli_sys: Vec<SystemCleanupItem> = []
@@ -1838,7 +1948,7 @@ pub fn execute_worker_job(
                 }
             }
 
-            let total = delete_targets.len() + cli_sys.len() + mac_items.len()
+            let total = delete_targets.len() + cli_sys.len() + mac_items.len() + git_maint_repos.len()
             let outcomes: Vec<CleanupOutcome> = []
             if !delete_targets.is_empty() {
                 report_clean_progress(progress, 0u64, total, "Cleaning selected folders...")
@@ -1858,12 +1968,19 @@ pub fn execute_worker_job(
                 .None
             }
 
+            let git_done: u64 = 0u64
+            for repo in git_maint_repos {
+                report_clean_progress(progress, outcomes.len() + mac_items.len() + git_done, total, "Running Git maintenance...")
+                let _ = git_repo_maintenance_report(repo)
+                git_done += 1u64
+            }
+
             let failures: u64 = 0u64
             let freed: u64 = 0u64
             for o in outcomes {
                 if !o.succeeded { failures += 1u64 } else { freed += o.freed_bytes ?? 0u64 }
             }
-            let total_count = outcomes.len()
+            let total_count = outcomes.len() + git_done
             let mac_freed: u64 = match mac_summary {
                 .Some(s) => s.freed_bytes
                 .None => 0u64
@@ -2045,6 +2162,12 @@ pub fn execute_worker_job(
         .GitBlobs { repo } => {
             .GitBlobsDone { report: git_repo_blobs_report(repo.clone()), repo }
         }
+        .GitBlobsList { repo } => {
+            match git_repo_blobs_list(repo.clone()) {
+                .Ok(blobs) => .GitBlobsListDone { repo, blobs, error: .None }
+                .Err(err) => .GitBlobsListDone { repo, blobs: [], error: .Some(err) }
+            }
+        }
         .QuitApp { app, force, home, mac_excluded, mac_include_cloud } => {
             let terminated = mac_quit_app(app.pid, force)
             let inv: Option<MacInventory> = if terminated {
@@ -2105,7 +2228,7 @@ pub fn build_sample_ui_state() -> UiState {
         config: cfg
         home_dir: "/Users/demo"
         has_initial_scan: true
-        status_message: "Found 3 artifact folders across 2 repos"
+        status_message: ""
         disk_space: .Some(DiskSpace { available_bytes: 18500000000u64, total_bytes: 512000000000u64 })
         repos: [
             RepoGroup {

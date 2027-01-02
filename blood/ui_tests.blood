@@ -734,6 +734,209 @@ test "search query filters both repos and Mac Cleanup items and auto-expands mat
     assert state.repos[repo_vis[0]].display_name == "rust-engine"
 }
 
+fn shown_alpha_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<f32> {
+    for i in 0..w.slab.shown.id.len() {
+        if w.slab.shown.id[i] == id {
+            return .Some(w.slab.shown.alpha[i])
+        }
+    }
+    .None
+}
+
+test "unselectable checkbox rows fade the whole row to 0.5 alpha without double-fading the checkbox" {
+    provide { ui.desktop.Host.Memory } {
+        let targets = ui.Id.root()
+            .child("app_root")
+            .child("window_col")
+            .child("body_stack")
+            .child("main_scroll")
+            .child("content")
+            .child("targets")
+        let mac_sec = targets.child("mac_section")
+        let browsers_hdr = mac_sec.index(0u64).child("grp_hdr")
+        let dev_hdr = mac_sec.index(1u64).child("grp_hdr")
+        let dev_item = mac_sec.index(1u64).child("gitems").index(0u64).child("mitem")
+        let tm_hdr = mac_sec.child("maint_section").child("maint_body").child("tm_hdr")
+        let repos_hdr = targets.child("repos_section").child("repos_hdr")
+        let sys_hdr = targets.child("sys_section").child("sys_hdr")
+        let themes: [ui.tokens.Theme; 2] = [ui.tokens.Theme.Light, ui.tokens.Theme.Dark]
+
+        for ti in 0..2u64 {
+            let theme = themes[ti]
+            let state = build_sample_ui_state()
+            state.theme = theme
+            state.expanded_mac_groups.push("Browsers")
+            state.expanded_mac_groups.push("Developer tools")
+            state.is_maintenance_expanded = true
+
+            let w = ui.Scene.open<UiMsg>(2048u64, 920.0, 680.0)
+            let sh = ui.Window.headless(theme)
+            let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_macclean)
+
+            // Selectable group stays opaque.
+            assert shown_alpha_of(w, browsers_hdr) == .Some(1.0)
+            assert shown_alpha_of(w, browsers_hdr.child("gchk").child("center").child("box")) == .Some(1.0)
+            assert shown_alpha_of(w, browsers_hdr.child("gname")) == .Some(1.0)
+
+            // Busy-only group and its busy item fade uniformly to 0.5 (no double-fade on checkbox).
+            assert shown_alpha_of(w, dev_hdr) == .Some(0.5)
+            assert shown_alpha_of(w, dev_hdr.child("gchk").child("center").child("box")) == .Some(0.5)
+            assert shown_alpha_of(w, dev_hdr.child("gname")) == .Some(0.5)
+            assert shown_alpha_of(w, dev_item) == .Some(0.5)
+            assert shown_alpha_of(w, dev_item.child("mchk").child("center").child("box")) == .Some(0.5)
+            assert shown_alpha_of(w, dev_item.child("mmeta").child("mtitle")) == .Some(0.5)
+
+            // Empty snapshots header is unselectable and faded to 0.5.
+            assert shown_alpha_of(w, tm_hdr) == .Some(0.5)
+            assert shown_alpha_of(w, tm_hdr.child("tmchk").child("center").child("box")) == .Some(0.5)
+            assert shown_alpha_of(w, tm_hdr.child("tmh")) == .Some(0.5)
+
+            // Adding a snapshot restores full opacity; emptying repos/system fades their headers.
+            state.snapshots.push("2026-12-30-120000")
+            state.repos.clear()
+            state.system_items.clear()
+            w.invalidate()
+            let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_macclean)
+            assert shown_alpha_of(w, tm_hdr) == .Some(1.0)
+            assert shown_alpha_of(w, repos_hdr) == .Some(0.5)
+            assert shown_alpha_of(w, sys_hdr) == .Some(0.5)
+        }
+    }
+}
+
+fn shown_style_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Style> {
+    for i in 0..w.slab.shown.id.len() {
+        if w.slab.shown.id[i] == id {
+            return .Some(w.slab.shown.style[i])
+        }
+    }
+    .None
+}
+
+test "target list rows alternate subtle rounded fills continuously across sections and expanded children" {
+    provide { ui.desktop.Host.Memory } {
+        let targets = ui.Id.root()
+            .child("app_root")
+            .child("window_col")
+            .child("body_stack")
+            .child("main_scroll")
+            .child("content")
+            .child("targets")
+        let repos_hdr = targets.child("repos_section").child("repos_hdr")
+        let repo0 = targets.child("repos_section").index(0u64).child("repo_row")
+        let repo1 = targets.child("repos_section").index(1u64).child("repo_row")
+        let art0 = targets.child("repos_section").index(1u64).child("arts").index(0u64)
+        let art1 = targets.child("repos_section").index(1u64).child("arts").index(1u64)
+        let git_hdr = targets.child("repos_section").index(1u64).child("arts").child("git_hdr")
+        let sys_hdr = targets.child("sys_section").child("sys_hdr")
+        let sys0 = targets.child("sys_section").index(0u64).child("sys_row")
+        let sys1 = targets.child("sys_section").index(1u64).child("sys_row")
+        let mac_hdr = targets.child("mac_section").child("mac_hdr")
+        let themes: [ui.tokens.Theme; 2] = [ui.tokens.Theme.Light, ui.tokens.Theme.Dark]
+
+        for ti in 0..2u64 {
+            let theme = themes[ti]
+            let state = build_sample_ui_state()
+            state.theme = theme
+            state.expanded_repo_ids.push("/Users/demo/code/web-app")
+
+            let w = ui.Scene.open<UiMsg>(2048u64, 920.0, 680.0)
+            let sh = ui.Window.headless(theme)
+            let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_macclean)
+
+            // Visible order (repos sorted by size/name): repos_hdr(0), rust-engine(1), web-app(2), art0(3), art1(4), git_hdr(5), sys_hdr(6), sys0(7), sys1(8), mac_hdr(9)
+            let rows: [ui.Id; 10] = [repos_hdr, repo0, repo1, art0, art1, git_hdr, sys_hdr, sys0, sys1, mac_hdr]
+            for ri in 0..10u64 {
+                let st_opt = shown_style_of(w, rows[ri])
+                std.test.assert_msg(st_opt is .Some(_), "row $ri missing (theme=$ti)")
+                if st_opt is .Some(st) {
+                    std.test.assert_msg(st.radius == 6.0, "row $ri radius=${st.radius}")
+                    let expect_fill = (ri % 2u64) == 1u64
+                    if expect_fill {
+                        std.test.assert_msg(st.bg == .Some(mc_row_alt(theme)), "row $ri expected fill (theme=$ti)")
+                    } else {
+                        std.test.assert_msg(st.bg is .None, "row $ri expected plain bg (theme=$ti)")
+                    }
+                }
+                if w.rect_of(rows[ri]) is .Some(r) {
+                    std.test.assert_msg(r.h == 36.0, "row $ri height=${r.h} expected 36.0")
+                }
+            }
+            // Repo rows no longer show the parent path line underneath.
+            std.test.assert_msg(w.rect_of(repo0.child("meta").child("parent")) is .None, "repo parent path must be removed")
+            std.test.assert_msg(w.rect_of(repo1.child("meta").child("parent")) is .None, "repo parent path must be removed")
+
+            // Collapsing repos shifts sys_hdr parity so adjacent visible rows still alternate.
+            state.is_repos_expanded = false
+            w.invalidate()
+            let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_macclean)
+            if shown_style_of(w, repos_hdr) is .Some(st0) { assert st0.bg is .None }
+            if shown_style_of(w, sys_hdr) is .Some(st1) { assert st1.bg == .Some(mc_row_alt(theme)) }
+            if shown_style_of(w, sys0) is .Some(st2) { assert st2.bg is .None }
+        }
+    }
+}
+
+test "git maintenance checkbox dropdown expands blobs and renders faded unselectable blob rows" {
+    provide { std.sys.Host, ui.desktop.Host.Memory, MacAppSys } {
+        let state = build_sample_ui_state()
+        let cmds = ui.Cmds.new<UiMsg>()
+        let repo = "/Users/demo/code/web-app"
+        state.expanded_repo_ids.push(repo.clone())
+
+        // Expanding queues GitBlobsList once.
+        handle_ui_msg(mut state, .ToggleGitMaintExpanded { repo: repo.clone() }, mut cmds)
+        assert vec_contains_str(state.expanded_git_repo_ids, repo)
+        assert state.outbox.len() == 1u64
+        assert state.outbox[0] is .GitBlobsList { .. }
+
+        handle_ui_msg(mut state, .ToggleGitMaintExpanded { repo: repo.clone() }, mut cmds)
+        handle_ui_msg(mut state, .ToggleGitMaintExpanded { repo: repo.clone() }, mut cmds)
+        assert state.outbox.len() == 1u64
+
+        // Applying blob results stores them and clears loading.
+        apply_bg_result(mut state, .GitBlobsListDone {
+            repo: repo.clone()
+            blobs: [
+                GitBlob { size_bytes: 12000000u64, path: "assets/hero.mp4" },
+                GitBlob { size_bytes: 400000u64, path: "dist/bundle.js" },
+            ]
+            error: .None
+        })
+        assert state.git_loading_repo_ids.is_empty()
+        assert git_blobs_for(state, repo) is .Some(_)
+
+        // Toggling checkbox selects repo for maintenance without touching artifact check state.
+        handle_ui_msg(mut state, .ToggleGitMaintSelection { repo: repo.clone() }, mut cmds)
+        assert ui_git_maint_selected_count(state) == 1u64
+        assert ui_repo_check_state(state.repos[0]) == .Checked
+
+        // Render and verify git_hdr and blob rows are 36pt tall, with blob rows faded at 0.5.
+        let w = ui.Scene.open<UiMsg>(2048u64, 920.0, 680.0)
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_macclean)
+        let arts = ui.Id.root()
+            .child("app_root")
+            .child("window_col")
+            .child("body_stack")
+            .child("main_scroll")
+            .child("content")
+            .child("targets")
+            .child("repos_section")
+            .index(1u64)
+            .child("arts")
+        let git_hdr = arts.child("git_hdr")
+        let blob0 = arts.child("git_blobs").index(0u64)
+        let blob1 = arts.child("git_blobs").index(1u64)
+        if w.rect_of(git_hdr) is .Some(r) { assert r.h == 36.0 } else { assert false }
+        if w.rect_of(blob0) is .Some(r) { assert r.h == 36.0 } else { assert false }
+        if w.rect_of(blob1) is .Some(r) { assert r.h == 36.0 } else { assert false }
+        assert shown_alpha_of(w, blob0) == .Some(0.5)
+        assert shown_alpha_of(w, blob0.child("bchk").child("center").child("box")) == .Some(0.5)
+        assert shown_alpha_of(w, blob1) == .Some(0.5)
+    }
+}
+
 test "headless run_gui renders offscreen frame cleanly" {
     provide { std.sys.Host, std.tasks.PoolTasks, MacBridgeSys, MacAppSys, ui.WindowHost, ui.desktop.DesktopSys } {
         let out_path = "/tmp/macclean-headless-test.png"

@@ -167,16 +167,16 @@ pub fn git_repo_maintenance_report(repo: str) -> str needs { std.sys.Env, std.sy
 /// Lists the largest blobs in a repository's reachable history, largest first. The pipeline
 /// runs in one `/bin/sh` so git does the joining; the repo path travels as a positional
 /// parameter, never through shell quoting.
-pub fn git_repo_blobs_report(move repo: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn git_repo_blobs_list(move repo: str) -> Result<Vec<GitBlob>, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let script = "git -C \"$1\" rev-list --objects --all | git -C \"$1\" cat-file --batch-check=\"%(objectname) %(objecttype) %(objectsize) %(rest)\" | awk '$2 == \"blob\" && !seen[$1]++ { path = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, \"\", path); print $3 \" \" path }' | sort -k1 -nr | head -20"
     let output = mac_maintenance_command("/bin/sh", ["-c", script, "macclean", repo])
     if output == "Completed" || output.is_empty() {
-        return "No blobs in history"
+        return .Ok([])
     }
     if output.starts_with("Failed") {
-        return "Unavailable · $output"
+        return .Err("Unavailable · $output")
     }
-    let lines: Vec<str> = []
+    let out: Vec<GitBlob> = []
     for line in std.text.lines(output) {
         let text = line.trim()
         if text.len() < 3u64 { continue }
@@ -187,10 +187,26 @@ pub fn git_repo_blobs_report(move repo: str) -> str needs { std.sys.Env, std.sys
         if parsed is .Some((size, label)) {
             let label = label.trim()
             if label.is_empty() { continue }
-            lines.push("${format_bytes(size)} · $label")
+            out.push(GitBlob { size_bytes: size, path: label })
         }
     }
-    if lines.is_empty() { "No blobs in history" } else { std.text.join(lines, "\n") }
+    .Ok(out)
+}
+
+pub fn git_repo_blobs_report(move repo: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match git_repo_blobs_list(repo) {
+        .Err(err) => err
+        .Ok(blobs) => {
+            if blobs.is_empty() {
+                return "No blobs in history"
+            }
+            let lines: Vec<str> = []
+            for blob in blobs {
+                lines.push("${format_bytes(blob.size_bytes)} · ${blob.path}")
+            }
+            std.text.join(lines, "\n")
+        }
+    }
 }
 
 pub fn mac_maintenance_list_snapshots() -> (Vec<str>, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {

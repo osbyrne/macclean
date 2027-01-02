@@ -90,8 +90,33 @@ pub fn mc_veil(theme: ui.tokens.Theme, alpha: f32) -> ui.Color {
     ui.Color.from_rgb(0xffffffu32, alpha)
 }
 
+pub fn mc_row_alt(theme: ui.tokens.Theme) -> ui.Color {
+    if theme is .Light {
+        return ui.Color.over_srgb(mc_bg(theme), ui.Color.from_rgb(0x000000u32, 1.0), 0.04)
+    }
+    ui.Color.over_srgb(mc_bg(theme), ui.Color.from_rgb(0xffffffu32, 1.0), 0.05)
+}
+
 pub fn mc_row_hover(theme: ui.tokens.Theme) -> ui.Color {
-    mc_veil(theme, 0.05)
+    if theme is .Light {
+        return ui.Color.over_srgb(mc_bg(theme), ui.Color.from_rgb(0x000000u32, 1.0), 0.07)
+    }
+    ui.Color.over_srgb(mc_bg(theme), ui.Color.from_rgb(0xffffffu32, 1.0), 0.09)
+}
+
+const MC_ROW_HEIGHT: f32 = 36.0
+
+fn take_alt_row(mut row_idx: u64) -> bool {
+    let alt = (row_idx % 2u64) == 1u64
+    row_idx += 1u64
+    alt
+}
+
+fn mc_row_bg(theme: ui.tokens.Theme, alt: bool) -> Option<ui.Color> {
+    if alt {
+        return .Some(mc_row_alt(theme))
+    }
+    .None
 }
 
 pub fn draw_mc_divider(mut v: ui.View<UiMsg>, key: str, left_inset: f32, theme: ui.tokens.Theme) {
@@ -105,6 +130,8 @@ pub fn draw_mc_divider(mut v: ui.View<UiMsg>, key: str, left_inset: f32, theme: 
     }
 }
 
+/// Callers are expected to fade the enclosing row (opacity 0.5) when `disabled` so the
+/// checkbox, its label, and the whole row dim uniformly without double-multiplying alpha.
 pub fn draw_mc_tri_checkbox(
     mut v: ui.View<UiMsg>,
     key: str,
@@ -119,7 +146,6 @@ pub fn draw_mc_tri_checkbox(
     let box_bg = if active { mc_accent(theme) } else { ui.Color.clear() }
     let box_border = if active { mc_accent(theme) } else { mc_subtle(theme) }
     let mark_color = ui.Color.from_rgb(0xffffffu32, 1.0)
-    let op: f32 = if disabled { 0.35 } else { 1.0 }
 
     v.stack(key, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 } }) { mut v =>
         if !disabled {
@@ -143,7 +169,6 @@ pub fn draw_mc_tri_checkbox(
                 bg: .Some(box_bg)
                 border_w: if active { 0.0 } else { 1.5 }
                 border: if active { .None } else { .Some(box_border) }
-                opacity: op
             })
             v.stack("box", ui.Box { style: box_st, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
                 if checked {
@@ -411,33 +436,70 @@ pub fn draw_macclean(state: UiState, mut v: ui.View<UiMsg>) {
         }
 
         v.col("window_col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            draw_toolbar(state, mut v)
-            draw_mc_divider(mut v, "top_div", 0.0, state.theme)
+            v.stack("body_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.scroll("main_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    let content_st = v.style(ui.Style {
+                        pad: ui.Insets { left: 20.0, top: 52.0, right: 20.0, bottom: 64.0 }
+                    })
+                    v.col("content", ui.Box { style: content_st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                        if ui_is_disk_space_low(state) && !state.low_disk_banner_dismissed {
+                            draw_low_disk_banner(state, mut v)
+                        }
+                        if state.exclude_error is .Some(err) {
+                            draw_exclude_error_banner(
+                                state.theme, err, mut v)
+                        }
+                        v.col("targets", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                            let row_idx: u64 = 0u64
+                            draw_repositories_section(state, mut row_idx, mut v)
+                            draw_system_section(state, ui_system_total_bytes(state), mut row_idx, mut v)
+                            draw_mac_cleanup_section(state, ui_mac_total_bytes(state), mut row_idx, mut v)
+                        }
+                    }
+                }
 
-            v.scroll("main_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                let content_st = v.style(ui.Style {
-                    pad: ui.Insets { left: 20.0, top: 12.0, right: 20.0, bottom: 16.0 }
-                })
-                v.col("content", ui.Box { style: content_st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-                    if ui_is_disk_space_low(state) && !state.low_disk_banner_dismissed {
-                        draw_low_disk_banner(state, mut v)
+                // Transparent faded bottom bar overlaid above scrolling content (no border line).
+                v.col("bot_bar_anchor", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                    v.stack("bot_bar_overlay", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        v.col("bot_scrim", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                            v.decorative()
+                            let grad_st = v.style(ui.Style {
+                                gradient: .Some(ui.Gradient {
+                                    from: mc_bg(state.theme).with_alpha(0.0)
+                                    to: mc_bg(state.theme)
+                                    vertical: true
+                                })
+                            })
+                            v.rect("fade", ui.Box { style: grad_st, w: .Fill, h: .Fixed { pt: 34.0 } })
+                            let solid_st = v.style(ui.Style { bg: .Some(mc_bg(state.theme)) })
+                            v.rect("solid", ui.Box { style: solid_st, w: .Fill, h: .Fixed { pt: 20.0 } })
+                        }
+                        v.col("footer_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                            draw_footer_bar(state, mut v)
+                        }
                     }
-                    if state.exclude_error is .Some(err) {
-                        draw_exclude_error_banner(
-    state.theme, err, mut v)
+                }
+
+                // Transparent faded top bar overlaid above scrolling content (no border line).
+                v.stack("top_bar_overlay", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.col("top_scrim", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        v.decorative()
+                        let solid_st = v.style(ui.Style { bg: .Some(mc_bg(state.theme)) })
+                        v.rect("solid", ui.Box { style: solid_st, w: .Fill, h: .Fixed { pt: 14.0 } })
+                        let grad_st = v.style(ui.Style {
+                            gradient: .Some(ui.Gradient {
+                                from: mc_bg(state.theme)
+                                to: mc_bg(state.theme).with_alpha(0.0)
+                                vertical: true
+                            })
+                        })
+                        v.rect("fade", ui.Box { style: grad_st, w: .Fill, h: .Fixed { pt: 34.0 } })
                     }
-                    v.col("targets", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                        draw_repositories_section(state, mut v)
-                        draw_mc_divider(mut v, "div_sys", 0.0, state.theme)
-                        draw_system_section(state, ui_system_total_bytes(state), mut v)
-                        draw_mc_divider(mut v, "div_mac", 0.0, state.theme)
-                        draw_mac_cleanup_section(state, ui_mac_total_bytes(state), mut v)
+                    v.col("toolbar_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        draw_toolbar(state, mut v)
                     }
                 }
             }
-
-            draw_mc_divider(mut v, "bot_div", 0.0, state.theme)
-            draw_footer_bar(state, mut v)
         }
 
         // Modal overlays
@@ -462,7 +524,6 @@ pub fn draw_macclean(state: UiState, mut v: ui.View<UiMsg>) {
 fn draw_toolbar(state: UiState, mut v: ui.View<UiMsg>) {
     let tip = ""
     let bar_st = v.style(ui.Style {
-        bg: .Some(mc_surface(state.theme))
         pad: ui.Insets { left: 84.0, top: 10.0, right: 20.0, bottom: 10.0 }
     })
     v.row("toolbar", ui.Box { style: bar_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
@@ -596,17 +657,22 @@ fn draw_exclude_error_banner(
 // Repositories Section
 // =========================================================================
 
-fn draw_repositories_section(state: UiState, mut v: ui.View<UiMsg>) {
+fn draw_repositories_section(state: UiState, mut row_idx: u64, mut v: ui.View<UiMsg>) {
     let filtered = ui_filtered_repo_indices(state)
     let total_bytes = ui_filtered_repos_total_bytes(state)
+    let chk_disabled = filtered.is_empty()
+    let hdr_alt = take_alt_row(mut row_idx)
     v.col("repos_section", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         let hdr_st = v.style(ui.Style {
-            pad: ui.Insets { left: 14.0, top: 9.0, right: 14.0, bottom: 9.0 }
+            pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 }
+            bg: mc_row_bg(state.theme, hdr_alt)
             hover_bg: .Some(mc_row_hover(state.theme))
+            radius: 6.0
+            opacity: if chk_disabled { 0.5 } else { 1.0 }
         })
-        v.row("repos_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.row("repos_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 10.0, align: .Center }) { mut v =>
             draw_mc_chevron(mut v, "repos_chev", state.is_repos_expanded, state.theme, .ToggleReposExpanded)
-            draw_mc_tri_checkbox(mut v, "repos_chk", ui_repos_check_state(state), filtered.is_empty(), state.theme, .ToggleReposSelection)
+            draw_mc_tri_checkbox(mut v, "repos_chk", ui_repos_check_state(state), chk_disabled, state.theme, .ToggleReposSelection)
             let title_st = v.style(ui.Style {
                 font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
                 color: .Some(mc_text(state.theme))
@@ -632,10 +698,7 @@ fn draw_repositories_section(state: UiState, mut v: ui.View<UiMsg>) {
                 for pos in 0..filtered.len() {
                     let repo_idx = filtered[pos]
                     v.col_ix(pos, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                        draw_repo_row(state, repo_idx, mut v)
-                        if pos + 1u64 < filtered.len() {
-                            draw_mc_divider(mut v, "rdiv", 46.0, state.theme)
-                        }
+                        draw_repo_row(state, repo_idx, mut row_idx, mut v)
                     }
                 }
             }
@@ -643,7 +706,7 @@ fn draw_repositories_section(state: UiState, mut v: ui.View<UiMsg>) {
     }
 }
 
-fn draw_repo_row(state: UiState, repo_idx: u64, mut v: ui.View<UiMsg>) {
+fn draw_repo_row(state: UiState, repo_idx: u64, mut row_idx: u64, mut v: ui.View<UiMsg>) {
     let tip = ""
     let repo = state.repos[repo_idx]
     let is_expanded = vec_contains_str(state.expanded_repo_ids, repo.id)
@@ -657,40 +720,36 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut v: ui.View<UiMsg>) {
         format_bytes(total)
     }
 
+    let row_alt = take_alt_row(mut row_idx)
     let row_st = v.style(ui.Style {
-        pad: ui.Insets { left: 32.0, top: 9.0, right: 14.0, bottom: 9.0 }
+        pad: ui.Insets { left: 32.0, top: 0.0, right: 14.0, bottom: 0.0 }
+        bg: mc_row_bg(state.theme, row_alt)
         hover_bg: .Some(mc_row_hover(state.theme))
+        radius: 6.0
     })
-    v.row("repo_row", ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+    v.row("repo_row", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 10.0, align: .Center }) { mut v =>
         draw_mc_chevron(mut v, "chev", is_expanded, state.theme, .ToggleRepoExpanded { repo_idx })
         draw_mc_tri_checkbox(mut v, "chk", ui_repo_check_state(repo), false, state.theme, .ToggleRepoSelection { repo_idx })
 
-        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            v.row("name_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                let name_st = v.style(ui.Style {
-                    font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
-                    color: .Some(mc_text(state.theme))
-                })
-                v.text("name", repo.display_name, name_st)
-                if repo.is_pinned {
-                    draw_mc_badge(mut v, "pin_b", "Pinned", mc_orange(state.theme))
-                }
-                if shared > 0u64 && !is_expanded {
-                    draw_mc_badge(mut v, "clone_b", "+${format_bytes(shared)} cloned", mc_muted(state.theme))
-                }
-                if !is_expanded && repo.artifacts.len() > 1u64 {
-                    let cnt_st = v.style(ui.Style {
-                        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
-                        color: .Some(mc_muted(state.theme))
-                    })
-                    v.text("fcount", "${repo.artifacts.len()} folders", cnt_st)
-                }
-            }
-            let parent_st = v.style(ui.Style {
-                font: ui.Font.sized(11.5, ui.FACE_REGULAR)
-                color: .Some(mc_muted(state.theme))
+        v.row("name_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let name_st = v.style(ui.Style {
+                font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                color: .Some(mc_text(state.theme))
             })
-            v.text("parent", ui_abbreviate_home(repo.parent_path, state.home_dir), parent_st)
+            v.text("name", repo.display_name, name_st)
+            if repo.is_pinned {
+                draw_mc_badge(mut v, "pin_b", "Pinned", mc_orange(state.theme))
+            }
+            if shared > 0u64 && !is_expanded {
+                draw_mc_badge(mut v, "clone_b", "+${format_bytes(shared)} cloned", mc_muted(state.theme))
+            }
+            if !is_expanded && repo.artifacts.len() > 1u64 {
+                let cnt_st = v.style(ui.Style {
+                    font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                    color: .Some(mc_muted(state.theme))
+                })
+                v.text("fcount", "${repo.artifacts.len()} folders", cnt_st)
+            }
         }
 
         draw_mc_badge(
@@ -741,13 +800,16 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut v: ui.View<UiMsg>) {
         v.col("arts", ui.Box { style: list_st, w: .Fill, h: .Hug }) { mut v =>
             for j in 0..repo.artifacts.len() {
                 let art = repo.artifacts[j]
+                let art_alt = take_alt_row(mut row_idx)
                 v.row_ix(j, ui.Box {
                     style: v.style(ui.Style {
-                        pad: ui.Insets { left: 88.0, top: 5.0, right: 14.0, bottom: 5.0 }
+                        pad: ui.Insets { left: 88.0, top: 0.0, right: 14.0, bottom: 0.0 }
+                        bg: mc_row_bg(state.theme, art_alt)
                         hover_bg: .Some(mc_row_hover(state.theme))
+                        radius: 6.0
                     })
                     w: .Fill
-                    h: .Hug
+                    h: .Fixed { pt: MC_ROW_HEIGHT }
                     gap: 9.0
                     align: .Center
                 }) { mut v =>
@@ -777,29 +839,114 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut v: ui.View<UiMsg>) {
             }
 
             if repo.git_meta is .Some(meta) {
-                let git_st = v.style(ui.Style { pad: ui.Insets { left: 88.0, top: 2.0, right: 14.0, bottom: 2.0 } })
-                v.col("gitinfo", ui.Box { style: git_st, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                    let busy = state.is_scanning || state.is_cleaning || state.is_mac_busy
-                    v.row("git_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        let info_st = v.style(ui.Style {
-                            font: ui.Font.sized(11.5, ui.FACE_REGULAR)
-                            color: .Some(if meta.stale_worktrees > 0u64 { mc_orange(state.theme) } else { mc_muted(state.theme) })
-                        })
-                        v.text_box("gmeta", git_meta_summary(meta), .Fill, .Hug, info_st)
-                        draw_mc_small_btn(mut v, "git_maint", "Git maintenance", false, busy, state.theme, .RunGitMaintenance { repo: repo.id.clone() })
-                        draw_mc_small_btn(mut v, "git_blobs", "Largest blobs", false, busy, state.theme, .AnalyzeGitBlobs { repo: repo.id.clone() })
+                let busy = state.is_scanning || state.is_cleaning || state.is_mac_busy
+                let git_expanded = vec_contains_str(state.expanded_git_repo_ids, repo.id)
+                let git_selected = vec_contains_str(state.selected_git_maint_repos, repo.id)
+                let git_chk: ui.kit.CheckState = if git_selected { .Checked } else { .Unchecked }
+                let blobs_opt = git_blobs_for(state, repo.id)
+                let git_hdr_alt = take_alt_row(mut row_idx)
+                let git_hdr_st = v.style(ui.Style {
+                    pad: ui.Insets { left: 61.0, top: 0.0, right: 14.0, bottom: 0.0 }
+                    bg: mc_row_bg(state.theme, git_hdr_alt)
+                    hover_bg: .Some(mc_row_hover(state.theme))
+                    radius: 6.0
+                    opacity: if busy { 0.5 } else { 1.0 }
+                })
+                v.row("git_hdr", ui.Box { style: git_hdr_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 9.0, align: .Center }) { mut v =>
+                    draw_mc_chevron(mut v, "gchev", git_expanded, state.theme, .ToggleGitMaintExpanded { repo: repo.id.clone() })
+                    draw_mc_tri_checkbox(mut v, "gchk", git_chk, busy, state.theme, .ToggleGitMaintSelection { repo: repo.id.clone() })
+                    let gt_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(mc_text(state.theme)) })
+                    v.text("gtitle", "Git maintenance", gt_st)
+                    if !git_expanded && blobs_opt is .Some(blobs) {
+                        draw_mc_count_pill(mut v, "gcnt", blobs.len(), state.theme)
                     }
-                    if git_note_for(state, repo.id) is .Some(note) {
-                        let note_st = v.style(ui.Style {
-                            font: ui.Font.sized(11.0, ui.FACE_MONO)
-                            color: .Some(mc_muted(state.theme))
-                            bg: .Some(mc_sunken_bg(state.theme))
-                            border_w: 1.0
-                            border: .Some(mc_border(state.theme))
-                            radius: 6.0
-                            pad: ui.Insets.all(8.0)
-                        })
-                        v.text_box("gnote", note, .Fill, .Hug, note_st)
+                    if meta.stale_worktrees > 0u64 {
+                        draw_mc_badge(mut v, "gwt_b", "${meta.stale_worktrees} stale worktrees", mc_orange(state.theme))
+                    }
+                    v.spacer("gsp", .Fill, .Fixed { pt: 1.0 })
+                    let gsz_st = v.style(ui.Style {
+                        font: ui.Font { size_pt: 12.0, scale: 12.0 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Right, tabular_digits: true }
+                        color: .Some(mc_muted(state.theme))
+                    })
+                    v.text("gsz", format_bytes(git_meta_total_bytes(meta)), gsz_st)
+                }
+                v.on_click(.ToggleGitMaintExpanded { repo: repo.id.clone() })
+
+                if git_expanded {
+                    v.col("git_blobs", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        let is_loading = vec_contains_str(state.git_loading_repo_ids, repo.id)
+                        let err_opt = git_blob_error_for(state, repo.id)
+                        let note_opt = git_note_for(state, repo.id)
+                        if note_opt is .Some(note) {
+                            let n_alt = take_alt_row(mut row_idx)
+                            let n_st = v.style(ui.Style {
+                                pad: ui.Insets { left: 115.0, top: 0.0, right: 14.0, bottom: 0.0 }
+                                bg: mc_row_bg(state.theme, n_alt)
+                                radius: 6.0
+                            })
+                            v.row("gnote", ui.Box { style: n_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 8.0, align: .Center }) { mut v =>
+                                let nt_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
+                                v.text("nt", note, nt_st)
+                            }
+                        }
+                        if is_loading {
+                            let l_alt = take_alt_row(mut row_idx)
+                            let l_st = v.style(ui.Style {
+                                pad: ui.Insets { left: 115.0, top: 0.0, right: 14.0, bottom: 0.0 }
+                                bg: mc_row_bg(state.theme, l_alt)
+                                radius: 6.0
+                            })
+                            v.row("gloading", ui.Box { style: l_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, align: .Center }) { mut v =>
+                                let lt_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
+                                v.text("lt", "Loading largest blobs...", lt_st)
+                            }
+                        } else if err_opt is .Some(err) {
+                            let e_alt = take_alt_row(mut row_idx)
+                            let e_st = v.style(ui.Style {
+                                pad: ui.Insets { left: 115.0, top: 0.0, right: 14.0, bottom: 0.0 }
+                                bg: mc_row_bg(state.theme, e_alt)
+                                radius: 6.0
+                            })
+                            v.row("gerr", ui.Box { style: e_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, align: .Center }) { mut v =>
+                                let et_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
+                                v.text("et", err, et_st)
+                            }
+                        } else if blobs_opt is .Some(blobs) {
+                            if blobs.is_empty() {
+                                let em_alt = take_alt_row(mut row_idx)
+                                let em_st = v.style(ui.Style {
+                                    pad: ui.Insets { left: 115.0, top: 0.0, right: 14.0, bottom: 0.0 }
+                                    bg: mc_row_bg(state.theme, em_alt)
+                                    radius: 6.0
+                                })
+                                v.row("gempty", ui.Box { style: em_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, align: .Center }) { mut v =>
+                                    let emt_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
+                                    v.text("emt", "No blobs in history", emt_st)
+                                }
+                            } else {
+                                for bi in 0..blobs.len() {
+                                    let blob = blobs[bi]
+                                    let b_alt = take_alt_row(mut row_idx)
+                                    let b_st = v.style(ui.Style {
+                                        pad: ui.Insets { left: 115.0, top: 0.0, right: 14.0, bottom: 0.0 }
+                                        bg: mc_row_bg(state.theme, b_alt)
+                                        radius: 6.0
+                                        opacity: 0.5
+                                    })
+                                    v.row_ix(bi, ui.Box { style: b_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 9.0, align: .Center }) { mut v =>
+                                        draw_mc_tri_checkbox(mut v, "bchk", .Unchecked, true, state.theme, .NoOp)
+                                        let bp_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(mc_text(state.theme)) })
+                                        v.text("bpath", blob.path, bp_st)
+                                        v.spacer("bsp", .Fill, .Fixed { pt: 1.0 })
+                                        let bsz_st = v.style(ui.Style {
+                                            font: ui.Font { size_pt: 12.0, scale: 12.0 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Right, tabular_digits: true }
+                                            color: .Some(mc_muted(state.theme))
+                                        })
+                                        v.text("bsz", format_bytes(blob.size_bytes), bsz_st)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -863,7 +1010,7 @@ fn draw_empty_repos_view(state: UiState, mut v: ui.View<UiMsg>) {
 // System & Package Managers Section
 // =========================================================================
 
-fn draw_system_section(state: UiState, total_bytes: u64, mut v: ui.View<UiMsg>) {
+fn draw_system_section(state: UiState, total_bytes: u64, mut row_idx: u64, mut v: ui.View<UiMsg>) {
     let avail_indices: Vec<u64> = []
     for i in 0..state.system_items.len() {
         if state.system_items[i].is_available {
@@ -871,14 +1018,19 @@ fn draw_system_section(state: UiState, total_bytes: u64, mut v: ui.View<UiMsg>) 
         }
     }
 
+    let chk_disabled = avail_indices.is_empty()
+    let hdr_alt = take_alt_row(mut row_idx)
     v.col("sys_section", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         let hdr_st = v.style(ui.Style {
-            pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 10.0 }
+            pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 }
+            bg: mc_row_bg(state.theme, hdr_alt)
             hover_bg: .Some(mc_row_hover(state.theme))
+            radius: 6.0
+            opacity: if chk_disabled { 0.5 } else { 1.0 }
         })
-        v.row("sys_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.row("sys_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 10.0, align: .Center }) { mut v =>
             draw_mc_chevron(mut v, "sys_chev", state.is_system_expanded, state.theme, .ToggleSystemExpanded)
-            draw_mc_tri_checkbox(mut v, "sys_chk", ui_system_check_state(state), avail_indices.is_empty(), state.theme, .ToggleSystemSelection)
+            draw_mc_tri_checkbox(mut v, "sys_chk", ui_system_check_state(state), chk_disabled, state.theme, .ToggleSystemSelection)
             let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(mc_text(state.theme)) })
             v.text("sys_title", "System & Package Managers", title_st)
             if !state.is_system_expanded {
@@ -911,10 +1063,7 @@ fn draw_system_section(state: UiState, total_bytes: u64, mut v: ui.View<UiMsg>) 
                 for pos in 0..avail_indices.len() {
                     let sys_idx = avail_indices[pos]
                     v.col_ix(pos, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                        draw_system_item_row(state, sys_idx, mut v)
-                        if pos + 1u64 < avail_indices.len() {
-                            draw_mc_divider(mut v, "sdiv", 70.0, state.theme)
-                        }
+                        draw_system_item_row(state, sys_idx, mut row_idx, mut v)
                     }
                 }
             }
@@ -922,34 +1071,30 @@ fn draw_system_section(state: UiState, total_bytes: u64, mut v: ui.View<UiMsg>) 
     }
 }
 
-fn draw_system_item_row(state: UiState, sys_idx: u64, mut v: ui.View<UiMsg>) {
+fn draw_system_item_row(state: UiState, sys_idx: u64, mut row_idx: u64, mut v: ui.View<UiMsg>) {
     let item = state.system_items[sys_idx]
-    let show_sub = !item.subtitle.is_empty() && !item.command_description.contains(item.subtitle)
+    let disabled = !item.is_available
+    let row_alt = take_alt_row(mut row_idx)
     let row_st = v.style(ui.Style {
-        pad: ui.Insets { left: 70.0, top: 9.0, right: 14.0, bottom: 9.0 }
-        hover_bg: .Some(mc_row_hover(state.theme))
+        pad: ui.Insets { left: 70.0, top: 0.0, right: 14.0, bottom: 0.0 }
+        bg: mc_row_bg(state.theme, row_alt)
+        hover_bg: if disabled { .None } else { .Some(mc_row_hover(state.theme)) }
+        radius: 6.0
+        opacity: if disabled { 0.5 } else { 1.0 }
     })
-    v.row("sys_row", ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+    v.row("sys_row", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 10.0, align: .Center }) { mut v =>
         let chk_st: ui.kit.CheckState = if item.is_selected { .Checked } else { .Unchecked }
-        draw_mc_tri_checkbox(mut v, "schk", chk_st, !item.is_available, state.theme, .ToggleSystemItem { sys_idx })
+        draw_mc_tri_checkbox(mut v, "schk", chk_st, disabled, state.theme, .ToggleSystemItem { sys_idx })
 
-        v.col("smeta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            v.row("stitle_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                let t_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(mc_text(state.theme)) })
-                v.text("stitle", item.title, t_st)
-                if item.is_cli_task {
-                    draw_mc_badge(mut v, "cli_b", "CLI", mc_orange(state.theme))
-                }
-                if item.shared_clone_bytes > 0u64 {
-                    draw_mc_badge(mut v, "sclone_b", "+${format_bytes(item.shared_clone_bytes)} APFS cloned", mc_muted(state.theme))
-                }
+        v.row("stitle_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let t_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(mc_text(state.theme)) })
+            v.text("stitle", item.title, t_st)
+            if item.is_cli_task {
+                draw_mc_badge(mut v, "cli_b", "CLI", mc_orange(state.theme))
             }
-            if show_sub {
-                let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
-                v.text("ssub", item.subtitle, sub_st)
+            if item.shared_clone_bytes > 0u64 {
+                draw_mc_badge(mut v, "sclone_b", "+${format_bytes(item.shared_clone_bytes)} APFS cloned", mc_muted(state.theme))
             }
-            let cmd_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(mc_subtle(state.theme)) })
-            v.text("scmd", item.command_description, cmd_st)
         }
 
         match item.estimated_size_bytes {
@@ -971,14 +1116,16 @@ fn draw_system_item_row(state: UiState, sys_idx: u64, mut v: ui.View<UiMsg>) {
             }
         }
     }
-    v.on_click(.ToggleSystemItem { sys_idx })
+    if !disabled {
+        v.on_click(.ToggleSystemItem { sys_idx })
+    }
 }
 
 // =========================================================================
 // Mac Cleanup Section
 // =========================================================================
 
-fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut v: ui.View<UiMsg>) {
+fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut row_idx: u64, mut v: ui.View<UiMsg>) {
     let vis = ui_visible_mac_indices(state)
     let running_ids = running_bundle_ids_from(state.running_apps)
     let has_selectable = false
@@ -990,14 +1137,19 @@ fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut v: ui.View<UiM
     }
     let trimmed_q = state.search_query.trim()
 
+    let chk_disabled = !has_selectable
+    let hdr_alt = take_alt_row(mut row_idx)
     v.col("mac_section", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         let hdr_st = v.style(ui.Style {
-            pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 10.0 }
+            pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 }
+            bg: mc_row_bg(state.theme, hdr_alt)
             hover_bg: .Some(mc_row_hover(state.theme))
+            radius: 6.0
+            opacity: if chk_disabled { 0.5 } else { 1.0 }
         })
-        v.row("mac_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.row("mac_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 10.0, align: .Center }) { mut v =>
             draw_mc_chevron(mut v, "mac_chev", state.is_mac_cleanup_expanded, state.theme, .ToggleMacCleanupExpanded)
-            draw_mc_tri_checkbox(mut v, "mac_chk", ui_mac_cleanup_check_state(state), !has_selectable, state.theme, .ToggleMacCleanupSelection)
+            draw_mc_tri_checkbox(mut v, "mac_chk", ui_mac_cleanup_check_state(state), chk_disabled, state.theme, .ToggleMacCleanupSelection)
             let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(mc_text(state.theme)) })
             v.text("mac_title", "Mac Cleanup", title_st)
             if !state.is_mac_cleanup_expanded {
@@ -1029,21 +1181,17 @@ fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut v: ui.View<UiM
                 for gi in 0..groups.len() {
                     let group = groups[gi]
                     v.col_ix(gi, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                        draw_mac_group_row(state, group, !trimmed_q.is_empty(), mut v)
-                        if gi + 1u64 < groups.len() {
-                            draw_mc_divider(mut v, "gdiv", 46.0, state.theme)
-                        }
+                        draw_mac_group_row(state, group, !trimmed_q.is_empty(), mut row_idx, mut v)
                     }
                 }
             }
 
-            draw_mc_divider(mut v, "maint_div", 46.0, state.theme)
-            draw_maintenance_dropdown(state, mut v)
+            draw_maintenance_dropdown(state, mut row_idx, mut v)
         }
     }
 }
 
-fn draw_mac_group_row(state: UiState, group: str, force_expand: bool, mut v: ui.View<UiMsg>) {
+fn draw_mac_group_row(state: UiState, group: str, force_expand: bool, mut row_idx: u64, mut v: ui.View<UiMsg>) {
     let indices = ui_mac_group_indices(state, group)
     let running_ids = running_bundle_ids_from(state.running_apps)
     let group_bytes: u64 = 0u64
@@ -1056,14 +1204,19 @@ fn draw_mac_group_row(state: UiState, group: str, force_expand: bool, mut v: ui.
         }
     }
     let is_expanded = force_expand || vec_contains_str(state.expanded_mac_groups, group)
+    let chk_disabled = !has_selectable
+    let hdr_alt = take_alt_row(mut row_idx)
 
     let hdr_st = v.style(ui.Style {
-        pad: ui.Insets { left: 32.0, top: 9.0, right: 14.0, bottom: 9.0 }
+        pad: ui.Insets { left: 32.0, top: 0.0, right: 14.0, bottom: 0.0 }
+        bg: mc_row_bg(state.theme, hdr_alt)
         hover_bg: .Some(mc_row_hover(state.theme))
+        radius: 6.0
+        opacity: if chk_disabled { 0.5 } else { 1.0 }
     })
-    v.row("grp_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+    v.row("grp_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 10.0, align: .Center }) { mut v =>
         draw_mc_chevron(mut v, "gchev", is_expanded, state.theme, .ToggleMacGroupExpanded { group: group.clone() })
-        draw_mc_tri_checkbox(mut v, "gchk", ui_mac_group_check_state(state, group), !has_selectable, state.theme, .ToggleMacGroupSelection { group: group.clone() })
+        draw_mc_tri_checkbox(mut v, "gchk", ui_mac_group_check_state(state, group), chk_disabled, state.theme, .ToggleMacGroupSelection { group: group.clone() })
         let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(mc_text(state.theme)) })
         v.text("gname", group, title_st)
         if !is_expanded {
@@ -1095,14 +1248,14 @@ fn draw_mac_group_row(state: UiState, group: str, force_expand: bool, mut v: ui.
             for pos in 0..indices.len() {
                 let item_idx = indices[pos]
                 v.col_ix(pos, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                    draw_mac_item_row(state, item_idx, mut v)
+                    draw_mac_item_row(state, item_idx, mut row_idx, mut v)
                 }
             }
         }
     }
 }
 
-fn draw_mac_item_row(state: UiState, item_idx: u64, mut v: ui.View<UiMsg>) {
+fn draw_mac_item_row(state: UiState, item_idx: u64, mut row_idx: u64, mut v: ui.View<UiMsg>) {
     let tip = ""
     let item = state.mac_inventory.items[item_idx]
     let is_busy = ui_mac_candidate_is_running(state, item)
@@ -1113,23 +1266,24 @@ fn draw_mac_item_row(state: UiState, item_idx: u64, mut v: ui.View<UiMsg>) {
         .None => leaf
     }
 
+    let row_alt = take_alt_row(mut row_idx)
     let row_st = v.style(ui.Style {
-        pad: ui.Insets { left: 88.0, top: 6.0, right: 14.0, bottom: 6.0 }
-        hover_bg: .Some(mc_row_hover(state.theme))
+        pad: ui.Insets { left: 88.0, top: 0.0, right: 14.0, bottom: 0.0 }
+        bg: mc_row_bg(state.theme, row_alt)
+        hover_bg: if is_busy { .None } else { .Some(mc_row_hover(state.theme)) }
+        radius: 6.0
+        opacity: if is_busy { 0.5 } else { 1.0 }
     })
-    v.row("mitem", ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+    v.row("mitem", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 9.0, align: .Center }) { mut v =>
         let chk_st: ui.kit.CheckState = if is_checked { .Checked } else { .Unchecked }
         draw_mc_tri_checkbox(mut v, "mchk", chk_st, is_busy, state.theme, .ToggleMacItemSelection { item_idx })
 
-        v.col("mmeta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.row("mmeta", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             let t_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text(state.theme)) })
             v.text("mtitle", title, t_st)
             if item.removal == .Truncate || item.removal == .Evict {
-                let act_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(mc_orange(state.theme)) })
-                v.text("mact", mac_candidate_action_title(item.removal), act_st)
+                draw_mc_badge(mut v, "mact", mac_candidate_action_title(item.removal), mc_orange(state.theme))
             }
-            let p_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
-            v.text("mpath", ui_abbreviate_home(item.path, state.home_dir), p_st)
         }
 
         if is_busy {
@@ -1160,17 +1314,22 @@ fn draw_mac_item_row(state: UiState, item_idx: u64, mut v: ui.View<UiMsg>) {
     draw_mc_tip_layer(mut v, tip, state.theme)
 }
 
-fn draw_maintenance_dropdown(state: UiState, mut v: ui.View<UiMsg>) {
+fn draw_maintenance_dropdown(state: UiState, mut row_idx: u64, mut v: ui.View<UiMsg>) {
     let selected = state.selected_maintenance.len()
     let check = check_state_from_counts(selected, ui_maintenance_tasks(state.snapshots).len())
+    let chk_disabled = state.is_mac_busy
+    let hdr_alt = take_alt_row(mut row_idx)
     v.col("maint_section", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         let hdr_st = v.style(ui.Style {
-            pad: ui.Insets { left: 32.0, top: 9.0, right: 14.0, bottom: 9.0 }
+            pad: ui.Insets { left: 32.0, top: 0.0, right: 14.0, bottom: 0.0 }
+            bg: mc_row_bg(state.theme, hdr_alt)
             hover_bg: .Some(mc_row_hover(state.theme))
+            radius: 6.0
+            opacity: if chk_disabled { 0.5 } else { 1.0 }
         })
-        v.row("maint_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.row("maint_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 10.0, align: .Center }) { mut v =>
             draw_mc_chevron(mut v, "mchev", state.is_maintenance_expanded, state.theme, .ToggleMaintenanceExpanded)
-            draw_mc_tri_checkbox(mut v, "mchk", check, state.is_mac_busy, state.theme, .ToggleMaintenanceSelection)
+            draw_mc_tri_checkbox(mut v, "mchk", check, chk_disabled, state.theme, .ToggleMaintenanceSelection)
             let t_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(mc_text(state.theme)) })
             v.text("mtitle", "System Maintenance", t_st)
             v.spacer("msp", .Fill, .Fixed { pt: 1.0 })
@@ -1178,51 +1337,45 @@ fn draw_maintenance_dropdown(state: UiState, mut v: ui.View<UiMsg>) {
         v.on_click(.ToggleMaintenanceExpanded)
 
         if state.is_maintenance_expanded {
-            let body_st = v.style(ui.Style { pad: ui.Insets { left: 60.0, top: 4.0, right: 14.0, bottom: 14.0 } })
+            let body_st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 14.0 } })
             v.col("maint_body", ui.Box { style: body_st, w: .Fill, h: .Hug }) { mut v =>
-                draw_maintenance_task(state, "sim_rt", "Remove simulator runtimes unused for 60 days", .Runtimes, mut v)
-                draw_mc_divider(mut v, "mdiv0", 0.0, state.theme)
-                draw_maintenance_task(state, "sim_unav", "Delete unavailable simulators", .Unavailable, mut v)
-                draw_mc_divider(mut v, "mdiv1", 0.0, state.theme)
-                draw_maintenance_task(state, "wt_prune", "Prune stale git worktrees", .WorktreePrune, mut v)
-                draw_mc_divider(mut v, "mdiv2", 0.0, state.theme)
-                draw_maintenance_task(state, "erase_logs", "Erase unified logs", .UnifiedLogs, mut v)
-                draw_mc_divider(mut v, "mdiv3", 0.0, state.theme)
-                draw_maintenance_task(state, "empty_trash", "Empty Trash", .EmptyTrash, mut v)
-                draw_mc_divider(mut v, "snap_div", 0.0, state.theme)
+                draw_maintenance_task(state, "sim_rt", "Remove simulator runtimes unused for 60 days", .Runtimes, mut row_idx, mut v)
+                draw_maintenance_task(state, "sim_unav", "Delete unavailable simulators", .Unavailable, mut row_idx, mut v)
+                draw_maintenance_task(state, "wt_prune", "Prune stale git worktrees", .WorktreePrune, mut row_idx, mut v)
+                draw_maintenance_task(state, "erase_logs", "Erase unified logs", .UnifiedLogs, mut row_idx, mut v)
+                draw_maintenance_task(state, "empty_trash", "Empty Trash", .EmptyTrash, mut row_idx, mut v)
 
-                draw_snapshots_header(state, mut v)
+                draw_snapshots_header(state, mut row_idx, mut v)
                 if !state.snapshots.is_empty() {
-                    draw_mc_divider(mut v, "snap_head_div", 0.0, state.theme)
                     for si in 0..state.snapshots.len() {
                         let date = state.snapshots[si]
                         v.col_ix(si, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                            draw_maintenance_task(state, "snapshot", date, .Snapshot { date: date.clone() }, mut v)
-                            if si + 1u64 < state.snapshots.len() {
-                                draw_mc_divider(mut v, "snap_row_div", 0.0, state.theme)
-                            }
+                            draw_maintenance_task(state, "snapshot", date, .Snapshot { date: date.clone() }, mut row_idx, mut v)
                         }
                     }
-                    draw_mc_divider(mut v, "snap_tail_div", 0.0, state.theme)
                 }
 
-                v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let act_st = v.style(ui.Style { pad: ui.Insets { left: 60.0, top: 8.0, right: 14.0, bottom: 0.0 } })
+                v.row("actions", ui.Box { style: act_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     draw_mc_small_btn(mut v, "list_snaps", "List snapshots", false, state.is_mac_busy, state.theme, .ListSnapshots)
                     v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
                     draw_mc_small_btn(mut v, "review", "Review selected", true, state.is_mac_busy || selected == 0u64, state.theme, .ReviewMaintenance)
                 }
 
                 if !state.maintenance_message.is_empty() {
-                    let out_st = v.style(ui.Style {
-                        font: ui.Font.sized(11.5, ui.FACE_MONO)
-                        color: .Some(mc_muted(state.theme))
-                        bg: .Some(mc_sunken_bg(state.theme))
-                        border_w: 1.0
-                        border: .Some(mc_border(state.theme))
-                        radius: 6.0
-                        pad: ui.Insets.all(8.0)
-                    })
-                    v.text_box("mmsg", state.maintenance_message, .Fill, .Hug, out_st)
+                    let msg_wrap_st = v.style(ui.Style { pad: ui.Insets { left: 60.0, top: 8.0, right: 14.0, bottom: 0.0 } })
+                    v.col("mmsg_wrap", ui.Box { style: msg_wrap_st, w: .Fill, h: .Hug }) { mut v =>
+                        let out_st = v.style(ui.Style {
+                            font: ui.Font.sized(11.5, ui.FACE_MONO)
+                            color: .Some(mc_muted(state.theme))
+                            bg: .Some(mc_sunken_bg(state.theme))
+                            border_w: 1.0
+                            border: .Some(mc_border(state.theme))
+                            radius: 6.0
+                            pad: ui.Insets.all(8.0)
+                        })
+                        v.text_box("mmsg", state.maintenance_message, .Fill, .Hug, out_st)
+                    }
                 }
             }
         }
@@ -1241,15 +1394,20 @@ fn maintenance_size_text(state: UiState, key: str) -> str {
     ""
 }
 
-fn draw_maintenance_task(state: UiState, key: str, label: str, task: MacMaintenanceTask, mut v: ui.View<UiMsg>) {
+fn draw_maintenance_task(state: UiState, key: str, label: str, task: MacMaintenanceTask, mut row_idx: u64, mut v: ui.View<UiMsg>) {
     let check: ui.kit.CheckState = if ui_maintenance_task_selected(state, task) { .Checked } else { .Unchecked }
     let size_text = maintenance_size_text(state, key)
+    let disabled = state.is_mac_busy
+    let row_alt = take_alt_row(mut row_idx)
     let row_st = v.style(ui.Style {
-        pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 9.0 }
-        hover_bg: .Some(mc_row_hover(state.theme))
+        pad: ui.Insets { left: 60.0, top: 0.0, right: 14.0, bottom: 0.0 }
+        bg: mc_row_bg(state.theme, row_alt)
+        hover_bg: if disabled { .None } else { .Some(mc_row_hover(state.theme)) }
+        radius: 6.0
+        opacity: if disabled { 0.5 } else { 1.0 }
     })
-    v.row(key, ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        draw_mc_tri_checkbox(mut v, "check", check, state.is_mac_busy, state.theme, .ToggleMaintenanceTask { task: task.clone() })
+    v.row(key, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 8.0, align: .Center }) { mut v =>
+        draw_mc_tri_checkbox(mut v, "check", check, disabled, state.theme, .ToggleMaintenanceTask { task: task.clone() })
         let label_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(mc_text(state.theme)) })
         v.text_box("label", label, .Fill, .Hug, label_st)
         if !size_text.is_empty() {
@@ -1260,14 +1418,14 @@ fn draw_maintenance_task(state: UiState, key: str, label: str, task: MacMaintena
             v.text_box("msz", size_text, .Fixed { pt: 76.0 }, .Hug, sz_st)
         }
     }
-    if !state.is_mac_busy {
+    if !disabled {
         v.on_click(.ToggleMaintenanceTask { task: task.clone() })
     }
 }
 
 /// The "Local Time Machine snapshots" sub-header, styled like the other checkbox rows: a
 /// tri-state checkbox that selects or clears every snapshot at once.
-fn draw_snapshots_header(state: UiState, mut v: ui.View<UiMsg>) {
+fn draw_snapshots_header(state: UiState, mut row_idx: u64, mut v: ui.View<UiMsg>) {
     let selected: u64 = 0u64
     for date in state.snapshots {
         if ui_maintenance_task_selected(state, .Snapshot { date: date.clone() }) {
@@ -1275,22 +1433,27 @@ fn draw_snapshots_header(state: UiState, mut v: ui.View<UiMsg>) {
         }
     }
     let check = check_state_from_counts(selected, state.snapshots.len())
+    let disabled = state.is_mac_busy || state.snapshots.is_empty()
+    let row_alt = take_alt_row(mut row_idx)
     let row_st = v.style(ui.Style {
-        pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 4.0 }
-        hover_bg: .Some(mc_row_hover(state.theme))
+        pad: ui.Insets { left: 60.0, top: 0.0, right: 14.0, bottom: 0.0 }
+        bg: mc_row_bg(state.theme, row_alt)
+        hover_bg: if disabled { .None } else { .Some(mc_row_hover(state.theme)) }
+        radius: 6.0
+        opacity: if disabled { 0.5 } else { 1.0 }
     })
-    v.row("tm_hdr", ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        draw_mc_tri_checkbox(mut v, "tmchk", check, state.is_mac_busy, state.theme, .ToggleSnapshotsSelection)
+    v.row("tm_hdr", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: MC_ROW_HEIGHT }, gap: 8.0, align: .Center }) { mut v =>
+        draw_mc_tri_checkbox(mut v, "tmchk", check, disabled, state.theme, .ToggleSnapshotsSelection)
         let head_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(mc_muted(state.theme)) })
         v.text("tmh", "Local Time Machine snapshots", head_st)
     }
-    if !state.is_mac_busy {
+    if !disabled {
         v.on_click(.ToggleSnapshotsSelection)
     }
     let desc_st = v.style(ui.Style {
         font: ui.Font.sized(11.5, ui.FACE_REGULAR)
         color: .Some(mc_subtle(state.theme))
-        pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 2.0 }
+        pad: ui.Insets { left: 88.0, top: 2.0, right: 14.0, bottom: 4.0 }
     })
     v.text("tmd", "Removing a snapshot permanently removes that local restore point. Backup disks are unaffected.", desc_st)
 }
@@ -1301,17 +1464,12 @@ fn draw_snapshots_header(state: UiState, mut v: ui.View<UiMsg>) {
 
 fn draw_footer_bar(state: UiState, mut v: ui.View<UiMsg>) {
     let (a_cnt, s_cnt, m_cnt) = ui_selected_counts(state)
-    let total_sel = a_cnt + s_cnt + m_cnt
+    let g_cnt = ui_git_maint_selected_count(state)
+    let total_sel = a_cnt + s_cnt + m_cnt + g_cnt
     let sel_bytes = ui_selected_bytes(state)
-    let summary = if total_sel > 0u64 {
-        let unit = if total_sel == 1u64 { "item" } else { "items" }
-        "${format_bytes(sel_bytes)} selected ($total_sel $unit)"
-    } else {
-        "${format_bytes(0u64)} selected"
-    }
+    let summary = "${format_bytes(sel_bytes)} selected"
 
     let bar_st = v.style(ui.Style {
-        bg: .Some(mc_surface(state.theme))
         pad: ui.Insets.xy(20.0, 12.0)
     })
     v.row("footer", ui.Box { style: bar_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
@@ -1322,11 +1480,7 @@ fn draw_footer_bar(state: UiState, mut v: ui.View<UiMsg>) {
         v.text("sel_sum", summary, sum_st)
 
         if state.disk_space is .Some(ds) {
-            let disk_text = if sel_bytes > 0u64 {
-                "${format_bytes(ds.available_bytes)} -> ${format_bytes(ds.available_bytes + sel_bytes)} free"
-            } else {
-                "${format_bytes(ds.available_bytes)} free"
-            }
+            let disk_text = "${format_bytes(ds.available_bytes)} free"
             let disk_st = v.style(ui.Style {
                 font: ui.Font { size_pt: 11.5, scale: 11.5 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, tabular_digits: true }
                 color: .Some(if ui_is_disk_space_low(state) { mc_orange(state.theme) } else { mc_muted(state.theme) })
@@ -1334,24 +1488,7 @@ fn draw_footer_bar(state: UiState, mut v: ui.View<UiMsg>) {
             v.text("disk_proj", disk_text, disk_st)
         }
 
-        if state.config.notifications.enabled {
-            let hint = match state.config.notifications.schedule {
-                .Off => "· Low-disk alerts active"
-                .Daily => "· Daily check active"
-                .Weekly => "· Weekly check active"
-                .Custom => "· Custom cron active"
-            }
-            let hint_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
-            v.text("notif_hint", hint, hint_st)
-        }
-
         v.spacer("ft_sp", .Fill, .Fixed { pt: 1.0 })
-
-        let (selected, available) = ui_root_selection_counts(state)
-        if available > 0u64 {
-            let label = if selected == available { "Deselect all" } else { "Select all" }
-            draw_mc_ghost_btn(mut v, "toggle_all", label, mc_muted(state.theme), state.is_cleaning, .ToggleRootSelection)
-        }
 
         draw_mc_primary_btn(
             mut v,
