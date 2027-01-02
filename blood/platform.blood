@@ -71,6 +71,12 @@ pub shareable extern service MacBridgeSys {
 
     @target(os = "macos")
     fn is_writable(path: [u8]) -> i32 = "mc_mac_is_writable"
+
+    @target(os = "macos")
+    fn set_ctx_menu(spec: [u8]) -> i32 = "mc_mac_set_ctx_menu"
+
+    @target(os = "macos")
+    fn take_ctx_action(mut out: [u8]) -> i32 = "mc_mac_take_ctx_action"
 }
 
 pub extern service MacAppSys {
@@ -99,6 +105,28 @@ pub fn mac_system_theme() -> ui.tokens.Theme needs { MacBridgeSys } {
         return .Light
     }
     .Dark
+}
+
+/// Registers the hovered row's native context menu specification (`""` clears it).
+pub fn mac_set_ctx_menu(spec: str) needs { MacBridgeSys } {
+    if std.os.target() is .MacOs {
+        let _ = MacBridgeSys.set_ctx_menu(std.bytes.of_str(spec).view_of())
+    }
+}
+
+/// Pops the most recently chosen native context menu action, if any.
+pub fn mac_take_ctx_action() -> Option<str> needs { MacBridgeSys } {
+    if !(std.os.target() is .MacOs) {
+        return .None
+    }
+    let buf = std.buf.filled<u8>(4096u64, 0u8)
+    let slice = std.buf.slice_mut<u8>(mut buf, 0u64, 4096u64)
+    let n = MacBridgeSys.take_ctx_action(mut slice)
+    if n <= 0i32 {
+        return .None
+    }
+    let len = std.num.min(n.to_u64(), 4096u64)
+    .Some(std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0u64, len)))
 }
 
 pub fn config_dir_path() -> str needs { std.sys.Env } {

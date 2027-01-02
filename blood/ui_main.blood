@@ -423,6 +423,11 @@ pub fn draw_mc_ghost_btn(
 // =========================================================================
 
 pub fn draw_macclean(state: UiState, mut v: ui.View<UiMsg>) {
+    let _ = draw_macclean_ctx(state, mut v)
+}
+
+pub fn draw_macclean_ctx(state: UiState, mut v: ui.View<UiMsg>) -> str {
+    let ctx_spec = ""
     let root_st = v.style(ui.Style { bg: .Some(mc_bg(state.theme)) })
     v.stack("app_root", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
         // Global keyboard shortcuts when no modal is open
@@ -451,9 +456,9 @@ pub fn draw_macclean(state: UiState, mut v: ui.View<UiMsg>) {
                         }
                         v.col("targets", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                             let row_idx: u64 = 0u64
-                            draw_repositories_section(state, mut row_idx, mut v)
+                            draw_repositories_section(state, mut row_idx, mut ctx_spec, mut v)
                             draw_system_section(state, ui_system_total_bytes(state), mut row_idx, mut v)
-                            draw_mac_cleanup_section(state, ui_mac_total_bytes(state), mut row_idx, mut v)
+                            draw_mac_cleanup_section(state, ui_mac_total_bytes(state), mut row_idx, mut ctx_spec, mut v)
                         }
                     }
                 }
@@ -514,6 +519,11 @@ pub fn draw_macclean(state: UiState, mut v: ui.View<UiMsg>) {
             .QuitApp { app, force } => draw_quit_app_modal(
     state.theme, app, force, mut v)
         }
+    }
+    if state.active_modal is .None {
+        ctx_spec
+    } else {
+        ""
     }
 }
 
@@ -657,7 +667,7 @@ fn draw_exclude_error_banner(
 // Repositories Section
 // =========================================================================
 
-fn draw_repositories_section(state: UiState, mut row_idx: u64, mut v: ui.View<UiMsg>) {
+fn draw_repositories_section(state: UiState, mut row_idx: u64, mut ctx_spec: str, mut v: ui.View<UiMsg>) {
     let filtered = ui_filtered_repo_indices(state)
     let total_bytes = ui_filtered_repos_total_bytes(state)
     let chk_disabled = filtered.is_empty()
@@ -698,7 +708,7 @@ fn draw_repositories_section(state: UiState, mut row_idx: u64, mut v: ui.View<Ui
                 for pos in 0..filtered.len() {
                     let repo_idx = filtered[pos]
                     v.col_ix(pos, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                        draw_repo_row(state, repo_idx, mut row_idx, mut v)
+                        draw_repo_row(state, repo_idx, mut row_idx, mut ctx_spec, mut v)
                     }
                 }
             }
@@ -706,14 +716,11 @@ fn draw_repositories_section(state: UiState, mut row_idx: u64, mut v: ui.View<Ui
     }
 }
 
-fn draw_repo_row(state: UiState, repo_idx: u64, mut row_idx: u64, mut v: ui.View<UiMsg>) {
-    let tip = ""
+fn draw_repo_row(state: UiState, repo_idx: u64, mut row_idx: u64, mut ctx_spec: str, mut v: ui.View<UiMsg>) {
     let repo = state.repos[repo_idx]
     let is_expanded = vec_contains_str(state.expanded_repo_ids, repo.id)
     let total = repo_total_size_bytes(repo)
     let selected = ui_repo_selected_bytes(repo)
-    let shared = repo_total_shared_clone_bytes(repo)
-    let has_stale = repo_has_stale_artifacts(repo)
     let size_text = if selected > 0u64 && selected < total {
         "${format_bytes(selected)} / ${format_bytes(total)}"
     } else {
@@ -721,6 +728,7 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut row_idx: u64, mut v: ui.View
     }
 
     let row_alt = take_alt_row(mut row_idx)
+    let repo_row_id = v.scope_id().child("repo_row")
     let row_st = v.style(ui.Style {
         pad: ui.Insets { left: 32.0, top: 0.0, right: 14.0, bottom: 0.0 }
         bg: mc_row_bg(state.theme, row_alt)
@@ -740,9 +748,6 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut row_idx: u64, mut v: ui.View
             if repo.is_pinned {
                 draw_mc_badge(mut v, "pin_b", "Pinned", mc_orange(state.theme))
             }
-            if shared > 0u64 && !is_expanded {
-                draw_mc_badge(mut v, "clone_b", "+${format_bytes(shared)} cloned", mc_muted(state.theme))
-            }
             if !is_expanded && repo.artifacts.len() > 1u64 {
                 let cnt_st = v.style(ui.Style {
                     font: ui.Font.sized(11.5, ui.FACE_REGULAR)
@@ -752,48 +757,17 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut row_idx: u64, mut v: ui.View
             }
         }
 
-        draw_mc_badge(
-            mut v,
-            "age_b",
-            "${repo.days_since_activity}d ago",
-            if has_stale { mc_orange(state.theme) } else { mc_muted(state.theme) },
-        )
-
         let sz_st = v.style(ui.Style {
             font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_MEDIUM, explicit_face: true, align: .Right, tabular_digits: true }
             color: .Some(mc_text(state.theme))
         })
         v.text_box("sz", size_text, .Fixed { pt: 80.0 }, .Hug, sz_st)
-
-        let t = draw_mc_icon_btn(
-            mut v,
-            "excl_btn",
-            "Never clean (add .noclean)",
-            "eye.slash",
-            mc_muted(state.theme),
-            state.is_scanning || state.is_cleaning,
-            "Hide this repo and add an empty .noclean file to it; MacClean skips it until that file is removed",
-            .RequestExcludeRepo { repo_idx },
-        )
-        if tip == "" { tip = t }
-        let t = draw_mc_icon_btn(
-            mut v,
-            "pin_btn",
-            if repo.is_pinned { "Unpin repo" } else { "Pin repo" },
-            if repo.is_pinned { "pin.fill" } else { "pin" },
-            if repo.is_pinned { mc_orange(state.theme) } else { mc_muted(state.theme) },
-            false,
-            if repo.is_pinned {
-                "Unpin: auto-clean stops skipping this repo and its folders are selected again on scan"
-            } else {
-                "Pin: keep this repo out of auto-clean; its folders start unchecked on scan"
-            },
-            .ToggleRepoPin { repo_idx },
-        )
-        if tip == "" { tip = t }
     }
     v.on_click(.ToggleRepoExpanded { repo_idx })
-    draw_mc_tip_layer(mut v, tip, state.theme)
+    if v.hover_within(repo_row_id) {
+        let p = if repo.is_pinned { "1" } else { "0" }
+        ctx_spec = "repo\n${repo.id}\n$p"
+    }
 
     if is_expanded {
         let list_st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } })
@@ -801,6 +775,7 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut row_idx: u64, mut v: ui.View
             for j in 0..repo.artifacts.len() {
                 let art = repo.artifacts[j]
                 let art_alt = take_alt_row(mut row_idx)
+                let art_id = v.scope_id().index(j)
                 v.row_ix(j, ui.Box {
                     style: v.style(ui.Style {
                         pad: ui.Insets { left: 88.0, top: 0.0, right: 14.0, bottom: 0.0 }
@@ -820,22 +795,17 @@ fn draw_repo_row(state: UiState, repo_idx: u64, mut row_idx: u64, mut v: ui.View
                         color: .Some(mc_text(state.theme))
                     })
                     v.text("rel", art.relative_path, path_st)
-                    if !art.is_stale {
-                        draw_mc_badge(mut v, "rec_b", "Recent", mc_green(state.theme))
-                    }
-                    if art.shared_clone_bytes > 0u64 {
-                        draw_mc_badge(mut v, "aclone_b", "+${format_bytes(art.shared_clone_bytes)} APFS cloned", mc_muted(state.theme))
-                    }
                     v.spacer("asp", .Fill, .Fixed { pt: 1.0 })
                     let asz_st = v.style(ui.Style {
                         font: ui.Font { size_pt: 12.0, scale: 12.0 / 13.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Right, tabular_digits: true }
                         color: .Some(mc_muted(state.theme))
                     })
                     v.text("asz", format_bytes(art.size_bytes), asz_st)
-                    let t = draw_mc_icon_btn(mut v, "rev_btn", "Reveal in Finder", "arrow.up.right.square", mc_muted(state.theme), false, "Show this folder in Finder", .RevealFile { path: art.path.clone() })
-                    if tip == "" { tip = t }
                 }
                 v.on_click(.ToggleArtifactSelection { repo_idx, art_idx: j })
+                if v.hover_within(art_id) {
+                    ctx_spec = "art\n${art.path}"
+                }
             }
 
             if repo.git_meta is .Some(meta) {
@@ -1092,28 +1062,14 @@ fn draw_system_item_row(state: UiState, sys_idx: u64, mut row_idx: u64, mut v: u
             if item.is_cli_task {
                 draw_mc_badge(mut v, "cli_b", "CLI", mc_orange(state.theme))
             }
-            if item.shared_clone_bytes > 0u64 {
-                draw_mc_badge(mut v, "sclone_b", "+${format_bytes(item.shared_clone_bytes)} APFS cloned", mc_muted(state.theme))
-            }
         }
 
-        match item.estimated_size_bytes {
-            .Some(sz) => {
-                let sz_st = v.style(ui.Style {
-                    font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_MEDIUM, explicit_face: true, align: .Right, tabular_digits: true }
-                    color: .Some(mc_text(state.theme))
-                })
-                v.text_box("ssz", format_bytes(sz), .Fixed { pt: 76.0 }, .Hug, sz_st)
-            }
-            .None => {
-                let lbl = if item.id == "nixStoreGc" {
-                    if state.is_scanning || state.is_measuring_nix { "Measuring..." } else { "Size unavailable" }
-                } else {
-                    "CLI task"
-                }
-                let tag_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(mc_muted(state.theme)) })
-                v.text("stag", lbl, tag_st)
-            }
+        if item.estimated_size_bytes is .Some(sz) {
+            let sz_st = v.style(ui.Style {
+                font: ui.Font { size_pt: 12.5, scale: 12.5 / 13.0, face: ui.FACE_MEDIUM, explicit_face: true, align: .Right, tabular_digits: true }
+                color: .Some(mc_text(state.theme))
+            })
+            v.text_box("ssz", format_bytes(sz), .Fixed { pt: 76.0 }, .Hug, sz_st)
         }
     }
     if !disabled {
@@ -1125,7 +1081,7 @@ fn draw_system_item_row(state: UiState, sys_idx: u64, mut row_idx: u64, mut v: u
 // Mac Cleanup Section
 // =========================================================================
 
-fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut row_idx: u64, mut v: ui.View<UiMsg>) {
+fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut row_idx: u64, mut ctx_spec: str, mut v: ui.View<UiMsg>) {
     let vis = ui_visible_mac_indices(state)
     let running_ids = running_bundle_ids_from(state.running_apps)
     let has_selectable = false
@@ -1181,7 +1137,7 @@ fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut row_idx: u64, 
                 for gi in 0..groups.len() {
                     let group = groups[gi]
                     v.col_ix(gi, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                        draw_mac_group_row(state, group, !trimmed_q.is_empty(), mut row_idx, mut v)
+                        draw_mac_group_row(state, group, !trimmed_q.is_empty(), mut row_idx, mut ctx_spec, mut v)
                     }
                 }
             }
@@ -1191,7 +1147,7 @@ fn draw_mac_cleanup_section(state: UiState, total_bytes: u64, mut row_idx: u64, 
     }
 }
 
-fn draw_mac_group_row(state: UiState, group: str, force_expand: bool, mut row_idx: u64, mut v: ui.View<UiMsg>) {
+fn draw_mac_group_row(state: UiState, group: str, force_expand: bool, mut row_idx: u64, mut ctx_spec: str, mut v: ui.View<UiMsg>) {
     let indices = ui_mac_group_indices(state, group)
     let running_ids = running_bundle_ids_from(state.running_apps)
     let group_bytes: u64 = 0u64
@@ -1248,15 +1204,14 @@ fn draw_mac_group_row(state: UiState, group: str, force_expand: bool, mut row_id
             for pos in 0..indices.len() {
                 let item_idx = indices[pos]
                 v.col_ix(pos, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                    draw_mac_item_row(state, item_idx, mut row_idx, mut v)
+                    draw_mac_item_row(state, item_idx, mut row_idx, mut ctx_spec, mut v)
                 }
             }
         }
     }
 }
 
-fn draw_mac_item_row(state: UiState, item_idx: u64, mut row_idx: u64, mut v: ui.View<UiMsg>) {
-    let tip = ""
+fn draw_mac_item_row(state: UiState, item_idx: u64, mut row_idx: u64, mut ctx_spec: str, mut v: ui.View<UiMsg>) {
     let item = state.mac_inventory.items[item_idx]
     let is_busy = ui_mac_candidate_is_running(state, item)
     let is_checked = !is_busy && item.is_selected
@@ -1267,6 +1222,7 @@ fn draw_mac_item_row(state: UiState, item_idx: u64, mut row_idx: u64, mut v: ui.
     }
 
     let row_alt = take_alt_row(mut row_idx)
+    let item_id = v.scope_id().child("mitem")
     let row_st = v.style(ui.Style {
         pad: ui.Insets { left: 88.0, top: 0.0, right: 14.0, bottom: 0.0 }
         bg: mc_row_bg(state.theme, row_alt)
@@ -1303,15 +1259,15 @@ fn draw_mac_item_row(state: UiState, item_idx: u64, mut row_idx: u64, mut v: ui.
             color: .Some(mc_muted(state.theme))
         })
         v.text("msz", format_bytes(item.bytes), sz_st)
-        let t = draw_mc_icon_btn(mut v, "mrev", "Reveal in Finder", "arrow.up.right.square", mc_muted(state.theme), false, "Show this item in Finder", .RevealFile { path: item.path.clone() })
-        if tip == "" { tip = t }
-        let t = draw_mc_icon_btn(mut v, "mexcl", "Exclude from Mac Cleanup", "eye.slash", mc_muted(state.theme), false, "Hide this item from Mac Cleanup; manage hidden items in Settings", .ExcludeMacPath { path: item.path.clone() })
-        if tip == "" { tip = t }
     }
     if !is_busy {
         v.on_click(.ToggleMacItemSelection { item_idx })
+    } else {
+        v.on_click(.NoOp)
     }
-    draw_mc_tip_layer(mut v, tip, state.theme)
+    if v.hover_within(item_id) {
+        ctx_spec = "mac\n${item.path}"
+    }
 }
 
 fn draw_maintenance_dropdown(state: UiState, mut row_idx: u64, mut v: ui.View<UiMsg>) {

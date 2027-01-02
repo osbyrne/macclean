@@ -86,6 +86,32 @@ fn run_background_worker(
     }
 }
 
+fn dispatch_ctx_action(mut state: UiState, action: str, mut cmds: ui.Cmds<UiMsg>) needs { std.sys.Env, std.sys.Process, ui.desktop.Host } {
+    let sep_opt: Option<u64> = try { .Some(std.text.find(action, "\n")?) } catch { _ => .None }
+    let sep: u64 = match sep_opt {
+        .Some(i) => i
+        .None => return
+    }
+    let kind = action[0u64..sep]
+    let arg = action[(sep + 1u64)..action.len()]
+    if kind == "pin" || kind == "hide_repo" {
+        for i in 0..state.repos.len() {
+            if state.repos[i].id == arg {
+                if kind == "pin" {
+                    handle_ui_msg(mut state, .ToggleRepoPin { repo_idx: i }, mut cmds)
+                } else {
+                    handle_ui_msg(mut state, .RequestExcludeRepo { repo_idx: i }, mut cmds)
+                }
+                return
+            }
+        }
+    } else if kind == "hide_mac" {
+        handle_ui_msg(mut state, .ExcludeMacPath { path: arg.clone() }, mut cmds)
+    } else if kind == "reveal" {
+        handle_ui_msg(mut state, .RevealFile { path: arg.clone() }, mut cmds)
+    }
+}
+
 fn run_window(
     mut state: UiState,
     job_ch: std.sync.Channel<BgJob>,
@@ -108,16 +134,20 @@ fn run_window(
                 capacity: 2048u64
             }
             sh.window_with(ui.app.MAIN, "MacClean", win_spec)
-            if ui_state_is_busy(s) || !s.outbox.is_empty() {
-                sh.every("bg_poll", std.time.millis(125i64), .PollBg)
-            }
+            sh.every("bg_poll", std.time.millis(125i64), .PollBg)
         },
         |_wid, s, mut v| {
-            draw_macclean(s, mut v)
+            let ctx_spec = draw_macclean_ctx(s, mut v)
+            mac_set_ctx_menu(ctx_spec)
         },
         |mut s, move msg, mut cmds| {
             let is_poll = msg is .PollBg
             handle_ui_msg(mut s, move msg, mut cmds)
+            if is_poll {
+                if mac_take_ctx_action() is .Some(action) {
+                    dispatch_ctx_action(mut s, action, mut cmds)
+                }
+            }
             flush_outbox(mut s, job_ch, progress)
             if is_poll && (s.is_scanning || s.is_cleaning) {
                 progress.with { mut status =>

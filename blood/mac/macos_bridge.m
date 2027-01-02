@@ -910,3 +910,94 @@ int32_t mc_mac_is_writable(const uint8_t *path_ptr, uint64_t path_len) {
         return [[NSFileManager defaultManager] isWritableFileAtPath:path] ? 1 : 0;
     }
 }
+
+/* Native macOS context menu bridge for right-click / Control-click on rows. */
+static NSString *g_ctx_spec = @"";
+static NSString *g_ctx_action = nil;
+
+@interface McCtxMenuTarget : NSObject
+- (void)onPick:(NSMenuItem *)item;
+@end
+
+@implementation McCtxMenuTarget
+- (void)onPick:(NSMenuItem *)item {
+    if ([item.representedObject isKindOfClass:[NSString class]]) {
+        @synchronized ([McCtxMenuTarget class]) {
+            g_ctx_action = (NSString *)item.representedObject;
+        }
+    }
+}
+@end
+
+static McCtxMenuTarget *g_ctx_target = nil;
+static id g_ctx_monitor = nil;
+
+static void mc_add_ctx_item(NSMenu *menu, NSString *title, NSString *action) {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:@selector(onPick:) keyEquivalent:@""];
+    item.target = g_ctx_target;
+    item.representedObject = action;
+    [menu addItem:item];
+}
+
+static void mc_ensure_ctx_monitor(void) {
+    if (g_ctx_monitor != nil || NSApp == nil || ![NSThread isMainThread]) return;
+    g_ctx_target = [[McCtxMenuTarget alloc] init];
+    g_ctx_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskRightMouseDown | NSEventMaskLeftMouseDown)
+                                                          handler:^NSEvent *(NSEvent *event) {
+        if (event.type == NSEventTypeLeftMouseDown && (event.modifierFlags & NSEventModifierFlagControl) == 0) {
+            return event;
+        }
+        NSString *spec = nil;
+        @synchronized ([McCtxMenuTarget class]) {
+            spec = g_ctx_spec;
+        }
+        if (spec == nil || spec.length == 0 || event.window == nil || event.window.contentView == nil) {
+            return event;
+        }
+        NSArray<NSString *> *parts = [spec componentsSeparatedByString:@"\n"];
+        if (parts.count < 2) return event;
+        NSString *kind = parts[0];
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+        if ([kind isEqualToString:@"repo"] && parts.count >= 3) {
+            NSString *repoId = parts[1];
+            BOOL isPinned = [parts[2] isEqualToString:@"1"];
+            mc_add_ctx_item(menu, isPinned ? @"Unpin" : @"Pin", [@"pin\n" stringByAppendingString:repoId]);
+            mc_add_ctx_item(menu, @"Hide (add .noclean)", [@"hide_repo\n" stringByAppendingString:repoId]);
+        } else if ([kind isEqualToString:@"mac"]) {
+            NSString *path = parts[1];
+            mc_add_ctx_item(menu, @"Hide from Mac Cleanup", [@"hide_mac\n" stringByAppendingString:path]);
+            mc_add_ctx_item(menu, @"Reveal in Finder", [@"reveal\n" stringByAppendingString:path]);
+        } else if ([kind isEqualToString:@"art"]) {
+            NSString *path = parts[1];
+            mc_add_ctx_item(menu, @"Reveal in Finder", [@"reveal\n" stringByAppendingString:path]);
+        }
+        if (menu.numberOfItems == 0) return event;
+        [NSMenu popUpContextMenu:menu withEvent:event forView:event.window.contentView];
+        return nil;
+    }];
+}
+
+int32_t mc_mac_set_ctx_menu(const uint8_t *spec_ptr, uint64_t spec_len) {
+    @autoreleasepool {
+        if (![NSThread isMainThread]) return 0;
+        mc_ensure_ctx_monitor();
+        NSString *spec = mc_str_from_slice(spec_ptr, spec_len);
+        @synchronized ([McCtxMenuTarget class]) {
+            g_ctx_spec = spec ?: @"";
+        }
+        return 1;
+    }
+}
+
+int32_t mc_mac_take_ctx_action(uint8_t *out_ptr, uint64_t out_cap) {
+    @autoreleasepool {
+        NSString *action = nil;
+        @synchronized ([McCtxMenuTarget class]) {
+            action = g_ctx_action;
+            g_ctx_action = nil;
+        }
+        if (action == nil || action.length == 0) return 0;
+        int64_t written = mc_write_string(action, out_ptr, out_cap);
+        return written > 0 ? (int32_t)written : 0;
+    }
+}
